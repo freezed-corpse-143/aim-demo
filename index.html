@@ -4,8 +4,78 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Aim Demo</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: #111;
+        --muted: #666;
+        --line: #e5e5e5;
+        --surface: #f7f7f7;
+        --bg: #fff;
+        font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ink: #eee;
+          --muted: #999;
+          --line: #333;
+          --surface: #1a1a1a;
+          --bg: #111;
+          color-scheme: dark;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--ink); }
+      .app-nav {
+        display: flex; gap: 16px; align-items: center;
+        padding: 12px 24px; border-bottom: 1px solid var(--line);
+        font-size: 13px;
+      }
+      .app-nav a { color: var(--muted); text-decoration: none; }
+      .app-nav a:hover { color: var(--ink); }
+      #app { max-width: 1280px; margin: 0 auto; padding: 32px 24px 96px; }
+      h1 { font-size: 28px; margin: 0 0 8px; }
+      p { margin: 4px 0; color: var(--muted); }
+      .btn {
+        font: inherit; padding: 10px 18px; border-radius: 10px; cursor: pointer;
+        border: 1px solid var(--line); background: transparent; color: var(--ink);
+      }
+      .btn--primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+      .btn--ghost { border-color: transparent; color: var(--muted); }
+      .btn--danger { border-color: #c0392b; color: #c0392b; }
+      .screen { display: grid; gap: 18px; }
+      .screen__head { display: grid; gap: 2px; }
+      .screen__subtitle { color: var(--muted); font-size: 13px; }
+      .card, .panel, .control-row, .setting-row {
+        border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+      }
+      .control-row, .setting-row {
+        display: grid; grid-template-columns: 1fr auto auto; gap: 16px; align-items: center;
+        border-radius: 8px; padding: 10px 14px;
+      }
+      .control-row__label, .setting-row__label { color: var(--muted); font-size: 13px; }
+      .control-row__value, .setting-row__value { font-variant-numeric: tabular-nums; }
+      .stat { display: grid; gap: 2px; }
+      .stat__label { color: var(--muted); font-size: 12px; }
+      .stat__value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .hud { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+      .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+      .link { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0; font: inherit; }
+      .scrim { position: fixed; inset: 0; background: #0006; }
+      .pause-card { position: fixed; inset: 0; margin: auto; width: min(520px, 90vw); height: fit-content; background: var(--surface); display: grid; gap: 12px; padding: 24px; }
+      .home-actions, .result-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+      .chips, .presets, .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+    </style>
   </head>
   <body>
+    <nav class="app-nav">
+      <strong>AIM DEMO</strong>
+      <a href="#/home">首页</a>
+      <a href="#/setup">配置</a>
+      <a href="#/stats">统计</a>
+      <a href="#/settings">设置</a>
+    </nav>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
