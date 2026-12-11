@@ -1,0 +1,228 @@
+# FPS 点球训练器 · 数据模型 v0
+
+依据 `docs/requirements.md`（单模式点球、命中即刷新、60 秒、本地持久化）。本文是**实现契约**，字段名即代码字段名。
+
+## 1. 实体总览
+
+```mermaid
+erDiagram
+  SETTINGS ||--o{ ROUND : "snapshot 进局记录"
+  ROUND ||--|{ HIT : "内嵌 hits[]"
+  ROUND }o--|| PARAMS : "内嵌 params"
+  ROUND }o--|| CANVAS : "内嵌 canvas"
+```
+
+四个实体，两个内嵌（`params`、`canvas`）——它们只属于一局，不独立查询，不单独建表。
+
+| 实体 | 数量级 | 存储 |
+|---|---|---|
+| `Settings` | 1 条 | 单键 |
+| `Round` | ≤ 200 条（封顶） | 数组 |
+| `Hit` | 每局 ~40–120 条 | 内嵌于 Round |
+| `Meta` | 1 条 | 单键 |
+
+## 2. 类型定义（契约）
+
+```ts
+// 训练模式；v0 只有一种，字段为将来扩展预留
+type Mode = "balls";
+
+interface Settings {
+  schemaVersion: 1;
+  sensitivity: number;      // 0.05 – 5.00，步进 0.01
+  dpi: number;              // 100 – 32000，整数
+  yawPerCountDeg: number;   // 0.07（Valorant 档）/ 0.022（CS 档）
+  invertY: boolean;
+  crosshairId: string;      // → CrosshairPreset（docs/aim-runtime-model.md §1）
+  hitSoundPackId: string;   // → HitSoundPack（§6）
+  hitFxId: string;          // → HitFx（§7）
+  voicePackId: string | null; // → VoicePack（§5），null = 关闭
+  audio: {
+    masterVolume: number;   // 0 – 1
+    muted: boolean;
+  };
+  logSampleHz: 0 | 60 | 120 | 240;  // 0 = 不记录行为日志
+}
+
+interface RoundParams {
+  durationSec: number;   // 10 – 300，整数
+  radiusPx: number;      // 8 – 40，整数
+  areaW: number;         // 0.2 – 1.0，生成区域宽占画布比例
+  areaH: number;         // 0.2 – 1.0
+  refreshDelayMs: number;// 0 – 300，整数
+  preset: "custom" | "casual" | "standard" | "competitive";
+}
+
+interface Hit {
+  x: number;   // 0 – 1，相对画布宽度
+  y: number;   // 0 – 1，相对画布高度
+  rt: number;  // ms，目标出现 → 命中，整数
+}
+
+interface Round {
+  id: string;            // `${epochMs}-${4位随机base36}`，例 "1765475400000-1a2b"
+  schemaVersion: 1;
+  mode: Mode;
+  startedAt: string;     // ISO 8601 UTC，例 "2026-12-11T20:31:00.000Z"
+  durationMs: number;    // 实际测得单局时长（可与 params 不同，如卡顿）
+  params: RoundParams;
+  canvas: { w: number; h: number; dpr: number };
+  input: { sensitivity: number; dpi: number; yawPerCountDeg: number };  // 开局瞬间的快照
+  seed: number;          // 生成策略与重放共用的 PRNG 种子
+  crosshairId: string;   // 本局使用的准星预设
+  spawner: SpawnerConfig; // 内嵌快照，不引用可变预设
+  hitSoundPackId: string;
+  hitFxId: string;
+  logId: string | null;  // IndexedDB.logs 的键；null = 本局未采样
+  clicks: number;        // 总点击数（含空枪）
+  hits: Hit[];           // 按时间顺序
+}
+
+interface Meta {
+  schemaVersion: 1;
+  installedAt: string;
+  appVersion: string;    // 如 "0.1.0"
+}
+```
+
+## 3. 存储布局
+
+单机浏览器，元数据与二进制分开存放：
+
+`localStorage`（元数据，KB 级）：
+
+| 键 | 值 |
+|---|---|
+| `aim:v0:settings` | `Settings` |
+| `aim:v0:rounds` | `Round[]`，新局在前，封顶 200 条 |
+| `aim:v0:meta` | `Meta` |
+| `aim:v0:crosshairs` | `CrosshairPreset[]` |
+| `aim:v0:spawners` | `SpawnerConfig[]` |
+| `aim:v0:hitfx` | `HitFx[]` |
+| `aim:v0:soundpacks` | `HitSoundPack[]` + `SoundAsset` 元数据 |
+| `aim:v0:voicepacks` | `VoicePack[]` |
+
+`IndexedDB`（二进制，见 `docs/aim-runtime-model.md`）：
+
+| store | 键 | 值 |
+|---|---|---|
+| `assets` | `assetId` | `Blob`（wav/mp3/ogg、准星精灵） |
+| `logs` | `roundId` | `ArrayBuffer`（SoA 采样列 + 事件），保留最近 50 局 |
+
+理由：≤ 200 局 × ~3 KB ≈ 600 KB，远小于 5 MB 配额；同步读写，无异步状态机。
+
+容量上限：写入新局时若超过 200 条，从尾部（最旧）丢弃；`durationMs` 未完成的局不写入。
+
+> // ponytail: 单键数组 + 封顶 200。升级信号：需要分页/超过 5 MB/多设备同步时换 IndexedDB（`rounds` 表 + `startedAt` 索引）。
+
+## 4. 派生值（不落库）
+
+只存原始量，统计在读取时计算，避免存储值与原始数据漂移。
+
+| 指标 | 计算 |
+|---|---|
+| 命中数 | `hits.length` |
+| 空枪数 | `clicks - hits.length` |
+| 准确率 | `clicks === 0 ? 0 : hits.length / clicks` |
+| 平均反应 | `mean(hits[].rt)`，0 样本 → `null` |
+| 最快 / 最慢 | `min/max(hits[].rt)`，0 样本 → `null` |
+| P90 反应 | 排序后第 `ceil(0.9·n)-1` 个 |
+| 命中热图 | 直接使用 `hits[].x/y`，按 `canvas` 宽高比渲染 |
+| 每局点击率 | `clicks / (durationMs/1000)` |
+
+`null` 在 UI 上显示 `—`，不显示 `0`——0 ms 是合法但不可能的值，混淆会误导。
+
+## 5. 不变量（可校验）
+
+1. `0 ≤ hits[i].x ≤ 1`，`0 ≤ hits[i].y ≤ 1`
+2. `hits[i].rt` 为整数且 `0 < rt ≤ 60000`
+3. `0 ≤ hits.length ≤ clicks`
+4. `durationMs > 0` 且 `durationMs ≤ (params.durationSec + 5) * 1000`
+5. `startedAt` 可被 `Date.parse` 解析；`id` 以 `startedAt` 的毫秒数开头
+6. `params` 各字段落在第 2 节区间内
+7. `hits[]` 按 `rt` 的累计时间单调递增——不强存时间戳，靠数组顺序表达
+8. 同一 `id` 在 `rounds[]` 中唯一
+
+校验入口：写入前 `validateRound()` 返回错误列表；非法局拒绝写入并保留在内存中供调试，不污染历史。
+
+## 6. 示例记录
+
+```json
+{
+  "id": "1797021060000-1a2b",
+  "schemaVersion": 1,
+  "mode": "balls",
+  "startedAt": "2026-12-11T20:31:00.000Z",
+  "durationMs": 60034,
+  "params": {
+    "durationSec": 60,
+    "radiusPx": 16,
+    "areaW": 0.6,
+    "areaH": 0.6,
+    "refreshDelayMs": 0,
+    "preset": "standard"
+  },
+  "canvas": { "w": 1440, "h": 900, "dpr": 1 },
+  "input": { "sensitivity": 0.42, "dpi": 800, "yawPerCountDeg": 0.07 },
+  "seed": 20731,
+  "crosshairId": "ch_standard_cyan",
+  "spawner": {
+    "schemaVersion": 1,
+    "id": "sp_default",
+    "name": "默认 · 命中即刷",
+    "timing": { "mode": "afterHit", "delayMs": 0, "jitterMs": 0, "intervalMs": 0, "maxAlive": 1 },
+    "lifetime": { "ms": null, "countsAsMiss": false },
+    "placement": {
+      "strategy": "uniform",
+      "region": { "cx": 0.5, "cy": 0.5, "w": 0.6, "h": 0.6 },
+      "minDistancePx": 120
+    },
+    "size": { "radiusPx": 16 },
+    "seed": 20731
+  },
+  "hitSoundPackId": "hs_click",
+  "hitFxId": "fx_standard",
+  "logId": "1797021060000-1a2b",
+  "clicks": 97,
+  "hits": [
+    { "x": 0.426, "y": 0.338, "rt": 312 },
+    { "x": 0.611, "y": 0.502, "rt": 288 },
+    { "x": 0.372, "y": 0.615, "rt": 401 }
+  ]
+}
+```
+
+## 7. 生命周期
+
+```mermaid
+stateDiagram-v2
+  [*] --> Draft: 点击开始（倒计时结束）
+  Draft --> Draft: 记录 hit / click
+  Draft --> Validating: 时间到
+  Draft --> [*]: 中途退出（丢弃，不写库）
+  Validating --> Persisted: 校验通过
+  Validating --> Rejected: 校验失败（不写库，控制台告警）
+  Persisted --> [*]: 写入后裁剪到 200 条
+```
+
+## 8. 迁移
+
+- `schemaVersion` 整数，逐版本递增。
+- 读取时若版本低于当前：就地迁移对象后写回；高于当前：只读展示并标记「需更新应用」，不覆盖。
+- 迁移函数集中在 `migrations.ts`，每个版本一个纯函数 `(old) => new`，不依赖 DOM。
+
+## 9. 已否决的方案
+
+| 方案 | 否决理由 |
+|---|---|
+| 每局一个 key（`aim:v0:round/<id>`） | 列表页要扫全部 key，还要维护索引键，比单数组复杂 |
+| 把准确率/平均反应**存进** Round | 与 `hits[]` 双写，一旦口径变更产生静默不一致 |
+| `hits[]` 存绝对像素坐标 | 换分辨率/窗口尺寸后热图失真；归一化坐标 + `canvas` 快照可还原 |
+| 存每球出现/命中的绝对时间戳 | 多两倍存储，v0 只需要相对 `rt`；需要时间轴回放时再加 |
+| 对局记录用 IndexedDB | 200 局量级用不上，异步事务只会增加状态机（日志与素材是二进制，另计） |
+
+## 10. 待定
+
+- 中途退出是否保留「未完成局」（当前：丢弃）。
+- 是否需要 `mode` 之外的训练类型扩展（追踪、闪现）——字段已预留。
+- 多设备同步/导出：需要时以 `Round[]` 为交换格式。
