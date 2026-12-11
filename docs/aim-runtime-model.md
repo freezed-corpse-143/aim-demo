@@ -304,7 +304,8 @@ interface HitFx {
 interface RoundLog {
   schemaVersion: 1;
   roundId: string;
-  sampleHz: 60 | 120 | 240;       // 0 = 关闭采样
+  sampleHz: 0 | 60 | 120;         // 默认 60；实测设备回报率 ~100–115 Hz，240 无意义
+  inputHz: number;                // 本局实测 pointerrawupdate 频率，采样率取其上限
   durationMs: number;
   columns: {                      // SoA：每列一条 TypedArray，紧凑且可分块写入
     t: Int32Array;                // 相对局起点 ms

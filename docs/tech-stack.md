@@ -88,11 +88,60 @@ tests/
 2. **音频延迟与多声部**。一次 8 声部同时触发，测 `AudioContext.baseLatency` 与主观延迟；确认 `decodeAudioData` 对 mp3/ogg 都可用。
 3. **高报点率日志开销**。1000 Hz 鼠标下 `pointerrawupdate` 实测频率与单事件耗时，确认 120 Hz 采样不掉帧。
 
+### 6.1 已测结果（2026-12-11）
+
+环境：ego lite 内置 Chromium 158.0.8127.89 / Node 26 / Windows，`spikes/harness.html`（本地 `python -m http.server 8123`）。
+
+**Spike 2 · 音频：通过**
+
+| 指标 | 实测 |
+|---|---|
+| 采样率 | 48 000 Hz |
+| `baseLatency` | 10 ms |
+| `outputLatency` | 32 ms（系统默认输出，合计约 42 ms） |
+| 8 声部调度耗时 | 0.1 ms，8/8 正常结束 |
+| `decodeAudioData` | wav 6.9 ms / mp3 5.8 ms / ogg 7.7 ms（60 ms 单声道） |
+
+结论：Web Audio 满足多声部与导入需求。**自动播放策略命中**：无用户手势时 `AudioContext.state === "suspended"`、`onended` 不触发；必须由点击创建/恢复。
+
+**Spike 3 · 事件与日志开销：通过（真实报点率待 Spike 1）**
+
+| 指标 | 实测 |
+|---|---|
+| 环形缓冲记账 | 5 ns/事件（合成循环，不含浏览器派发） |
+| 7200 样本 SoA 填充 | 0.9 ms |
+| `structuredClone` 转移 | 0.2 ms |
+| 单样本体积 | 14 B（与模型一致） |
+| 一局日志 | 100 800 B（≈98 KB） |
+
+结论：主线程 1 秒批量填充与转移开销可忽略；真实 `pointerrawupdate` 频率需 Spike 1 的鼠标实测补齐。
+
+**用户机复测（Chrome 158，`devicePixelRatio = 1.5`）**：`baseLatency` 10 ms、`outputLatency` 40 ms、8 声部 0.2 ms 全部结束、解码 5.2–7.8 ms；记账 6 ns/事件、填充 0.7 ms、克隆 0.3 ms。与内置 Chromium 一致，`dpr = 1.5` 说明样式 px 与设备 px 不是 1:1，日志量化按 CSS px 存（1/8 px）仍然安全。
+
+**Spike 1 · 指针：通过**
+
+两轮用户实测（Chrome 158，`dpr = 1.5`，Pointer Lock 下）：
+
+| 指标 | 实测 |
+|---|---|
+| `pointerrawupdate` | 支持 |
+| `unadjustedMovement` | **granted**（Promise 未 reject，即原始增量直通） |
+| 事件率 | 平均 **~108 Hz**，持续 **100–115 Hz** |
+| 合并事件（`getCoalescedEvents`）额外数 | 0 |
+| 240 Hz 采样 | **不可达** |
+
+结论：
+
+- **OS 加速问题关闭**：`unadjustedMovement` 获批意味着浏览器绕过系统指针加速，`movementX` 即原始增量。等幅划动复测不再必要（第二轮的 4 段里有两段是手搭在鼠标上的抖动，9–24 px/s，不是划动）。
+- **回报率上限约 120 Hz**，与模型里 240 Hz 的假设冲突：`RoundLog.sampleHz` 改为 `0 | 60 | 120`，新增实测 `inputHz`，默认 **60 Hz**（轨迹指标 16.7 ms 精度已够，120 只作为可选）。
+- 仍需处理 `unadjustedMovement` 不可用的平台：回退路径必须**强制进入校准**，否则 `pxPer360` 失去意义（见 §7 风险表）。
+- 每会话 `pxPer360` 校准保留，用于吸收设备与缩放差异。
+
 ## 7. 风险清单
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
-| `movementX` 受 OS 指针加速影响 | `cm/360` 不可比 | 应用内 `px/360` 校准；记录 `calibration` |
+| `unadjustedMovement` 被拒或平台不支持 | `movementX` 含系统加速，`px/360` 不可比 | 检测 Promise reject，回退后强制进入校准并标记本局 `calibration.method = "manual"` |
 | Pointer Lock 被浏览器/系统撤销 | 训练中断 | 立即暂停；恢复需用户手势 |
 | 高刷新屏下 rAF 与采样错位 | 轨迹看起来「卡」或抖动 | 渲染用采样插值，不用最后一帧位置 |
 | Safari 音频策略与 Worker 差异 | 部分设备无声/脚本失败 | 目标浏览器先锁 Chromium；失败降级并提示 |

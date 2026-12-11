@@ -42,7 +42,7 @@ interface Settings {
     masterVolume: number;   // 0 – 1
     muted: boolean;
   };
-  logSampleHz: 0 | 60 | 120 | 240;  // 0 = 不记录行为日志
+  logSampleHz: 0 | 60 | 120;        // 0 = 不记录；设备实测 ~144 Hz 上限
 }
 
 interface RoundParams {

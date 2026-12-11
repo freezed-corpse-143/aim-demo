@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>aim-demo spikes</title>
+<style>
+  :root { color-scheme: light dark; --ink:#111; --mut:#666; --line:#ddd; --bg:#fff; }
+  @media (prefers-color-scheme: dark){ :root{ --ink:#eee; --mut:#999; --line:#333; --bg:#111; } }
+  body { margin:0; padding:32px 40px; font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:28px 0 8px; }
+  p, li { color:var(--mut); margin:4px 0; }
+  code { font:12px ui-monospace,Consolas,monospace; }
+  button { font:13px system-ui; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--ink); cursor:pointer; }
+  button:hover { border-color:var(--ink); }
+  #pad { width:100%; max-width:720px; height:220px; border:1px dashed var(--line); border-radius:10px; display:grid; place-items:center; color:var(--mut); margin:10px 0; user-select:none; cursor:crosshair; }
+  pre { font:12px/1.5 ui-monospace,Consolas,monospace; border:1px solid var(--line); border-radius:10px; padding:14px; overflow:auto; max-height:320px; white-space:pre-wrap; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+</style>
+</head>
+<body>
+<h1>Aim Demo · 三个 spike</h1>
+<p>整个页面离线可跑。自动项点按钮即可；指针项需要<b>真实鼠标</b>（合成事件测不出 OS 加速与硬件报点率）。</p>
+
+<h2>1. 指针原始增量（需真实鼠标）</h2>
+<p>点击框获取 Pointer Lock，然后做 3 次<b>同样幅度的水平划动</b>（每次约 10 cm），每次之间停 0.3 秒以上。页面按停顿切分每一次划动。</p>
+<div id="pad">点击这里锁定指针</div>
+<div class="row">
+  <button id="lock">请求指针锁定</button>
+  <button id="reset">清空记录</button>
+  <button id="stop">结束并分析</button>
+</div>
+<pre id="pout">等待测量…</pre>
+
+<h2>2. 音频（自动）</h2>
+<button id="audio">运行音频 spike</button>
+<pre id="aout">未运行</pre>
+
+<h2>3. 事件与日志开销（自动）</h2>
+<button id="bench">运行开销 spike</button>
+<pre id="bout">未运行</pre>
+
+<h2>汇总</h2>
+<button id="export">复制结果 JSON</button>
+<pre id="eout">—</pre>
+
+<script type="module">
+const out = (el, v) => { el.textContent = typeof v === 'string' ? v : JSON.stringify(v, null, 2); };
+const now = () => performance.now();
+const results = {};
+const withTimeout = (p, ms, tag = 'timeout') => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(tag)), ms))]);
+const save = () => { try { localStorage.setItem('spike:results', JSON.stringify({ ua:navigator.userAgent, dpr:devicePixelRatio, ...results })); } catch {} };
+
+/* ---------------- 1. pointer ---------------- */
+const pad = document.getElementById('pad');
+const pout = document.getElementById('pout');
+const P = { locked:false, supported: 'onpointerrawupdate' in window, events:0, coalesced:0,
+            lastEventAt:0, sweeps:[], cur:null, liveHz:0, hzWindow:[], lastMoveAt:0,
+            unadjusted:'pending', lockErrors:[] };
+const IDLE_MS = 500;
+
+function closeSweep() {
+  const s = P.cur;
+  if (!s || s.events < 5) { P.cur = null; return; }
+  const absX = Math.abs(s.sumX), absY = Math.abs(s.sumY);
+  P.sweeps.push({ events:s.events, sumX:+s.sumX.toFixed(1), sumY:+s.sumY.toFixed(1),
+                  absX:+absX.toFixed(1), absY:+absY.toFixed(1), pxPerEvent:+(absX/s.events).toFixed(2),
+                  ms:+(s.end - s.start).toFixed(0), pxPerSec:+(absX / ((s.end - s.start) / 1000)).toFixed(0) });
+  P.cur = null;
+}
+
+pad.addEventListener('pointerrawupdate', (e) => {
+  const t = now();
+  P.events++;
+  if (t - P.lastEventAt > IDLE_MS) closeSweep();
+  if (!P.cur) P.cur = { start:t, end:t, events:0, sumX:0, sumY:0 };
+  P.cur.events++; P.cur.sumX += e.movementX; P.cur.sumY += e.movementY; P.cur.end = t;
+  P.lastEventAt = t;
+  P.cur.raw = (P.cur.raw || 0) + 1;
+  if (typeof e.getCoalescedEvents === 'function') P.coalesced += Math.max(0, e.getCoalescedEvents().length - 1);
+  P.hzWindow.push(t);
+  if (P.hzWindow.length > 240) P.hzWindow.shift();
+});
+
+async function lockRaw() {
+  try { await pad.requestPointerLock({ unadjustedMovement: true }); P.unadjusted = 'granted'; }
+  catch (e) {
+    P.lockErrors.push(String(e));
+    try { await pad.requestPointerLock(); P.unadjusted = 'fallback'; }
+    catch (e2) { P.lockErrors.push(String(e2)); P.unadjusted = 'failed'; }
+  }
+}
+document.getElementById('lock').onclick = lockRaw;
+pad.addEventListener('mousedown', lockRaw);
+document.addEventListener('pointerlockchange', () => { P.locked = document.pointerLockElement === pad; });
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); document.getElementById('stop').click(); }
+});
+document.getElementById('reset').onclick = () => { P.sweeps = []; P.cur = null; P.events = 0; P.coalesced = 0; P.hzWindow = []; pout.textContent = '已清空'; };
+document.getElementById('stop').onclick = () => {
+  closeSweep();
+  const sw = P.sweeps.map(s => s.absX);
+  const mean = sw.reduce((a,b)=>a+b,0)/(sw.length||1);
+  const sd = Math.sqrt(sw.reduce((a,b)=>a+(b-mean)**2,0)/(sw.length||1));
+  const tail = P.hzWindow.length ? P.hzWindow.at(-1) - 2000 : 0;
+  const recent = P.hzWindow.filter(t => t >= tail);
+  const hz = recent.length > 1 ? recent.length / ((recent.at(-1) - recent[0]) / 1000) : 0;
+  const res = { supported:P.supported, unadjusted:P.unadjusted, lockErrors:P.lockErrors,
+                events:P.events, coalescedExtra:P.coalesced,
+                observedHzLast2s:+hz.toFixed(0), sweeps:P.sweeps,
+                sweepMeanPx:+mean.toFixed(1), sweepStdevPct: mean ? +(sd/mean*100).toFixed(1) : null };
+  results.pointer = res;
+  save();
+  out(pout, res);
+  return res;
+};
+
+/* ---------------- 2. audio ---------------- */
+async function runAudio() {
+  const t0 = now();
+  const ctx = new AudioContext({ latencyHint: 'interactive' });
+  if (ctx.state === 'suspended') await withTimeout(ctx.resume(), 2000, 'resume-timeout').catch(() => {});
+  const decodes = {};
+  let wavBuf = null;
+  for (const f of ['click.wav', 'click.mp3', 'click.ogg']) {
+    const t = now();
+    try {
+      const ab = await (await fetch('assets/' + f)).arrayBuffer();
+      const buf = await withTimeout(ctx.decodeAudioData(ab), 3000, 'decode-timeout');
+      decodes[f] = { ok:true, decodeMs:+(now()-t).toFixed(2), durMs:+(buf.duration*1000).toFixed(1),
+                     sampleRate:buf.sampleRate, channels:buf.numberOfChannels };
+      if (f === 'click.wav') wavBuf = buf;
+    } catch (e) { decodes[f] = { ok:false, err:String(e) }; }
+  }
+  let poly = null;
+  if (wavBuf) {
+    const master = ctx.createGain(); master.gain.value = 0.2; master.connect(ctx.destination);
+    const N = 8, srcs = [];
+    let ended = 0;
+    const done = new Promise(res => { window.__polyDone = res; });
+    const t = now();
+    for (let i = 0; i < N; i++) {
+      const s = ctx.createBufferSource();
+      s.buffer = wavBuf; s.connect(master);
+      s.onended = () => { if (++ended === N) window.__polyDone?.(); };
+      s.start(ctx.currentTime + 0.05 + i * 0.002);
+      srcs.push(s);
+    }
+    const scheduleMs = now() - t;
+    const finished = await Promise.race([done.then(()=>true), new Promise(r=>setTimeout(()=>r(false), 2000))]);
+    poly = { requested:N, ended, scheduleMs:+scheduleMs.toFixed(3), allEnded:finished };
+  }
+  const res = { contextState:ctx.state, sampleRate:ctx.sampleRate,
+                baseLatency:+(ctx.baseLatency*1000).toFixed(2),
+                outputLatency: ctx.outputLatency ? +(ctx.outputLatency*1000).toFixed(2) : null,
+                initMs:+(now()-t0).toFixed(1), decodes, poly };
+  results.audio = res;
+  save();
+  return res;
+}
+document.getElementById('audio').onclick = async () => out(document.getElementById('aout'), await runAudio());
+
+/* ---------------- 3. bench ---------------- */
+function runBench() {
+  const N = 200000;
+  const ring = new Float32Array(4096);
+  let idx = 0;
+  const t0 = now();
+  for (let i = 0; i < N; i++) { ring[idx++ & 4095] = i * 0.5; }
+  const handlerNs = +(((now() - t0) * 1e6) / N).toFixed(1);
+
+  const HZ = 120, SEC = 60, n = HZ * SEC;
+  const t1 = now();
+  const cols = {
+    t: new Int32Array(n), px: new Int16Array(n), py: new Int16Array(n),
+    tx: new Int16Array(n), ty: new Int16Array(n), id: new Uint8Array(n), fl: new Uint8Array(n),
+  };
+  for (let i = 0; i < n; i++) {
+    cols.t[i] = Math.round(i * 1000 / HZ);
+    const x = (i * 37) % 1440, y = (i * 53) % 900;
+    cols.px[i] = x * 8; cols.py[i] = y * 8; cols.tx[i] = x * 8; cols.ty[i] = y * 8;
+    cols.id[i] = i % 3; cols.fl[i] = i % 2;
+  }
+  const fillMs = +(now() - t1).toFixed(2);
+  const bytes = Object.values(cols).reduce((a, c) => a + c.byteLength, 0);
+  const t2 = now();
+  const clone = structuredClone(cols);
+  const cloneMs = +(now() - t2).toFixed(2);
+
+  const res = { handlerNsPerEvent:handlerNs, log:{ samples:n, bytes, fillMs, cloneMs,
+                 perSampleBytes:+(bytes/n).toFixed(0) } };
+  results.bench = res;
+  save();
+  return res;
+}
+document.getElementById('bench').onclick = () => out(document.getElementById('bout'), runBench());
+
+/* ---------------- export ---------------- */
+document.getElementById('export').onclick = async () => {
+  const text = JSON.stringify({ ua:navigator.userAgent, dpr:devicePixelRatio, ...results }, null, 2);
+  try { await navigator.clipboard.writeText(text); out(document.getElementById('eout'), '已复制到剪贴板\n' + text); }
+  catch { out(document.getElementById('eout'), text); }
+};
+
+/* live hz display */
+setInterval(() => {
+  if (!P.locked) return;
+  const w = P.hzWindow;
+  const hz = w.length > 1 ? w.length / ((w.at(-1) - w[0]) / 1000) : 0;
+  pout.textContent = `锁定中 · 事件 ${P.events} · 约 ${hz.toFixed(0)} Hz · 已切分 ${P.sweeps.length} 次划动`;
+}, 250);
+
+const saved = (() => { try { return JSON.parse(localStorage.getItem('spike:results') || 'null'); } catch { return null; } })();
+if (saved) { Object.assign(results, saved); out(document.getElementById('eout'), saved); }
+window.spike = { audio: runAudio, bench: runBench, pointer: () => document.getElementById('stop').click(), results, P, saved: () => JSON.parse(localStorage.getItem('spike:results') || 'null') };
+</script>
+</body>
+</html>
