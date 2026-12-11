@@ -110,8 +110,23 @@ interface InputMapping {
 | 焦距 px | `(viewportH/2) / tan(fovY/2)` | 450 |
 | 每 count 屏幕位移 | `f × tan(degPerCount)` | 0.231 px |
 
-- **`cm/360` 是唯一跨设备可比量**。同一 DPI 下改灵敏度、同灵敏度换 DPI，都换算到它再比较，否则历史成绩不可比。
-- `screen2d` 模式直接用上表算 `pxPerCount`，不做逐帧积分。`camera3d` 模式把角度增量给相机，屏幕位移由相机姿态推出。
+**浏览器限制（对第 2 节推导的修正）**：Pointer Lock 只提供 `movementX/Y`（CSS px，且可能已被 OS 指针加速处理），拿不到鼠标 counts。因此上表的 `pxPerCount` 是**理论估算**，真实映射只能实测：
+
+```ts
+interface Calibration {
+  schemaVersion: 1;
+  method: "swipe360" | "manual";
+  pxPer360: number;                 // 实测：横划一圈累计的 movementX
+  dpiDeclared: number | null;       // 用户手填，仅用于估算
+  pxPerCountEstimate: number | null;
+  cmPer360Estimate: number | null;  // 仅当 dpiDeclared 存在
+  measuredAt: string;
+  quality: { samples: number; spreadPct: number };  // spreadPct > 5 建议重测
+}
+```
+
+- **`pxPer360` 是浏览器里唯一实测可比量**；`cm/360` 是基于用户手填 DPI 的估算值，UI 上必须标注「估算」。跨设备比较只在同一 `pxPer360` 下成立。
+- `screen2d` 模式把实测 `pxPer360` 折算成 `pxPerCount`，不做逐帧积分。`camera3d` 模式把角度增量给相机，屏幕位移由相机姿态推出。
 - 加速度**默认关闭**：开启会让 `cm/360` 失效，成绩不可比；开启时在记录里打标 `acceleration.enabled=true`，统计页对两类数据分组。
 - 滤波会引入延迟（EMA `tau`），延迟计入反应时间统计，不允许静默加平滑。
 

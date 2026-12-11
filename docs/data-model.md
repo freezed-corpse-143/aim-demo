@@ -33,6 +33,7 @@ interface Settings {
   dpi: number;              // 100 – 32000，整数
   yawPerCountDeg: number;   // 0.07（Valorant 档）/ 0.022（CS 档）
   invertY: boolean;
+  calibration: Calibration | null; // 实测 pxPer360（runtime-model §2），null = 未校准
   crosshairId: string;      // → CrosshairPreset（docs/aim-runtime-model.md §1）
   hitSoundPackId: string;   // → HitSoundPack（§6）
   hitFxId: string;          // → HitFx（§7）
@@ -68,6 +69,7 @@ interface Round {
   params: RoundParams;
   canvas: { w: number; h: number; dpr: number };
   input: { sensitivity: number; dpi: number; yawPerCountDeg: number };  // 开局瞬间的快照
+  calibration: Calibration | null;  // 开局时的实测映射，统计页据此判断可比性
   seed: number;          // 生成策略与重放共用的 PRNG 种子
   crosshairId: string;   // 本局使用的准星预设
   spawner: SpawnerConfig; // 内嵌快照，不引用可变预设
@@ -164,6 +166,7 @@ interface Meta {
   },
   "canvas": { "w": 1440, "h": 900, "dpr": 1 },
   "input": { "sensitivity": 0.42, "dpi": 800, "yawPerCountDeg": 0.07 },
+  "calibration": { "schemaVersion": 1, "method": "swipe360", "pxPer360": 15400, "dpiDeclared": 800, "pxPerCountEstimate": 0.231, "cmPer360Estimate": 38.9, "measuredAt": "2026-12-11T20:05:00.000Z", "quality": { "samples": 3, "spreadPct": 1.8 } },
   "seed": 20731,
   "crosshairId": "ch_standard_cyan",
   "spawner": {
