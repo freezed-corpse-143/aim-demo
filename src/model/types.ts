@@ -1,0 +1,400 @@
+/**
+ * 共享契约。唯一来源：docs/data-model.md、docs/aim-runtime-model.md、docs/tech-stack.md。
+ * 任何模块都从这里 import type，不在别处重新声明同名结构。
+ */
+
+export type Mode = "balls";
+
+/* ------------------------------------------------------------------ 持久化 */
+
+export interface Calibration {
+  schemaVersion: 1;
+  method: "swipe360" | "manual";
+  pxPer360: number;
+  dpiDeclared: number | null;
+  pxPerCountEstimate: number | null;
+  cmPer360Estimate: number | null;
+  measuredAt: string;
+  quality: { samples: number; spreadPct: number };
+}
+
+export interface Settings {
+  schemaVersion: 1;
+  sensitivity: number;
+  dpi: number;
+  yawPerCountDeg: number;
+  invertY: boolean;
+  calibration: Calibration | null;
+  crosshairId: string;
+  hitSoundPackId: string;
+  hitFxId: string;
+  voicePackId: string | null;
+  audio: { masterVolume: number; muted: boolean };
+  logSampleHz: 0 | 60 | 120;
+}
+
+export interface RoundParams {
+  durationSec: number;
+  radiusPx: number;
+  areaW: number;
+  areaH: number;
+  refreshDelayMs: number;
+  preset: "custom" | "casual" | "standard" | "competitive";
+}
+
+export interface Hit {
+  /** 0–1，相对画布宽度 */
+  x: number;
+  /** 0–1，相对画布高度 */
+  y: number;
+  /** ms，目标出现 → 命中 */
+  rt: number;
+}
+
+export interface Round {
+  id: string;
+  schemaVersion: 1;
+  mode: Mode;
+  startedAt: string;
+  durationMs: number;
+  params: RoundParams;
+  canvas: { w: number; h: number; dpr: number };
+  input: { sensitivity: number; dpi: number; yawPerCountDeg: number };
+  calibration: Calibration | null;
+  seed: number;
+  crosshairId: string;
+  spawner: SpawnerConfig;
+  hitSoundPackId: string;
+  hitFxId: string;
+  logId: string | null;
+  clicks: number;
+  hits: Hit[];
+}
+
+export interface Meta {
+  schemaVersion: 1;
+  installedAt: string;
+  appVersion: string;
+}
+
+/* ------------------------------------------------------------------ 准星 */
+
+export interface LineGroup {
+  visible: boolean;
+  segments: 1 | 2 | 4;
+  lengthPx: number;
+  thicknessPx: number;
+  offsetPx: number;
+  opacity: number;
+  rotationDeg: 0 | 45;
+}
+
+export interface CrosshairPreset {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  color: string;
+  scaleWithResolution: boolean;
+  outline: { enabled: boolean; thicknessPx: number; opacity: number };
+  dot: { visible: boolean; thicknessPx: number; opacity: number };
+  inner: LineGroup;
+  outer: LineGroup;
+  error: {
+    movement: { enabled: boolean; multiplierPxPerPx: number };
+    firing: { enabled: boolean; multiplierPxPerPx: number };
+  };
+  sprite?: {
+    assetId: string;
+    sizePx: number;
+    anchor: "center";
+    replacesLines: boolean;
+    opacity: number;
+  };
+}
+
+export interface InputMapping {
+  schemaVersion: 1;
+  dpi: number;
+  sensitivity: number;
+  yawPerCountDeg: number;
+  mapping: "screen2d" | "camera3d";
+  fovYDeg: number;
+  acceleration: { enabled: boolean; exponent: number; capMultiplier: number };
+  filter: { mode: "none" | "ema" | "critDamped"; tauMs: number };
+  clamp: { maxPxPerFrame: number };
+}
+
+export interface MotionFx {
+  schemaVersion: 1;
+  id: string;
+  trail: {
+    enabled: boolean;
+    lengthMs: number;
+    samples: number;
+    widthFromPx: number;
+    widthToPx: number;
+    opacityFrom: number;
+    opacityTo: number;
+    blend: "normal" | "additive";
+    spline: "linear" | "catmullRom";
+  };
+  lag: { enabled: boolean; follow: number };
+  kick: { enabled: boolean; pxPerHit: number; decayMs: number; axis: "random" | "up" };
+}
+
+/* ------------------------------------------------------------------ 生成 */
+
+export interface SpawnerConfig {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  timing: {
+    mode: "afterHit" | "interval" | "manual";
+    delayMs: number;
+    jitterMs: number;
+    intervalMs: number;
+    maxAlive: number;
+  };
+  lifetime: { ms: number | null; countsAsMiss: boolean };
+  placement: {
+    strategy: "uniform" | "sequence" | "script";
+    region: { cx: number; cy: number; w: number; h: number };
+    minDistancePx: number;
+    sequence?: Array<{ x: number; y: number }>;
+  };
+  size: { radiusPx: number };
+  drift?: { vxPxPerSec: number; vyPxPerSec: number; bounce: boolean };
+  seed: number;
+}
+
+export interface TargetView {
+  id: string;
+  x: number;
+  y: number;
+  radiusPx: number;
+}
+
+export type SpawnAction =
+  | { type: "spawn"; x: number; y: number; radiusPx?: number; id?: string }
+  | { type: "remove"; id: string }
+  | { type: "none" };
+
+export interface SpawnerScript {
+  apiVersion: 1;
+  init(ctx: { rng: () => number; region: SpawnerConfig["placement"]["region"]; config: SpawnerConfig }): void;
+  tick(ctx: { tMs: number; alive: TargetView[]; lastHit: Hit | null }): SpawnAction[];
+}
+
+/* ------------------------------------------------------------------ 音频 */
+
+export interface VoiceLine {
+  id: string;
+  assetId: string;
+  durationMs: number;
+  subtitle: string;
+  triggers: Array<{ on: "roundStart" | "roundEnd" | "streak" | "lowTime" | "missStreak"; threshold?: number }>;
+  weight: number;
+  priority: number;
+}
+
+export interface VoicePack {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  policy: { concurrency: 1; cooldownMs: number; duckDb: number; noRepeatWindow: number };
+  lines: VoiceLine[];
+}
+
+export interface SoundAsset {
+  id: string;
+  sha256: string;
+  mime: "audio/wav" | "audio/mpeg" | "audio/ogg";
+  durationMs: number;
+  sampleRate: number;
+  channels: number;
+  bytes: number;
+  gainDb: number;
+}
+
+export interface HitSoundPack {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  hit: { assetId: string; gainDb: number; pitchJitterSemitones: number };
+  streak?: { assetId: string; everyN: number };
+  polyphony: number;
+  retriggerMs: number;
+}
+
+export interface HitFx {
+  schemaVersion: 1;
+  id: string;
+  marker: {
+    enabled: boolean;
+    color: string;
+    scaleFrom: number;
+    scaleTo: number;
+    rotateDeg: number;
+    durationMs: number;
+    easing: "linear" | "easeOut" | "easeOutBack";
+    style: "cross" | "x" | "dot";
+  };
+  ring: { enabled: boolean; fromScale: number; toScale: number; widthPx: number; durationMs: number; easing: string };
+  burst: {
+    enabled: boolean;
+    count: number;
+    speedPxPerSec: number;
+    spreadDeg: number;
+    gravityPxPerSec2: number;
+    lifetimeMs: number;
+    sizePx: number;
+  };
+  freezeMs: number;
+  shakePx: number;
+}
+
+/* ------------------------------------------------------------------ 日志 */
+
+export type LogEventType = "spawn" | "hit" | "click" | "miss" | "pause" | "resume" | "focus" | "spawnerError";
+
+export interface LogEvent {
+  t: number;
+  type: LogEventType;
+  targetId?: string;
+  x?: number;
+  y?: number;
+  rtMs?: number;
+  meta?: Record<string, string | number>;
+}
+
+export interface RoundLog {
+  schemaVersion: 1;
+  roundId: string;
+  sampleHz: 0 | 60 | 120;
+  inputHz: number;
+  durationMs: number;
+  columns: {
+    t: Int32Array;
+    px: Int16Array;
+    py: Int16Array;
+    tx: Int16Array;
+    ty: Int16Array;
+    targetId: Uint8Array;
+    flags: Uint8Array;
+  };
+  events: LogEvent[];
+  dropped: number;
+}
+
+/* ------------------------------------------------------------------ 派生 */
+
+export interface RoundStats {
+  hits: number;
+  clicks: number;
+  empty: number;
+  /** 0–1；clicks 为 0 时按 0 计 */
+  accuracy: number;
+  rtAvg: number | null;
+  rtMin: number | null;
+  rtMax: number | null;
+  rtP90: number | null;
+}
+
+/* ------------------------------------------------------------------ 校验 */
+
+export interface ValidationIssue {
+  path: string;
+  message: string;
+}
+
+/* ------------------------------------------------------------------ 存储 */
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface SettingsStore {
+  load(): Promise<Settings>;
+  save(s: Settings): Promise<void>;
+}
+
+export interface RoundStore {
+  /** 新局在前 */
+  list(): Promise<Round[]>;
+  add(r: Round): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export interface PresetStore<T> {
+  list(): Promise<T[]>;
+  put(item: T): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
+export interface MetaStore {
+  load(): Promise<Meta | null>;
+  save(m: Meta): Promise<void>;
+}
+
+export interface AssetStore {
+  put(id: string, blob: Blob): Promise<void>;
+  get(id: string): Promise<Blob | null>;
+  remove(id: string): Promise<void>;
+}
+
+export interface LogStore {
+  put(roundId: string, buf: ArrayBuffer): Promise<void>;
+  get(roundId: string): Promise<ArrayBuffer | null>;
+  /** 只保留最近 keep 条，返回删除数量 */
+  prune(keep: number): Promise<number>;
+}
+
+/* ------------------------------------------------------------------ 时钟与循环 */
+
+export interface Clock {
+  now(): number;
+  requestFrame(cb: (tMs: number) => void): number;
+  cancelFrame(handle: number): void;
+}
+
+export interface LoopOptions {
+  /** 固定步长，默认 1000/120 */
+  stepMs: number;
+  /** 单帧最多追多少 ms */
+  maxCatchUpMs: number;
+  onStep(dtMs: number): void;
+  onRender(alpha: number, tMs: number): void;
+}
+
+export interface Loop {
+  start(): void;
+  stop(): void;
+  setPaused(paused: boolean): void;
+  readonly running: boolean;
+  readonly paused: boolean;
+}
+
+/* ------------------------------------------------------------------ 输入 */
+
+export interface PointerSample {
+  tMs: number;
+  dx: number;
+  dy: number;
+}
+
+export interface PointerTracker {
+  push(s: PointerSample): void;
+  clear(): void;
+  consume(): PointerSample[];
+  stats(): { events: number; hz: number; totalDx: number; totalDy: number };
+}
+
+/* ------------------------------------------------------------------ UI */
+
+export interface VNode {
+  tag: string;
+  props?: Record<string, string | number | boolean>;
+  children?: Array<VNode | string>;
+}

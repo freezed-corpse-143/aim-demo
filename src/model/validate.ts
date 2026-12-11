@@ -1,0 +1,251 @@
+import type { Calibration, CrosshairPreset, Round, Settings, ValidationIssue } from "./types";
+
+/* ------------------------------------------------------------------ 小工具 */
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+function checkNumber(
+  issues: ValidationIssue[],
+  path: string,
+  v: unknown,
+  lo: number,
+  hi: number,
+  what: string,
+): void {
+  if (!isFiniteNumber(v)) {
+    issues.push({ path, message: `${what}必须是有限数字` });
+  } else if (v < lo || v > hi) {
+    issues.push({ path, message: `${what}必须在 ${lo}–${hi} 之间` });
+  }
+}
+
+function checkInt(
+  issues: ValidationIssue[],
+  path: string,
+  v: unknown,
+  lo: number,
+  hi: number,
+  what: string,
+): void {
+  if (!isFiniteNumber(v) || !Number.isInteger(v)) {
+    issues.push({ path, message: `${what}必须是整数` });
+  } else if (v < lo || v > hi) {
+    issues.push({ path, message: `${what}必须在 ${lo}–${hi} 之间` });
+  }
+}
+
+function checkPositive(issues: ValidationIssue[], path: string, v: unknown, what: string): void {
+  if (!isFiniteNumber(v) || v <= 0) {
+    issues.push({ path, message: `${what}必须大于 0` });
+  }
+}
+
+function checkBoolean(issues: ValidationIssue[], path: string, v: unknown, what: string): void {
+  if (typeof v !== "boolean") issues.push({ path, message: `${what}必须是布尔值` });
+}
+
+function checkNonEmptyString(issues: ValidationIssue[], path: string, v: unknown, what: string): void {
+  if (typeof v !== "string" || v.length === 0) {
+    issues.push({ path, message: `${what}必须是非空字符串` });
+  }
+}
+
+/* ------------------------------------------------------------------ 校准 */
+
+function calibrationIssues(c: Calibration, base: string): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (path: string, message: string) => issues.push({ path: `${base}.${path}`, message });
+
+  if (c?.schemaVersion !== 1) add("schemaVersion", "schemaVersion 必须为 1");
+  if (c?.method !== "swipe360" && c?.method !== "manual") add("method", "未知校准方式");
+  checkPositive(issues, `${base}.pxPer360`, c?.pxPer360, "pxPer360");
+  if (c?.dpiDeclared !== null) {
+    checkInt(issues, `${base}.dpiDeclared`, c?.dpiDeclared, 100, 32000, "dpiDeclared");
+  }
+  if (c?.pxPerCountEstimate !== null) {
+    checkPositive(issues, `${base}.pxPerCountEstimate`, c?.pxPerCountEstimate, "pxPerCountEstimate");
+  }
+  if (c?.cmPer360Estimate !== null) {
+    checkPositive(issues, `${base}.cmPer360Estimate`, c?.cmPer360Estimate, "cmPer360Estimate");
+  }
+  if (typeof c?.measuredAt !== "string" || !Number.isFinite(Date.parse(c.measuredAt))) {
+    add("measuredAt", "measuredAt 无法解析");
+  }
+  checkInt(issues, `${base}.quality.samples`, c?.quality?.samples, 0, 100000, "samples");
+  checkNumber(issues, `${base}.quality.spreadPct`, c?.quality?.spreadPct, 0, 100000, "spreadPct");
+
+  return issues;
+}
+
+/* ------------------------------------------------------------------ 对局 */
+
+export function validateRound(round: Round): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (path: string, message: string) => issues.push({ path, message });
+
+  if (round?.schemaVersion !== 1) add("schemaVersion", "schemaVersion 必须为 1");
+  if (round?.mode !== "balls") add("mode", "未知训练模式");
+
+  /* 不变量 5：startedAt 可解析，id 以 epoch ms 开头 */
+  const id = round?.id;
+  const startedAt = round?.startedAt;
+  checkNonEmptyString(issues, "id", id, "id");
+  const startedAtMs = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
+  if (!Number.isFinite(startedAtMs)) {
+    add("startedAt", "startedAt 必须是可解析的 ISO 8601 时间");
+  } else if (typeof id === "string" && !id.startsWith(String(startedAtMs))) {
+    add("id", `id 必须以 startedAt 的毫秒数 ${startedAtMs} 开头`);
+  }
+
+  /* 不变量 6：params 区间 */
+  const params = round?.params;
+  let maxDurationMs: number | null = null;
+  if (params) {
+    checkInt(issues, "params.durationSec", params.durationSec, 10, 300, "durationSec");
+    const durationSecValid =
+      isFiniteNumber(params.durationSec) &&
+      Number.isInteger(params.durationSec) &&
+      params.durationSec >= 10 &&
+      params.durationSec <= 300;
+    if (durationSecValid) maxDurationMs = (params.durationSec + 5) * 1000;
+    checkInt(issues, "params.radiusPx", params.radiusPx, 8, 40, "radiusPx");
+    checkNumber(issues, "params.areaW", params.areaW, 0.2, 1.0, "areaW");
+    checkNumber(issues, "params.areaH", params.areaH, 0.2, 1.0, "areaH");
+    checkInt(issues, "params.refreshDelayMs", params.refreshDelayMs, 0, 300, "refreshDelayMs");
+    if (!["custom", "casual", "standard", "competitive"].includes(params.preset)) {
+      add("params.preset", "未知预设");
+    }
+  } else {
+    add("params", "params 缺失");
+  }
+
+  /* 不变量 4：durationMs > 0 且 ≤ (durationSec + 5) * 1000 */
+  const durationMs = round?.durationMs;
+  if (!isFiniteNumber(durationMs) || durationMs <= 0) {
+    add("durationMs", "durationMs 必须大于 0");
+  } else if (maxDurationMs !== null && durationMs > maxDurationMs) {
+    add("durationMs", `durationMs 不能超过 (durationSec + 5) * 1000 = ${maxDurationMs}`);
+  }
+
+  /* canvas / input 快照 */
+  checkPositive(issues, "canvas.w", round?.canvas?.w, "画布宽度");
+  checkPositive(issues, "canvas.h", round?.canvas?.h, "画布高度");
+  checkPositive(issues, "canvas.dpr", round?.canvas?.dpr, "devicePixelRatio");
+  checkNumber(issues, "input.sensitivity", round?.input?.sensitivity, 0.05, 5.0, "sensitivity");
+  checkInt(issues, "input.dpi", round?.input?.dpi, 100, 32000, "dpi");
+  checkPositive(issues, "input.yawPerCountDeg", round?.input?.yawPerCountDeg, "yawPerCountDeg");
+
+  /* 不变量 3：0 ≤ hits.length ≤ clicks */
+  const clicks = round?.clicks;
+  if (!isFiniteNumber(clicks) || !Number.isInteger(clicks) || clicks < 0) {
+    add("clicks", "clicks 必须是非负整数");
+  }
+  const hits = round?.hits;
+  if (!Array.isArray(hits)) {
+    add("hits", "hits 必须是数组");
+  } else {
+    /* 不变量 1、2 */
+    hits.forEach((h, i) => {
+      checkNumber(issues, `hits[${i}].x`, h?.x, 0, 1, "命中 x 坐标");
+      checkNumber(issues, `hits[${i}].y`, h?.y, 0, 1, "命中 y 坐标");
+      checkInt(issues, `hits[${i}].rt`, h?.rt, 1, 60000, "反应时间 rt");
+    });
+    if (isFiniteNumber(clicks) && hits.length > clicks) {
+      add("hits", `命中数 ${hits.length} 不能超过点击数 ${clicks}`);
+    }
+  }
+
+  const calibration = round?.calibration;
+  if (calibration) issues.push(...calibrationIssues(calibration, "calibration"));
+
+  return issues;
+}
+
+/* ------------------------------------------------------------------ 设置 */
+
+export function validateSettings(s: Settings): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  if (s?.schemaVersion !== 1) issues.push({ path: "schemaVersion", message: "schemaVersion 必须为 1" });
+  checkNumber(issues, "sensitivity", s?.sensitivity, 0.05, 5.0, "sensitivity");
+  checkInt(issues, "dpi", s?.dpi, 100, 32000, "dpi");
+  checkPositive(issues, "yawPerCountDeg", s?.yawPerCountDeg, "yawPerCountDeg");
+  checkBoolean(issues, "invertY", s?.invertY, "invertY");
+  checkNonEmptyString(issues, "crosshairId", s?.crosshairId, "crosshairId");
+  checkNonEmptyString(issues, "hitSoundPackId", s?.hitSoundPackId, "hitSoundPackId");
+  checkNonEmptyString(issues, "hitFxId", s?.hitFxId, "hitFxId");
+  if (s?.voicePackId !== null) {
+    checkNonEmptyString(issues, "voicePackId", s?.voicePackId, "voicePackId");
+  }
+  checkNumber(issues, "audio.masterVolume", s?.audio?.masterVolume, 0, 1, "主音量");
+  checkBoolean(issues, "audio.muted", s?.audio?.muted, "muted");
+  if (s?.logSampleHz !== 0 && s?.logSampleHz !== 60 && s?.logSampleHz !== 120) {
+    issues.push({ path: "logSampleHz", message: "logSampleHz 只能是 0 / 60 / 120" });
+  }
+  const calibration = s?.calibration;
+  if (calibration) issues.push(...calibrationIssues(calibration, "calibration"));
+
+  return issues;
+}
+
+/* ------------------------------------------------------------------ 准星 */
+
+function lineGroupIssues(
+  issues: ValidationIssue[],
+  base: string,
+  g: CrosshairPreset["inner"],
+): void {
+  checkBoolean(issues, `${base}.visible`, g?.visible, "visible");
+  if (g?.segments !== 1 && g?.segments !== 2 && g?.segments !== 4) {
+    issues.push({ path: `${base}.segments`, message: "segments 只能是 1 / 2 / 4" });
+  }
+  checkNumber(issues, `${base}.lengthPx`, g?.lengthPx, 1, 40, "lengthPx");
+  checkNumber(issues, `${base}.thicknessPx`, g?.thicknessPx, 1, 10, "thicknessPx");
+  checkNumber(issues, `${base}.offsetPx`, g?.offsetPx, 0, 40, "offsetPx");
+  checkNumber(issues, `${base}.opacity`, g?.opacity, 0, 1, "opacity");
+  if (g?.rotationDeg !== 0 && g?.rotationDeg !== 45) {
+    issues.push({ path: `${base}.rotationDeg`, message: "rotationDeg 只能是 0 / 45" });
+  }
+}
+
+export function validateCrosshair(c: CrosshairPreset): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  if (c?.schemaVersion !== 1) issues.push({ path: "schemaVersion", message: "schemaVersion 必须为 1" });
+  checkNonEmptyString(issues, "id", c?.id, "id");
+  checkNonEmptyString(issues, "name", c?.name, "name");
+  if (typeof c?.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(c.color)) {
+    issues.push({ path: "color", message: "color 必须是 #RRGGBB" });
+  }
+  checkBoolean(issues, "scaleWithResolution", c?.scaleWithResolution, "scaleWithResolution");
+
+  checkNumber(issues, "outline.thicknessPx", c?.outline?.thicknessPx, 0, 10, "描边粗细");
+  checkNumber(issues, "outline.opacity", c?.outline?.opacity, 0, 1, "描边不透明度");
+  checkBoolean(issues, "outline.enabled", c?.outline?.enabled, "描边开关");
+
+  checkBoolean(issues, "dot.visible", c?.dot?.visible, "中心点开关");
+  checkNumber(issues, "dot.thicknessPx", c?.dot?.thicknessPx, 1, 10, "中心点粗细");
+  checkNumber(issues, "dot.opacity", c?.dot?.opacity, 0, 1, "中心点不透明度");
+
+  lineGroupIssues(issues, "inner", c?.inner);
+  lineGroupIssues(issues, "outer", c?.outer);
+
+  checkNumber(issues, "error.movement.multiplierPxPerPx", c?.error?.movement?.multiplierPxPerPx, 0, 10, "移动误差倍率");
+  checkNumber(issues, "error.firing.multiplierPxPerPx", c?.error?.firing?.multiplierPxPerPx, 0, 10, "开火误差倍率");
+  checkBoolean(issues, "error.movement.enabled", c?.error?.movement?.enabled, "移动误差开关");
+  checkBoolean(issues, "error.firing.enabled", c?.error?.firing?.enabled, "开火误差开关");
+
+  const sprite = c?.sprite;
+  if (sprite) {
+    checkNonEmptyString(issues, "sprite.assetId", sprite.assetId, "sprite.assetId");
+    checkPositive(issues, "sprite.sizePx", sprite.sizePx, "sprite.sizePx");
+    if (sprite.anchor !== "center") {
+      issues.push({ path: "sprite.anchor", message: 'sprite.anchor 只能是 "center"' });
+    }
+    checkNumber(issues, "sprite.opacity", sprite.opacity, 0, 1, "sprite.opacity");
+  }
+
+  return issues;
+}

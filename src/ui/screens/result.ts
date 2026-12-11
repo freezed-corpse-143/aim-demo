@@ -1,0 +1,81 @@
+import type { RoundStats, VNode } from "../../model/types";
+import { h } from "../dom";
+
+export interface ResultModel {
+  stats: RoundStats;
+  durationSec: number;
+  radiusPx: number;
+  /** 例如 "标准难度" */
+  presetLabel: string;
+  /** 例如 "12-11 20:31" */
+  startedAtLabel: string;
+}
+
+const pct = (value: number): string => {
+  const n = value * 100;
+  return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
+};
+
+const ms = (value: number | null): string => (value == null ? "—" : `${Math.round(value)} ms`);
+
+function stat(label: string, value: string): VNode {
+  return h(
+    "div",
+    { class: "stat" },
+    h("span", { class: "stat__label" }, label),
+    h("span", { class: "stat__value" }, value),
+  );
+}
+
+export function resultScreen(m: ResultModel): VNode {
+  const s = m.stats;
+
+  return h(
+    "section",
+    { class: "screen screen--result", "data-screen": "result" },
+    h(
+      "header",
+      { class: "screen__head" },
+      h("h1", { class: "screen__title" }, "训练完成"),
+      h(
+        "p",
+        { class: "screen__subtitle" },
+        `${m.durationSec} 秒 · 球半径 ${m.radiusPx} px · ${m.presetLabel} · ${m.startedAtLabel}`,
+      ),
+    ),
+    h(
+      "div",
+      { class: "result-summary" },
+      h("p", { class: "card__label" }, "准确率"),
+      h("p", { class: "result-accuracy" }, pct(s.accuracy)),
+      h("p", { class: "result-counts" }, `命中 ${s.hits} · 点击 ${s.clicks}`),
+    ),
+    h(
+      "div",
+      { class: "stat-grid" },
+      stat("命中", String(s.hits)),
+      stat("空枪", String(s.empty)),
+      stat("总点击", String(s.clicks)),
+      stat("平均反应", ms(s.rtAvg)),
+      stat("最快", ms(s.rtMin)),
+      stat("最慢", ms(s.rtMax)),
+    ),
+    h(
+      "div",
+      { class: "card result-distribution" },
+      h("p", { class: "card__label" }, "命中位置分布"),
+      h("div", { class: "hitmap hitmap--placeholder" }, "命中分布图占位"),
+    ),
+    h(
+      "div",
+      { class: "result-actions" },
+      h(
+        "button",
+        { class: "btn btn--primary", type: "button", "data-action": "replay" },
+        "再来一局（同参）",
+      ),
+      h("button", { class: "btn", type: "button", "data-action": "setup" }, "调整参数"),
+      h("a", { class: "link", href: "#/" }, "返回首页"),
+    ),
+  );
+}

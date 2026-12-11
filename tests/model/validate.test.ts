@@ -1,0 +1,285 @@
+import { describe, expect, it } from "vitest";
+import {
+  validateCrosshair,
+  validateRound,
+  validateSettings,
+} from "../../src/model/validate";
+import type {
+  CrosshairPreset,
+  LineGroup,
+  Round,
+  Settings,
+  SpawnerConfig,
+  ValidationIssue,
+} from "../../src/model/types";
+
+const paths = (issues: ValidationIssue[]) => issues.map((i) => i.path);
+
+const spawner: SpawnerConfig = {
+  schemaVersion: 1,
+  id: "sp_default",
+  name: "默认",
+  timing: { mode: "afterHit", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+  lifetime: { ms: null, countsAsMiss: false },
+  placement: {
+    strategy: "uniform",
+    region: { cx: 0.5, cy: 0.5, w: 0.6, h: 0.6 },
+    minDistancePx: 120,
+  },
+  size: { radiusPx: 16 },
+  seed: 20731,
+};
+
+function makeRound(over: Partial<Round> = {}): Round {
+  const startedAt = "2026-12-11T20:31:00.000Z";
+  return {
+    id: `${Date.parse(startedAt)}-1a2b`,
+    schemaVersion: 1,
+    mode: "balls",
+    startedAt,
+    durationMs: 60034,
+    params: {
+      durationSec: 60,
+      radiusPx: 16,
+      areaW: 0.6,
+      areaH: 0.6,
+      refreshDelayMs: 0,
+      preset: "standard",
+    },
+    canvas: { w: 1440, h: 900, dpr: 1 },
+    input: { sensitivity: 0.42, dpi: 800, yawPerCountDeg: 0.07 },
+    calibration: null,
+    seed: 20731,
+    crosshairId: "ch_standard_cyan",
+    spawner,
+    hitSoundPackId: "hs_click",
+    hitFxId: "fx_standard",
+    logId: null,
+    clicks: 97,
+    hits: [
+      { x: 0.426, y: 0.338, rt: 312 },
+      { x: 0.611, y: 0.502, rt: 288 },
+    ],
+    ...over,
+  };
+}
+
+function makeSettings(over: Partial<Settings> = {}): Settings {
+  return {
+    schemaVersion: 1,
+    sensitivity: 0.42,
+    dpi: 800,
+    yawPerCountDeg: 0.07,
+    invertY: false,
+    calibration: null,
+    crosshairId: "ch_standard_cyan",
+    hitSoundPackId: "hs_click",
+    hitFxId: "fx_standard",
+    voicePackId: null,
+    audio: { masterVolume: 0.8, muted: false },
+    logSampleHz: 60,
+    ...over,
+  };
+}
+
+const lineGroup = (over: Partial<LineGroup> = {}): LineGroup => ({
+  visible: true,
+  segments: 4,
+  lengthPx: 6,
+  thicknessPx: 2,
+  offsetPx: 3,
+  opacity: 1,
+  rotationDeg: 0,
+  ...over,
+});
+
+function makeCrosshair(over: Partial<CrosshairPreset> = {}): CrosshairPreset {
+  return {
+    schemaVersion: 1,
+    id: "ch_standard_cyan",
+    name: "微十字 · 青",
+    color: "#00E5FF",
+    scaleWithResolution: true,
+    outline: { enabled: true, thicknessPx: 1, opacity: 1 },
+    dot: { visible: true, thicknessPx: 1, opacity: 1 },
+    inner: lineGroup(),
+    outer: lineGroup({ visible: false, lengthPx: 2, thicknessPx: 1, offsetPx: 6 }),
+    error: {
+      movement: { enabled: true, multiplierPxPerPx: 0 },
+      firing: { enabled: true, multiplierPxPerPx: 0 },
+    },
+    ...over,
+  };
+}
+
+describe("validateRound", () => {
+  it("合法对局无 issue", () => {
+    expect(validateRound(makeRound())).toEqual([]);
+  });
+
+  it("命中坐标越界", () => {
+    const r = makeRound();
+    r.hits[0].x = -0.01;
+    r.hits[1].y = 1.01;
+    expect(paths(validateRound(r))).toEqual(
+      expect.arrayContaining(["hits[0].x", "hits[1].y"]),
+    );
+  });
+
+  it("rt 必须为整数且 0 < rt ≤ 60000", () => {
+    expect(paths(validateRound(makeRound({ hits: [{ x: 0.5, y: 0.5, rt: 0 }] })))).toContain(
+      "hits[0].rt",
+    );
+    expect(paths(validateRound(makeRound({ hits: [{ x: 0.5, y: 0.5, rt: 60001 }] })))).toContain(
+      "hits[0].rt",
+    );
+    expect(
+      paths(validateRound(makeRound({ hits: [{ x: 0.5, y: 0.5, rt: 12.5 }] }))),
+    ).toContain("hits[0].rt");
+  });
+
+  it("命中数不能超过点击数", () => {
+    const r = makeRound({ clicks: 1 });
+    expect(paths(validateRound(r))).toContain("hits");
+  });
+
+  it("durationMs 必须在 (0, (durationSec+5)*1000]", () => {
+    expect(paths(validateRound(makeRound({ durationMs: 0 })))).toContain("durationMs");
+    expect(paths(validateRound(makeRound({ durationMs: 65001 })))).toContain("durationMs");
+  });
+
+  it("startedAt 不可解析 / id 前缀不匹配", () => {
+    expect(paths(validateRound(makeRound({ startedAt: "not-a-date" })))).toContain("startedAt");
+    expect(paths(validateRound(makeRound({ id: "0-1a2b" })))).toContain("id");
+  });
+
+  it("params 各字段区间", () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ durationSec: 5 }, "params.durationSec"],
+      [{ durationSec: 301 }, "params.durationSec"],
+      [{ durationSec: 60.5 }, "params.durationSec"],
+      [{ radiusPx: 7 }, "params.radiusPx"],
+      [{ radiusPx: 41 }, "params.radiusPx"],
+      [{ areaW: 0.1 }, "params.areaW"],
+      [{ areaH: 1.1 }, "params.areaH"],
+      [{ refreshDelayMs: -1 }, "params.refreshDelayMs"],
+      [{ refreshDelayMs: 301 }, "params.refreshDelayMs"],
+      [{ preset: "bogus" }, "params.preset"],
+    ];
+    for (const [patch, path] of cases) {
+      const r = makeRound();
+      Object.assign(r.params, patch);
+      expect(paths(validateRound(r)), JSON.stringify(patch)).toContain(path);
+    }
+  });
+
+  it("clicks 必须是非负整数", () => {
+    expect(paths(validateRound(makeRound({ clicks: -1 })))).toContain("clicks");
+    expect(paths(validateRound(makeRound({ clicks: 1.5 })))).toContain("clicks");
+  });
+});
+
+describe("validateSettings", () => {
+  it("合法设置无 issue", () => {
+    expect(validateSettings(makeSettings())).toEqual([]);
+  });
+
+  it("灵敏度 / DPI / 音量 / 采样率区间", () => {
+    expect(paths(validateSettings(makeSettings({ sensitivity: 0.01 })))).toContain("sensitivity");
+    expect(paths(validateSettings(makeSettings({ sensitivity: 6 })))).toContain("sensitivity");
+    expect(paths(validateSettings(makeSettings({ dpi: 50 })))).toContain("dpi");
+    expect(paths(validateSettings(makeSettings({ dpi: 800.5 })))).toContain("dpi");
+    const badAudio = makeSettings({ audio: { masterVolume: 1.5, muted: false } });
+    expect(paths(validateSettings(badAudio))).toContain("audio.masterVolume");
+    expect(
+      paths(validateSettings({ ...makeSettings(), logSampleHz: 30 as unknown as 60 })),
+    ).toContain("logSampleHz");
+  });
+
+  it("空 id 与非法校准被拒绝", () => {
+    expect(paths(validateSettings(makeSettings({ crosshairId: "" })))).toContain("crosshairId");
+    const s = makeSettings({
+      calibration: {
+        schemaVersion: 1,
+        method: "swipe360",
+        pxPer360: 0,
+        dpiDeclared: 800,
+        pxPerCountEstimate: 1,
+        cmPer360Estimate: 48.9,
+        measuredAt: "2026-12-11T20:05:00.000Z",
+        quality: { samples: 3, spreadPct: -1 },
+      },
+    });
+    const p = paths(validateSettings(s));
+    expect(p).toEqual(
+      expect.arrayContaining(["calibration.pxPer360", "calibration.quality.spreadPct"]),
+    );
+  });
+});
+
+describe("validateCrosshair", () => {
+  it("合法准星无 issue", () => {
+    expect(validateCrosshair(makeCrosshair())).toEqual([]);
+  });
+
+  it("线组区间：长度/粗细/间隙/不透明度/段数/旋转", () => {
+    expect(paths(validateCrosshair(makeCrosshair({ inner: lineGroup({ lengthPx: 0 }) })))).toContain(
+      "inner.lengthPx",
+    );
+    expect(
+      paths(validateCrosshair(makeCrosshair({ inner: lineGroup({ thicknessPx: 11 }) }))),
+    ).toContain("inner.thicknessPx");
+    expect(
+      paths(validateCrosshair(makeCrosshair({ outer: lineGroup({ offsetPx: 41 }) }))),
+    ).toContain("outer.offsetPx");
+    expect(
+      paths(validateCrosshair(makeCrosshair({ inner: lineGroup({ opacity: 1.2 }) }))),
+    ).toContain("inner.opacity");
+    expect(
+      paths(
+        validateCrosshair(
+          makeCrosshair({ inner: lineGroup({ segments: 3 as unknown as 4 }) }),
+        ),
+      ),
+    ).toContain("inner.segments");
+    expect(
+      paths(
+        validateCrosshair(
+          makeCrosshair({ inner: lineGroup({ rotationDeg: 30 as unknown as 0 }) }),
+        ),
+      ),
+    ).toContain("inner.rotationDeg");
+  });
+
+  it("颜色、中心点、描边、误差倍率", () => {
+    expect(paths(validateCrosshair(makeCrosshair({ color: "red" })))).toContain("color");
+    expect(
+      paths(validateCrosshair(makeCrosshair({ dot: { visible: true, thicknessPx: 0, opacity: 1 } }))),
+    ).toContain("dot.thicknessPx");
+    expect(
+      paths(validateCrosshair(makeCrosshair({ outline: { enabled: true, thicknessPx: 11, opacity: 1 } }))),
+    ).toContain("outline.thicknessPx");
+    expect(
+      paths(
+        validateCrosshair(
+          makeCrosshair({
+            error: {
+              movement: { enabled: true, multiplierPxPerPx: 11 },
+              firing: { enabled: true, multiplierPxPerPx: 0 },
+            },
+          }),
+        ),
+      ),
+    ).toContain("error.movement.multiplierPxPerPx");
+  });
+
+  it("精灵层字段校验", () => {
+    const c = makeCrosshair({
+      sprite: { assetId: "", sizePx: 0, anchor: "center", replacesLines: true, opacity: 2 },
+    });
+    const p = paths(validateCrosshair(c));
+    expect(p).toEqual(
+      expect.arrayContaining(["sprite.assetId", "sprite.sizePx", "sprite.opacity"]),
+    );
+  });
+});

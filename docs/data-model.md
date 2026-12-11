@@ -166,7 +166,7 @@ interface Meta {
   },
   "canvas": { "w": 1440, "h": 900, "dpr": 1 },
   "input": { "sensitivity": 0.42, "dpi": 800, "yawPerCountDeg": 0.07 },
-  "calibration": { "schemaVersion": 1, "method": "swipe360", "pxPer360": 15400, "dpiDeclared": 800, "pxPerCountEstimate": 0.231, "cmPer360Estimate": 38.9, "measuredAt": "2026-12-11T20:05:00.000Z", "quality": { "samples": 3, "spreadPct": 1.8 } },
+  "calibration": { "schemaVersion": 1, "method": "swipe360", "pxPer360": 12252, "dpiDeclared": 800, "pxPerCountEstimate": 1, "cmPer360Estimate": 38.9, "measuredAt": "2026-12-11T20:05:00.000Z", "quality": { "samples": 3, "spreadPct": 1.8 } },
   "seed": 20731,
   "crosshairId": "ch_standard_cyan",
   "spawner": {

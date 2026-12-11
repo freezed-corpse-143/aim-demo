@@ -1,0 +1,219 @@
+/**
+ * 结构迁移：把持久化读取到的任意 JSON 抬升为当前 schemaVersion 的对象。
+ * 纯函数、不依赖 DOM / 校验模块：缺失字段取默认值，类型不符则替换为默认值。
+ * 取值范围校验属于 validate.ts，这里只保证“结构可用”。
+ */
+
+import type {
+  Calibration,
+  Hit,
+  Round,
+  RoundParams,
+  Settings,
+  SpawnerConfig,
+} from "../model/types";
+
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const num = (v: unknown, def: number): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : def;
+
+const int = (v: unknown, def: number): number => {
+  const n = num(v, NaN);
+  return Number.isFinite(n) ? Math.trunc(n) : def;
+};
+
+const str = (v: unknown, def: string): string =>
+  typeof v === "string" ? v : def;
+
+const bool = (v: unknown, def: boolean): boolean =>
+  typeof v === "boolean" ? v : def;
+
+const oneOf = <T extends string | number>(
+  v: unknown,
+  allowed: readonly T[],
+  def: T,
+): T => (allowed.includes(v as T) ? (v as T) : def);
+
+/** 出厂设置。每次返回新对象，避免调用方改到共享状态。 */
+export function defaultSettings(): Settings {
+  return {
+    schemaVersion: 1,
+    sensitivity: 0.42,
+    dpi: 800,
+    yawPerCountDeg: 0.07,
+    invertY: false,
+    calibration: null,
+    crosshairId: "ch_standard_cyan",
+    hitSoundPackId: "hs_click",
+    hitFxId: "fx_standard",
+    voicePackId: null,
+    audio: { masterVolume: 0.8, muted: false },
+    logSampleHz: 60,
+  };
+}
+
+function migrateCalibration(v: unknown): Calibration | null {
+  if (!isObj(v)) return null;
+  const pxPer360 = num(v.pxPer360, 0);
+  // pxPer360 缺失/非法的校准没有可比性，按未校准处理。
+  if (pxPer360 <= 0) return null;
+  const quality = isObj(v.quality) ? v.quality : {};
+  return {
+    schemaVersion: 1,
+    method: oneOf(v.method, ["swipe360", "manual"] as const, "manual"),
+    pxPer360,
+    dpiDeclared: typeof v.dpiDeclared === "number" ? v.dpiDeclared : null,
+    pxPerCountEstimate:
+      typeof v.pxPerCountEstimate === "number" ? v.pxPerCountEstimate : null,
+    cmPer360Estimate:
+      typeof v.cmPer360Estimate === "number" ? v.cmPer360Estimate : null,
+    measuredAt: str(v.measuredAt, new Date(0).toISOString()),
+    quality: {
+      samples: int(quality.samples, 1),
+      spreadPct: num(quality.spreadPct, 0),
+    },
+  };
+}
+
+export function migrateSettings(raw: unknown): Settings {
+  const d = defaultSettings();
+  if (!isObj(raw)) return d;
+  const audio = isObj(raw.audio) ? raw.audio : {};
+  return {
+    schemaVersion: 1,
+    sensitivity: num(raw.sensitivity, d.sensitivity),
+    dpi: int(raw.dpi, d.dpi),
+    yawPerCountDeg: num(raw.yawPerCountDeg, d.yawPerCountDeg),
+    invertY: bool(raw.invertY, d.invertY),
+    calibration: migrateCalibration(raw.calibration),
+    crosshairId: str(raw.crosshairId, d.crosshairId),
+    hitSoundPackId: str(raw.hitSoundPackId, d.hitSoundPackId),
+    hitFxId: str(raw.hitFxId, d.hitFxId),
+    voicePackId: typeof raw.voicePackId === "string" ? raw.voicePackId : null,
+    audio: {
+      masterVolume: num(audio.masterVolume, d.audio.masterVolume),
+      muted: bool(audio.muted, d.audio.muted),
+    },
+    logSampleHz: oneOf(raw.logSampleHz, [0, 60, 120] as const, d.logSampleHz),
+  };
+}
+
+function migrateSpawner(v: unknown): SpawnerConfig {
+  const o = isObj(v) ? v : {};
+  const timing = isObj(o.timing) ? o.timing : {};
+  const lifetime = isObj(o.lifetime) ? o.lifetime : {};
+  const placement = isObj(o.placement) ? o.placement : {};
+  const region = isObj(placement.region) ? placement.region : {};
+  const size = isObj(o.size) ? o.size : {};
+  const drift = isObj(o.drift) ? o.drift : null;
+  const sequence = Array.isArray(placement.sequence)
+    ? placement.sequence
+        .filter(isObj)
+        .map((p) => ({ x: num(p.x, 0), y: num(p.y, 0) }))
+    : undefined;
+  return {
+    schemaVersion: 1,
+    id: str(o.id, "sp_default"),
+    name: str(o.name, "默认 · 命中即刷"),
+    timing: {
+      mode: oneOf(timing.mode, ["afterHit", "interval", "manual"] as const, "afterHit"),
+      delayMs: int(timing.delayMs, 0),
+      jitterMs: int(timing.jitterMs, 0),
+      intervalMs: int(timing.intervalMs, 0),
+      maxAlive: int(timing.maxAlive, 1),
+    },
+    lifetime: {
+      ms: typeof lifetime.ms === "number" ? lifetime.ms : null,
+      countsAsMiss: bool(lifetime.countsAsMiss, false),
+    },
+    placement: {
+      strategy: oneOf(
+        placement.strategy,
+        ["uniform", "sequence", "script"] as const,
+        "uniform",
+      ),
+      region: {
+        cx: num(region.cx, 0.5),
+        cy: num(region.cy, 0.5),
+        w: num(region.w, 0.6),
+        h: num(region.h, 0.6),
+      },
+      minDistancePx: int(placement.minDistancePx, 120),
+      ...(sequence ? { sequence } : {}),
+    },
+    size: { radiusPx: int(size.radiusPx, 16) },
+    ...(drift
+      ? {
+          drift: {
+            vxPxPerSec: num(drift.vxPxPerSec, 0),
+            vyPxPerSec: num(drift.vyPxPerSec, 0),
+            bounce: bool(drift.bounce, false),
+          },
+        }
+      : {}),
+    seed: int(o.seed, 0),
+  };
+}
+
+function migrateParams(v: unknown): RoundParams {
+  const o = isObj(v) ? v : {};
+  return {
+    durationSec: int(o.durationSec, 60),
+    radiusPx: int(o.radiusPx, 16),
+    areaW: num(o.areaW, 0.6),
+    areaH: num(o.areaH, 0.6),
+    refreshDelayMs: int(o.refreshDelayMs, 0),
+    preset: oneOf(
+      o.preset,
+      ["custom", "casual", "standard", "competitive"] as const,
+      "standard",
+    ),
+  };
+}
+
+function migrateHit(v: unknown): Hit {
+  const o = isObj(v) ? v : {};
+  return { x: num(o.x, 0), y: num(o.y, 0), rt: int(o.rt, 0) };
+}
+
+/**
+ * 结构补全一局记录。返回对象总是可读的，但 id 缺失时为空串——
+ * 调用方（RoundStore）据此判断该条目不可用并丢弃。
+ */
+export function migrateRound(raw: unknown): Round {
+  const o = isObj(raw) ? raw : {};
+  const canvas = isObj(o.canvas) ? o.canvas : {};
+  const input = isObj(o.input) ? o.input : {};
+  const defaults = defaultSettings();
+  return {
+    id: str(o.id, ""),
+    schemaVersion: 1,
+    mode: oneOf(o.mode, ["balls"] as const, "balls"),
+    startedAt: str(o.startedAt, new Date(0).toISOString()),
+    durationMs: int(o.durationMs, 0),
+    params: migrateParams(o.params),
+    canvas: {
+      w: num(canvas.w, 0),
+      h: num(canvas.h, 0),
+      dpr: num(canvas.dpr, 1),
+    },
+    input: {
+      sensitivity: num(input.sensitivity, defaults.sensitivity),
+      dpi: int(input.dpi, defaults.dpi),
+      yawPerCountDeg: num(input.yawPerCountDeg, defaults.yawPerCountDeg),
+    },
+    calibration: migrateCalibration(o.calibration),
+    seed: int(o.seed, 0),
+    crosshairId: str(o.crosshairId, defaults.crosshairId),
+    spawner: migrateSpawner(o.spawner),
+    hitSoundPackId: str(o.hitSoundPackId, defaults.hitSoundPackId),
+    hitFxId: str(o.hitFxId, defaults.hitFxId),
+    logId: typeof o.logId === "string" ? o.logId : null,
+    clicks: int(o.clicks, 0),
+    hits: Array.isArray(o.hits) ? o.hits.map(migrateHit) : [],
+  };
+}

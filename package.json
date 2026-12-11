@@ -1,0 +1,21 @@
+{
+  "name": "aim-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:model": "vitest run tests/model",
+    "test:store": "vitest run tests/store",
+    "test:game": "vitest run tests/game",
+    "test:ui": "vitest run tests/ui"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}
