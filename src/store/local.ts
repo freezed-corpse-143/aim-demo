@@ -10,16 +10,19 @@ import type {
   MetaStore,
   PresetStore,
   Round,
+  RoundParams,
   RoundStore,
   Settings,
   SettingsStore,
   SpawnerConfig,
   StorageLike,
+  ValueStore,
 } from "../model/types";
-import { migrateRound, migrateSettings } from "./migrations";
+import { migrateRound, migrateSettings, migrateTraining } from "./migrations";
 
 export const STORAGE_KEYS = {
   settings: "aim:v0:settings",
+  training: "aim:v0:training",
   rounds: "aim:v0:rounds",
   meta: "aim:v0:meta",
   crosshairs: "aim:v0:crosshairs",
@@ -29,6 +32,21 @@ export const STORAGE_KEYS = {
 
 /** 对局历史封顶，超出时丢弃最旧（数组尾部）。 */
 export const ROUND_CAP = 200;
+
+function createValueStore<T>(
+  storage: StorageLike,
+  key: string,
+  normalize: (raw: unknown) => T,
+): ValueStore<T> {
+  return {
+    async load(): Promise<T> {
+      return normalize(readJson(storage, key));
+    },
+    async save(value: T): Promise<void> {
+      writeJson(storage, key, value);
+    },
+  };
+}
 
 /** 读取并解析 JSON；缺失或损坏返回 undefined。 */
 function readJson(storage: StorageLike, key: string): unknown {
@@ -138,6 +156,7 @@ function createMetaStore(storage: StorageLike): MetaStore {
 
 export interface LocalStore {
   settings: SettingsStore;
+  training: ValueStore<RoundParams>;
   rounds: RoundStore;
   crosshairs: PresetStore<CrosshairPreset>;
   spawners: PresetStore<SpawnerConfig>;
@@ -148,6 +167,7 @@ export interface LocalStore {
 export function createLocalStore(storage: StorageLike): LocalStore {
   return {
     settings: createSettingsStore(storage),
+    training: createValueStore(storage, STORAGE_KEYS.training, migrateTraining),
     rounds: createRoundStore(storage),
     crosshairs: createPresetStore<CrosshairPreset>(
       storage,

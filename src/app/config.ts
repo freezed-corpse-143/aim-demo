@@ -1,0 +1,154 @@
+import type { RoundParams, Settings, ValidationIssue } from "../model/types";
+import { validateSettings } from "../model/validate";
+
+/** 应用的完整可配置状态：设置 + 本局训练参数。 */
+export interface ConfigSnapshot {
+  settings: Settings;
+  training: RoundParams;
+}
+
+/** 持久化后端；watch 用于跨标签页/外部文件变更后的热更新。 */
+export interface ConfigSource {
+  load(): Promise<ConfigSnapshot>;
+  saveSettings(settings: Settings): Promise<void>;
+  saveTraining(training: RoundParams): Promise<void>;
+  watch?(onChange: () => void): () => void;
+}
+
+export interface ConfigStore {
+  snapshot(): ConfigSnapshot;
+  subscribe(fn: (snapshot: ConfigSnapshot) => void): () => void;
+  updateSettings(patch: Partial<Settings>): Promise<ValidationIssue[]>;
+  updateTraining(patch: Partial<RoundParams>): Promise<ValidationIssue[]>;
+  resetTraining(): Promise<void>;
+  exportJson(): string;
+  importJson(text: string): Promise<ValidationIssue[]>;
+  dispose(): void;
+}
+
+export const CONFIG_FILE_NAME = "aim-config.json";
+
+function validateTraining(t: RoundParams): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const check = (ok: boolean, path: string, message: string): void => {
+    if (!ok) issues.push({ path, message });
+  };
+  check(Number.isInteger(t.durationSec) && t.durationSec >= 10 && t.durationSec <= 300, "training.durationSec", "必须是 10–300 的整数");
+  check(Number.isInteger(t.radiusPx) && t.radiusPx >= 8 && t.radiusPx <= 40, "training.radiusPx", "必须是 8–40 的整数");
+  check(t.areaW >= 0.2 && t.areaW <= 1, "training.areaW", "必须是 0.2–1");
+  check(t.areaH >= 0.2 && t.areaH <= 1, "training.areaH", "必须是 0.2–1");
+  check(Number.isInteger(t.refreshDelayMs) && t.refreshDelayMs >= 0 && t.refreshDelayMs <= 300, "training.refreshDelayMs", "必须是 0–300 的整数");
+  check(["custom", "casual", "standard", "competitive"].includes(t.preset), "training.preset", "未知难度预设");
+  return issues;
+}
+
+/** 一层浅合并 + audio 子对象深合并：UI 只改一个音量时不丢 muted。 */
+function mergeSettings(current: Settings, patch: Partial<Settings>): Settings {
+  return {
+    ...current,
+    ...patch,
+    audio: { ...current.audio, ...(patch.audio ?? {}) },
+  };
+}
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export async function createConfigStore(src: ConfigSource): Promise<ConfigStore> {
+  let current = await src.load();
+  const listeners = new Set<(s: ConfigSnapshot) => void>();
+
+  const emit = (): void => {
+    for (const fn of listeners) fn(current);
+  };
+
+  const refresh = async (): Promise<void> => {
+    const next = await src.load();
+    if (same(next, current)) return;
+    current = next;
+    emit();
+  };
+
+  const off = src.watch?.(() => {
+    void refresh();
+  }) ?? null;
+
+  const store: ConfigStore = {
+    snapshot: () => current,
+
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+
+    async updateSettings(patch) {
+      const next = mergeSettings(current.settings, patch);
+      const issues = validateSettings(next);
+      if (issues.length > 0) return issues;
+      await src.saveSettings(next);
+      current = { ...current, settings: next };
+      emit();
+      return [];
+    },
+
+    async updateTraining(patch) {
+      const next: RoundParams = { ...current.training, ...patch };
+      const issues = validateTraining(next);
+      if (issues.length > 0) return issues;
+      await src.saveTraining(next);
+      current = { ...current, training: next };
+      emit();
+      return [];
+    },
+
+    async resetTraining() {
+      const defaults: RoundParams = { durationSec: 60, radiusPx: 16, areaW: 0.6, areaH: 0.6, refreshDelayMs: 0, preset: "standard" };
+      await src.saveTraining(defaults);
+      current = { ...current, training: defaults };
+      emit();
+    },
+
+    exportJson() {
+      return JSON.stringify({ schemaVersion: 1, settings: current.settings, training: current.training }, null, 2);
+    },
+
+    async importJson(text) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return [{ path: "$", message: "不是合法 JSON" }];
+      }
+      if (typeof parsed !== "object" || parsed === null) {
+        return [{ path: "$", message: "顶层必须是对象" }];
+      }
+      const obj = parsed as { settings?: unknown; training?: unknown };
+      const issues: ValidationIssue[] = [];
+      if (typeof obj.settings !== "object" || obj.settings === null) {
+        issues.push({ path: "settings", message: "缺少 settings" });
+      } else {
+        issues.push(...validateSettings(obj.settings as Settings));
+      }
+      if (typeof obj.training !== "object" || obj.training === null) {
+        issues.push({ path: "training", message: "缺少 training" });
+      } else {
+        issues.push(...validateTraining(obj.training as RoundParams));
+      }
+      if (issues.length > 0) return issues;
+
+      const settings = obj.settings as Settings;
+      const training = obj.training as RoundParams;
+      await src.saveSettings(settings);
+      await src.saveTraining(training);
+      current = { settings, training };
+      emit();
+      return [];
+    },
+
+    dispose() {
+      off?.();
+      listeners.clear();
+    },
+  };
+
+  return store;
+}

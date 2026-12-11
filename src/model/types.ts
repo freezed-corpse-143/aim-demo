@@ -320,6 +320,12 @@ export interface SettingsStore {
   save(s: Settings): Promise<void>;
 }
 
+/** 单个配置值的持久化（训练参数等）。 */
+export interface ValueStore<T> {
+  load(): Promise<T>;
+  save(value: T): Promise<void>;
+}
+
 export interface RoundStore {
   /** 新局在前 */
   list(): Promise<Round[]>;

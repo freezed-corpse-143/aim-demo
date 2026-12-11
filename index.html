@@ -33,6 +33,7 @@
       }
       .app-nav a { color: var(--muted); text-decoration: none; }
       .app-nav a:hover { color: var(--ink); }
+      .app-nav__spacer { flex: 1; }
       #app { max-width: 1280px; margin: 0 auto; padding: 32px 24px 96px; }
       h1 { font-size: 28px; margin: 0 0 8px; }
       p { margin: 4px 0; color: var(--muted); }
@@ -42,6 +43,7 @@
       }
       .btn--primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
       .btn--ghost { border-color: transparent; color: var(--muted); }
+      .btn { padding: 6px 12px; font-size: 13px; }
       .btn--danger { border-color: #c0392b; color: #c0392b; }
       .screen { display: grid; gap: 18px; }
       .screen__head { display: grid; gap: 2px; }
@@ -75,6 +77,10 @@
       <a href="#/setup">配置</a>
       <a href="#/stats">统计</a>
       <a href="#/settings">设置</a>
+      <span class="app-nav__spacer"></span>
+      <button class="btn btn--ghost" id="config-export" type="button">导出配置</button>
+      <button class="btn btn--ghost" id="config-import" type="button">导入配置</button>
+      <input id="config-file" type="file" accept="application/json" hidden />
     </nav>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>

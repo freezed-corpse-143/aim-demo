@@ -38,6 +38,40 @@ const oneOf = <T extends string | number>(
   def: T,
 ): T => (allowed.includes(v as T) ? (v as T) : def);
 
+/** 训练参数默认值；与 Setup 屏的「恢复默认参数」一致。 */
+export function defaultTraining(): RoundParams {
+  return {
+    durationSec: 60,
+    radiusPx: 16,
+    areaW: 0.6,
+    areaH: 0.6,
+    refreshDelayMs: 0,
+    preset: "standard",
+  };
+}
+
+/** 把任意 JSON 归一为可用训练参数：数值夹到合法区间，枚举回落到 custom。 */
+export function migrateTraining(raw: unknown): RoundParams {
+  const fallback = defaultTraining();
+  if (!isObj(raw)) return fallback;
+  const clamp = (v: unknown, min: number, max: number, d: number): number => {
+    const n = typeof v === "number" && Number.isFinite(v) ? v : d;
+    return Math.min(max, Math.max(min, n));
+  };
+  const preset = raw.preset;
+  return {
+    durationSec: Math.round(clamp(raw.durationSec, 10, 300, fallback.durationSec)),
+    radiusPx: Math.round(clamp(raw.radiusPx, 8, 40, fallback.radiusPx)),
+    areaW: clamp(raw.areaW, 0.2, 1, fallback.areaW),
+    areaH: clamp(raw.areaH, 0.2, 1, fallback.areaH),
+    refreshDelayMs: Math.round(clamp(raw.refreshDelayMs, 0, 300, fallback.refreshDelayMs)),
+    preset:
+      preset === "casual" || preset === "standard" || preset === "competitive" || preset === "custom"
+        ? preset
+        : "custom",
+  };
+}
+
 /** 出厂设置。每次返回新对象，避免调用方改到共享状态。 */
 export function defaultSettings(): Settings {
   return {

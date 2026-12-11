@@ -1,6 +1,7 @@
-import type { Round, RoundStats, Settings, VNode } from "./model/types";
+import type { Round, RoundParams, RoundStats, VNode } from "./model/types";
 import { computeStats } from "./model/metrics";
-import { createLocalStore } from "./store/local";
+import { createLocalStore, STORAGE_KEYS } from "./store/local";
+import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
@@ -16,7 +17,7 @@ if (!app) throw new Error("#app missing");
 const root: HTMLElement = app;
 
 const store = createLocalStore(window.localStorage);
-let settings: Settings | null = null;
+let config: ConfigStore;
 let rounds: Round[] = [];
 
 /** 训练会话尚未接入生成器与命中判定，先保留最小状态给 HUD/暂停使用。 */
@@ -42,6 +43,12 @@ const PRESET_LABEL: Record<string, string> = {
   custom: "自定义",
 };
 
+const PRESET_VALUES: Record<string, Partial<RoundParams>> = {
+  casual: { radiusPx: 24, areaW: 0.7, areaH: 0.7, refreshDelayMs: 150, preset: "casual" },
+  standard: { radiusPx: 16, areaW: 0.6, areaH: 0.6, refreshDelayMs: 0, preset: "standard" },
+  competitive: { radiusPx: 10, areaW: 0.5, areaH: 0.5, refreshDelayMs: 0, preset: "competitive" },
+};
+
 const EMPTY_STATS: RoundStats = {
   hits: 0,
   clicks: 0,
@@ -54,7 +61,7 @@ const EMPTY_STATS: RoundStats = {
 };
 
 function view(route: RouteId): VNode {
-  const s = settings;
+  const { settings: s, training: t } = config.snapshot();
   const last = rounds[0] ?? null;
   const p = last?.params;
 
@@ -79,12 +86,12 @@ function view(route: RouteId): VNode {
 
     case "setup":
       return setupScreen({
-        durationSec: p?.durationSec ?? 60,
-        radiusPx: p?.radiusPx ?? 16,
-        areaWPct: Math.round((p?.areaW ?? 0.6) * 100),
-        areaHPct: Math.round((p?.areaH ?? 0.6) * 100),
-        refreshDelayMs: p?.refreshDelayMs ?? 0,
-        preset: (p?.preset ?? "standard") as SetupPreset,
+        durationSec: t.durationSec,
+        radiusPx: t.radiusPx,
+        areaWPct: Math.round(t.areaW * 100),
+        areaHPct: Math.round(t.areaH * 100),
+        refreshDelayMs: t.refreshDelayMs,
+        preset: t.preset as SetupPreset,
       });
 
     case "playing":
@@ -106,9 +113,9 @@ function view(route: RouteId): VNode {
     case "result":
       return resultScreen({
         stats: last ? computeStats(last) : EMPTY_STATS,
-        durationSec: p?.durationSec ?? 60,
-        radiusPx: p?.radiusPx ?? 16,
-        presetLabel: PRESET_LABEL[p?.preset ?? "standard"] ?? "自定义",
+        durationSec: p?.durationSec ?? t.durationSec,
+        radiusPx: p?.radiusPx ?? t.radiusPx,
+        presetLabel: PRESET_LABEL[p?.preset ?? t.preset] ?? "自定义",
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
       });
 
@@ -136,21 +143,21 @@ function view(route: RouteId): VNode {
 
     case "settings":
       return settingsScreen({
-        sensitivity: s?.sensitivity ?? 0.42,
-        dpi: s?.dpi ?? 800,
-        invertY: s?.invertY ?? false,
-        calibration: s?.calibration
+        sensitivity: s.sensitivity,
+        dpi: s.dpi,
+        invertY: s.invertY,
+        calibration: s.calibration
           ? {
               pxPer360: s.calibration.pxPer360,
               cmPer360: s.calibration.cmPer360Estimate,
               spreadPct: s.calibration.quality.spreadPct,
             }
           : null,
-        crosshairName: s?.crosshairId ?? "—",
-        hitSoundPackName: s?.hitSoundPackId ?? "—",
-        voicePackName: s?.voicePackId ?? null,
-        volume: s?.audio.masterVolume ?? 0.8,
-        muted: s?.audio.muted ?? false,
+        crosshairName: s.crosshairId,
+        hitSoundPackName: s.hitSoundPackId,
+        voicePackName: s.voicePackId,
+        volume: s.audio.masterVolume,
+        muted: s.audio.muted,
         storedRounds: rounds.length,
         appVersion: "0.0.1",
       });
@@ -173,13 +180,7 @@ function paint(route: RouteId): void {
   root.replaceChildren(render(view(route)));
 }
 
-router.subscribe(paint);
-
-root.addEventListener("click", (event) => {
-  const el = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
-  const action = el?.dataset.action;
-  if (!action) return;
-
+function applyAction(action: string): void {
   switch (action) {
     case "start":
     case "resume":
@@ -188,29 +189,115 @@ root.addEventListener("click", (event) => {
       session.hits = 0;
       session.clicks = 0;
       router.navigate("playing");
-      break;
+      return;
     case "setup":
       router.navigate("setup");
-      break;
+      return;
     case "quit":
       router.navigate("home");
-      break;
+      return;
+    case "reset":
+      void config.resetTraining();
+      return;
     default:
-      // 训练参数、筛选、校准等控件尚未接控制器，保持页面状态不变。
       break;
   }
-});
+  if (action.startsWith("duration-")) {
+    const durationSec = Number(action.slice("duration-".length));
+    if (Number.isInteger(durationSec)) void config.updateTraining({ durationSec, preset: "custom" });
+    return;
+  }
+  if (action.startsWith("preset-")) {
+    const preset = PRESET_VALUES[action.slice("preset-".length)];
+    if (preset) void config.updateTraining(preset);
+  }
+}
 
-window.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  const current = router.current();
-  if (current === "playing") router.navigate("paused");
-  else if (current === "paused") router.navigate("playing");
-});
+function applyControl(el: HTMLInputElement): void {
+  const setting = el.dataset.setting;
+  const training = el.dataset.training;
+  if (!setting && !training) return;
+
+  const audio = config.snapshot().settings.audio;
+  if (setting === "invertY") {
+    void config.updateSettings({ invertY: el.checked });
+  } else if (setting === "muted") {
+    void config.updateSettings({ audio: { ...audio, muted: el.checked } });
+  } else if (setting === "volume") {
+    void config.updateSettings({ audio: { ...audio, masterVolume: Number(el.value) } });
+  } else if (setting === "dpi") {
+    void config.updateSettings({ dpi: Math.round(Number(el.value)) });
+  } else if (setting === "sensitivity") {
+    void config.updateSettings({ sensitivity: Number(el.value) });
+  } else if (training === "radiusPx") {
+    void config.updateTraining({ radiusPx: Math.round(Number(el.value)) });
+  } else if (training === "refreshDelayMs") {
+    void config.updateTraining({ refreshDelayMs: Math.round(Number(el.value)) });
+  } else if (training === "areaW") {
+    void config.updateTraining({ areaW: Number(el.value) / 100 });
+  } else if (training === "areaH") {
+    void config.updateTraining({ areaH: Number(el.value) / 100 });
+  }
+}
 
 async function boot(): Promise<void> {
-  settings = await store.settings.load();
+  config = await createConfigStore({
+    load: async () => ({
+      settings: await store.settings.load(),
+      training: await store.training.load(),
+    }),
+    saveSettings: (s) => store.settings.save(s),
+    saveTraining: (t) => store.training.save(t),
+    watch: (onChange) => {
+      const handler = (event: StorageEvent): void => {
+        if (event.key === STORAGE_KEYS.settings || event.key === STORAGE_KEYS.training) onChange();
+      };
+      window.addEventListener("storage", handler);
+      return () => window.removeEventListener("storage", handler);
+    },
+  });
+
   rounds = await store.rounds.list();
+
+  config.subscribe(() => paint(router.current()));
+  router.subscribe(paint);
+
+  root.addEventListener("click", (event) => {
+    const el = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
+    if (el?.dataset.action) applyAction(el.dataset.action);
+  });
+
+  root.addEventListener("change", (event) => {
+    const el = (event.target as HTMLElement | null)?.closest<HTMLInputElement>("[data-setting],[data-training]");
+    if (el) applyControl(el);
+  });
+
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const current = router.current();
+    if (current === "playing") router.navigate("paused");
+    else if (current === "paused") router.navigate("playing");
+  });
+
+  const fileInput = document.getElementById("config-file") as HTMLInputElement | null;
+  document.getElementById("config-export")?.addEventListener("click", () => {
+    const blob = new Blob([config.exportJson()], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = CONFIG_FILE_NAME;
+    link.click();
+    URL.revokeObjectURL(url);
+  });
+  document.getElementById("config-import")?.addEventListener("click", () => fileInput?.click());
+  fileInput?.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    const issues = await config.importJson(await file.text());
+    if (issues.length > 0) window.alert(issues.map((i) => `${i.path}: ${i.message}`).join("\n"));
+    fileInput.value = "";
+  });
+
   router.start();
 }
 
