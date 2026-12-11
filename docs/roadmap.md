@@ -3,14 +3,14 @@
 > 本项目**只有这一份进度文档**。每次改动完成、每次提交前，更新下表的「状态 / 证据 / 下一步」。
 > 不要新建 `progress.md`、`TODO.md` 或类似文件。
 
-最后更新：2026-12-11 · 提交 `e74a94d` · 索引：`codegraph init`（36 文件 / 622 节点 / 1 915 边）
+最后更新：2026-12-11 · 索引：`codegraph init`（36 文件 / 622 节点 / 1 915 边）
 
 ## 0. 快照
 
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **101 通过 / 12 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **116 通过 / 13 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -18,7 +18,7 @@
 
 | 区域 | 命令 | 通过 |
 |---|---|---|
-| 计算层 | `vitest run tests/model` | 39 |
+| 计算层 | `vitest run tests/model` | 54 |
 | 存储层 | `vitest run tests/store` | 21 |
 | 时序/输入 | `vitest run tests/game` | 9 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
@@ -39,7 +39,8 @@
 | M6 | 七屏 UI（VNode 工厂） | ✅ | 22 测试；每屏单一根节点与 `data-screen` |
 | M7 | 路由与应用外壳 | ✅ | 8 单测 + 浏览器 14 次跳转 |
 | M8 | 配置系统（文件→UI→编辑→写回→热更新） | ✅ | 10 单测 + 双标签页实测（§6） |
-| M9 | 训练会话核心 | ⬜ | 见 §2 |
+| M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
+| M9b | 训练会话核心 | ⬜ | 见 §2 |
 | M10 | Canvas 渲染与准星/命中动效 | ⬜ | 见 §3 |
 | M11 | 音频（命中音导入 / 语音 / 总线） | ⬜ | 见 §4 |
 | M12 | 行为日志采样与持久化 | ⬜ | 见 §5 |
@@ -47,13 +48,14 @@
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 单测 + 一次路由冒烟；无 E2E 脚本 |
 
-## 2. M9 训练会话核心（当前焦点）
+## 2. M9b 训练会话核心（当前焦点）
 
 **目标**：点「开始训练」后能完整跑一局并落库。
 
 范围：
 - 3-2-1 倒数 → 计时 → 结束，时间基准 `performance.now()`。
 - 目标生成：`SpawnerConfig` + seeded PRNG；命中即刷新、场上 1 球。
+- 靶点池：按 `targetPick` 从 `TargetSpec[]` 抽取；armed 保护期、多段靶、存活期与 `countsAsMiss` 判定（模型已完成，见 M9a）。
 - 命中判定：指针在球内、一次点击只算一球。
 - 会话状态机：`idle → countdown → playing → paused → result`。
 - 结算：组装 `Round`（含 `seed`、`calibration`、`spawner` 快照），`store.rounds.add()`。
@@ -64,6 +66,7 @@
 2. 命中/空枪/准确率与手工计数一致（测试用固定 seed + 脚本注入点击）。
 3. 暂停期间计时与生成冻结；恢复不追帧（复用 `createLoop` 的暂停语义）。
 4. 失焦 3 秒自动暂停，`Round.pausedMs` 不进入 `durationMs`（若需要则扩展模型）。
+5. 命中记录携带 `targetId` / `targetSpecId` / `tMs`，且 `targetSpecId` 能在本局 `spawner.targets` 中找到。
 
 依赖：M5（loop/pointer）、M3（metrics/validate/prng）、M4（rounds store）。
 缺口证据：`rounds.add` 在 `src/` 中 0 处调用；`createLoop` 仅定义未使用。
@@ -119,7 +122,8 @@
 | 准星参数化图示 | runtime §1 | `types.ts` 契约 | 🟡 |
 | 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts` | 🟡 有算法未接线 |
 | 移动轨迹动效 | runtime §3 | — | ⬜ |
-| 生成策略 + 外置脚本 | runtime §4 | `types.ts` 契约 | ⬜ |
+| 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
+| 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）已建模；无调度器/脚本执行器 | 🟡 |
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
 | 命中音效导入 | runtime §6 | `types.ts` 契约 | ⬜ |
 | 命中动画 | runtime §7 | `types.ts` 契约 | ⬜ |
@@ -136,7 +140,7 @@
 ## 8. 下一步（按顺序）
 
 1. **M10 渲染器最小版**：画布 + 准星参数绘制（无动效），可目视验收。
-2. **M9 会话核心**：接 `createLoop` + `createPointerTracker` + 生成器 + 命中判定，跑通一局并 `rounds.add`。
+2. **M9b 会话核心**：接 `createLoop` + `createPointerTracker` + 生成器 + 命中判定，跑通一局并 `rounds.add`。
 3. **M12 日志采样**：把 `RoundLog` 写到 IndexedDB，`Round.logId` 落库。
 4. **M11 命中音**：最小音频总线 + 导入一个 wav。
 5. **M13 校准**：接设置页入口。
@@ -156,3 +160,4 @@
 | 日期 | 变更 |
 |---|---|
 | 2026-12-11 | 建立本文件；汇总 M0–M15 状态与证据；标记 M9 为当前焦点 |
+| 2026-12-11 | M9 拆为 M9a（靶点属性模型，完成）与 M9b（会话核心）；Hit 增加 targetId/targetSpecId/tMs |

@@ -49,6 +49,12 @@ export interface Hit {
   y: number;
   /** ms，目标出现 → 命中 */
   rt: number;
+  /** 运行时目标实例 id，用于与行为日志对齐 */
+  targetId?: string;
+  /** 命中的靶点属性定义 id → TargetSpec */
+  targetSpecId?: string;
+  /** 局内时间戳 ms，命中发生时刻（重放/热图按时间排序） */
+  tMs?: number;
 }
 
 export interface Round {
@@ -142,6 +148,57 @@ export interface MotionFx {
   kick: { enabled: boolean; pxPerHit: number; decayMs: number; axis: "random" | "up" };
 }
 
+/* ------------------------------------------------------------------ 靶点属性 */
+
+export type TargetMotion =
+  | { kind: "static" }
+  | { kind: "linear"; vxPxPerSec: number; vyPxPerSec: number; bounce: boolean }
+  | { kind: "sine"; axis: "x" | "y"; amplitudePx: number; periodMs: number }
+  | {
+      kind: "path";
+      points: Array<{ x: number; y: number }>;
+      speedPxPerSec: number;
+      loop: boolean;
+    };
+
+/** 存活期内的半径变化：缩小=难度递增，放大=消失前的可见性提示。 */
+export interface TargetSizeCurve {
+  fromPx: number;
+  toPx: number;
+  overMs: number;
+  easing: "linear" | "easeOut";
+}
+
+/**
+ * 靶点属性：池中一种靶点的完整定义。一局可混用多种，按 targetPick 抽取。
+ * radiusPx 覆盖 RoundParams.radiusPx；其余字段缺省由迁移层补齐。
+ */
+export interface TargetSpec {
+  id: string;
+  name: string;
+  /** targetPick = "weighted" 时的相对权重，必须 > 0 */
+  weight: number;
+  radiusPx: number;
+  sizeCurve?: TargetSizeCurve;
+  /** null = 一直存活到被命中 */
+  lifetimeMs: number | null;
+  /** 到期待消失是否计入漏球（分母进准确率） */
+  countsAsMiss: boolean;
+  /** 出现后不可命中的保护期，防预瞄刷分；0 = 立即可命中 */
+  armedMs: number;
+  motion: TargetMotion;
+  /** 1 = 一击消失；>1 = 多段靶，累计命中数达到才消失 */
+  hitsRequired: number;
+  /** 结算加权，1 = 标准；难靶可 > 1 */
+  scoreWeight: number;
+  visualId: string | null;
+  spawnFxId: string | null;
+  /** 覆盖全局 hitFxId；null = 用全局 */
+  hitFxId: string | null;
+  /** 覆盖全局 hitSoundPackId；null = 用全局 */
+  hitSoundPackId: string | null;
+}
+
 /* ------------------------------------------------------------------ 生成 */
 
 export interface SpawnerConfig {
@@ -164,18 +221,36 @@ export interface SpawnerConfig {
   };
   size: { radiusPx: number };
   drift?: { vxPxPerSec: number; vyPxPerSec: number; bounce: boolean };
+  /** 靶点池抽取规则：weighted 按 weight，cycle 按数组顺序循环 */
+  targetPick: "weighted" | "cycle";
+  /** 至少一个；同一局可混用多种靶点 */
+  targets: TargetSpec[];
   seed: number;
 }
 
 export interface TargetView {
   id: string;
+  specId: string;
   x: number;
   y: number;
   radiusPx: number;
+  /** 局内出现时刻 ms（反应时间与 armed 判定的基准） */
+  bornAtMs: number;
+  /** 已累计命中次数（多段靶） */
+  hits: number;
 }
 
 export type SpawnAction =
-  | { type: "spawn"; x: number; y: number; radiusPx?: number; id?: string }
+  | {
+      type: "spawn";
+      x: number;
+      y: number;
+      radiusPx?: number;
+      id?: string;
+      specId?: string;
+      hits?: number;
+      bornAtMs?: number;
+    }
   | { type: "remove"; id: string }
   | { type: "none" };
 

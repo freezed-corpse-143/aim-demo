@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeStats, summarize } from "../../src/model/metrics";
 import type { Round, SpawnerConfig } from "../../src/model/types";
+import { defaultTarget } from "../../src/store/migrations";
 
 const spawner: SpawnerConfig = {
   schemaVersion: 1,
@@ -14,6 +15,8 @@ const spawner: SpawnerConfig = {
     minDistancePx: 120,
   },
   size: { radiusPx: 16 },
+  targetPick: "weighted",
+  targets: [defaultTarget()],
   seed: 20731,
 };
 

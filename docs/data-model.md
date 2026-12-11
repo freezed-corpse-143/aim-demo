@@ -19,6 +19,7 @@ erDiagram
 | `Settings` | 1 条 | 单键 |
 | `Round` | ≤ 200 条（封顶） | 数组 |
 | `Hit` | 每局 ~40–120 条 | 内嵌于 Round |
+| `TargetSpec` | 每局 1–8 种 | 内嵌于 `Round.spawner.targets` |
 | `Meta` | 1 条 | 单键 |
 
 ## 2. 类型定义（契约）
@@ -58,6 +59,9 @@ interface Hit {
   x: number;   // 0 – 1，相对画布宽度
   y: number;   // 0 – 1，相对画布高度
   rt: number;  // ms，目标出现 → 命中，整数
+  targetId?: string;      // 运行时实例 id，与行为日志对齐
+  targetSpecId?: string;  // 命中靶点属性 → TargetSpec.id
+  tMs?: number;           // 局内时间戳，重放/热图排序用
 }
 
 interface Round {
@@ -78,6 +82,29 @@ interface Round {
   logId: string | null;  // IndexedDB.logs 的键；null = 本局未采样
   clicks: number;        // 总点击数（含空枪）
   hits: Hit[];           // 按时间顺序
+}
+
+/** 靶点属性，内嵌在 Round.spawner.targets；完整语义见 aim-runtime-model §4.1 */
+interface TargetSpec {
+  id: string;
+  name: string;
+  weight: number;                // > 0
+  radiusPx: number;              // 覆盖 RoundParams.radiusPx
+  sizeCurve?: { fromPx: number; toPx: number; overMs: number; easing: "linear" | "easeOut" };
+  lifetimeMs: number | null;     // null = 直到命中
+  countsAsMiss: boolean;
+  armedMs: number;               // 出现后不可命中的保护期
+  motion:
+    | { kind: "static" }
+    | { kind: "linear"; vxPxPerSec: number; vyPxPerSec: number; bounce: boolean }
+    | { kind: "sine"; axis: "x" | "y"; amplitudePx: number; periodMs: number }
+    | { kind: "path"; points: { x: number; y: number }[]; speedPxPerSec: number; loop: boolean };
+  hitsRequired: number;          // 1 = 一击；>1 = 多段靶
+  scoreWeight: number;
+  visualId: string | null;
+  spawnFxId: string | null;
+  hitFxId: string | null;        // 覆盖全局
+  hitSoundPackId: string | null; // 覆盖全局
 }
 
 interface Meta {
@@ -144,6 +171,8 @@ interface Meta {
 6. `params` 各字段落在第 2 节区间内
 7. `hits[]` 按 `rt` 的累计时间单调递增——不强存时间戳，靠数组顺序表达
 8. 同一 `id` 在 `rounds[]` 中唯一
+9. `spawner.targets` 非空、`id` 两两不同、`weight > 0`、`lifetimeMs >= armedMs`
+10. `hits[i].targetSpecId` 若存在，必须能在 `spawner.targets[].id` 中找到
 
 校验入口：写入前 `validateRound()` 返回错误列表；非法局拒绝写入并保留在内存中供调试，不污染历史。
 
@@ -181,6 +210,25 @@ interface Meta {
       "minDistancePx": 120
     },
     "size": { "radiusPx": 16 },
+    "targetPick": "weighted",
+    "targets": [
+      {
+        "id": "t_standard",
+        "name": "标准 · 静态",
+        "weight": 1,
+        "radiusPx": 16,
+        "lifetimeMs": null,
+        "countsAsMiss": false,
+        "armedMs": 0,
+        "motion": { "kind": "static" },
+        "hitsRequired": 1,
+        "scoreWeight": 1,
+        "visualId": null,
+        "spawnFxId": null,
+        "hitFxId": null,
+        "hitSoundPackId": null
+      }
+    ],
     "seed": 20731
   },
   "hitSoundPackId": "hs_click",

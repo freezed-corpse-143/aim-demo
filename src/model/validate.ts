@@ -1,4 +1,12 @@
-import type { Calibration, CrosshairPreset, Round, Settings, ValidationIssue } from "./types";
+import type {
+  Calibration,
+  CrosshairPreset,
+  Round,
+  Settings,
+  SpawnerConfig,
+  TargetSpec,
+  ValidationIssue,
+} from "./types";
 
 /* ------------------------------------------------------------------ 小工具 */
 
@@ -79,6 +87,86 @@ function calibrationIssues(c: Calibration, base: string): ValidationIssue[] {
   return issues;
 }
 
+/* ------------------------------------------------------------------ 靶点 */
+
+export function validateTargetSpec(spec: TargetSpec, base = "target"): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (path: string, message: string): void => {
+    issues.push({ path: `${base}.${path}`, message });
+  };
+
+  checkNonEmptyString(issues, `${base}.id`, spec?.id, "id");
+  checkNonEmptyString(issues, `${base}.name`, spec?.name, "name");
+  checkNumber(issues, `${base}.weight`, spec?.weight, 0.01, 1000, "weight");
+  checkNumber(issues, `${base}.radiusPx`, spec?.radiusPx, 4, 200, "radiusPx");
+  checkInt(issues, `${base}.armedMs`, spec?.armedMs, 0, 10_000, "armedMs");
+  checkInt(issues, `${base}.hitsRequired`, spec?.hitsRequired, 1, 10, "hitsRequired");
+  checkNumber(issues, `${base}.scoreWeight`, spec?.scoreWeight, 0.1, 10, "scoreWeight");
+
+  if (spec?.lifetimeMs !== null && spec?.lifetimeMs !== undefined) {
+    checkInt(issues, `${base}.lifetimeMs`, spec.lifetimeMs, 50, 600_000, "lifetimeMs");
+    if (isFiniteNumber(spec.lifetimeMs) && isFiniteNumber(spec.armedMs) && spec.lifetimeMs < spec.armedMs) {
+      add("lifetimeMs", "lifetimeMs 不能短于 armedMs");
+    }
+  }
+
+  const curve = spec?.sizeCurve;
+  if (curve) {
+    checkNumber(issues, `${base}.sizeCurve.fromPx`, curve.fromPx, 4, 400, "fromPx");
+    checkNumber(issues, `${base}.sizeCurve.toPx`, curve.toPx, 1, 400, "toPx");
+    checkInt(issues, `${base}.sizeCurve.overMs`, curve.overMs, 50, 600_000, "overMs");
+    if (curve.easing !== "linear" && curve.easing !== "easeOut") {
+      add("sizeCurve.easing", "未知缓动");
+    }
+  }
+
+  const motion = spec?.motion;
+  if (!motion || typeof motion !== "object") {
+    add("motion", "缺少 motion");
+  } else if (motion.kind === "linear") {
+    checkNumber(issues, `${base}.motion.vxPxPerSec`, motion.vxPxPerSec, -5000, 5000, "vxPxPerSec");
+    checkNumber(issues, `${base}.motion.vyPxPerSec`, motion.vyPxPerSec, -5000, 5000, "vyPxPerSec");
+    checkBoolean(issues, `${base}.motion.bounce`, motion.bounce, "bounce");
+  } else if (motion.kind === "sine") {
+    if (motion.axis !== "x" && motion.axis !== "y") add("motion.axis", "未知轴");
+    checkNumber(issues, `${base}.motion.amplitudePx`, motion.amplitudePx, 4, 2000, "amplitudePx");
+    checkInt(issues, `${base}.motion.periodMs`, motion.periodMs, 100, 60_000, "periodMs");
+  } else if (motion.kind === "path") {
+    if (!Array.isArray(motion.points) || motion.points.length < 2) {
+      add("motion.points", "路径至少需要 2 个点");
+    }
+    checkNumber(issues, `${base}.motion.speedPxPerSec`, motion.speedPxPerSec, 1, 5000, "speedPxPerSec");
+    checkBoolean(issues, `${base}.motion.loop`, motion.loop, "loop");
+  } else if (motion.kind !== "static") {
+    add("motion.kind", "未知运动类型");
+  }
+
+  return issues;
+}
+
+export function validateSpawner(spawner: SpawnerConfig): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  if (!Array.isArray(spawner?.targets) || spawner.targets.length === 0) {
+    issues.push({ path: "spawner.targets", message: "靶点池不能为空" });
+    return issues;
+  }
+
+  const seen = new Set<string>();
+  spawner.targets.forEach((target, index) => {
+    issues.push(...validateTargetSpec(target, `spawner.targets[${index}]`));
+    if (seen.has(target.id)) {
+      issues.push({ path: `spawner.targets[${index}].id`, message: `重复的靶点 id ${target.id}` });
+    }
+    seen.add(target.id);
+  });
+
+  if (spawner.targetPick !== "weighted" && spawner.targetPick !== "cycle") {
+    issues.push({ path: "spawner.targetPick", message: "未知抽取规则" });
+  }
+
+  return issues;
+}
+
 /* ------------------------------------------------------------------ 对局 */
 
 export function validateRound(round: Round): ValidationIssue[] {
@@ -87,6 +175,7 @@ export function validateRound(round: Round): ValidationIssue[] {
 
   if (round?.schemaVersion !== 1) add("schemaVersion", "schemaVersion 必须为 1");
   if (round?.mode !== "balls") add("mode", "未知训练模式");
+  if (round?.spawner) issues.push(...validateSpawner(round.spawner));
 
   /* 不变量 5：startedAt 可解析，id 以 epoch ms 开头 */
   const id = round?.id;

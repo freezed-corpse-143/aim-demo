@@ -12,6 +12,7 @@ import type {
   SpawnerConfig,
   ValidationIssue,
 } from "../../src/model/types";
+import { defaultTarget } from "../../src/store/migrations";
 
 const paths = (issues: ValidationIssue[]) => issues.map((i) => i.path);
 
@@ -27,6 +28,8 @@ const spawner: SpawnerConfig = {
     minDistancePx: 120,
   },
   size: { radiusPx: 16 },
+  targetPick: "weighted",
+  targets: [defaultTarget()],
   seed: 20731,
 };
 

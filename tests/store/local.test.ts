@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CrosshairPreset, Round, StorageLike } from "../../src/model/types";
 import { createLocalStore, STORAGE_KEYS } from "../../src/store/local";
+import { defaultTarget } from "../../src/store/migrations";
 
 function mem(): { storage: StorageLike; data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -50,6 +51,8 @@ function makeRound(id: string): Round {
         minDistancePx: 120,
       },
       size: { radiusPx: 16 },
+      targetPick: "weighted",
+      targets: [defaultTarget()],
       seed: 1,
     },
     hitSoundPackId: "hs_click",

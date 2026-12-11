@@ -11,6 +11,9 @@ import type {
   RoundParams,
   Settings,
   SpawnerConfig,
+  TargetMotion,
+  TargetSizeCurve,
+  TargetSpec,
 } from "../model/types";
 
 type Obj = Record<string, unknown>;
@@ -136,6 +139,91 @@ export function migrateSettings(raw: unknown): Settings {
   };
 }
 
+function migrateMotion(v: unknown): TargetMotion {
+  const o = isObj(v) ? v : {};
+  const kind = oneOf(o.kind, ["static", "linear", "sine", "path"] as const, "static");
+  if (kind === "linear") {
+    return {
+      kind,
+      vxPxPerSec: num(o.vxPxPerSec, 0),
+      vyPxPerSec: num(o.vyPxPerSec, 0),
+      bounce: bool(o.bounce, false),
+    };
+  }
+  if (kind === "sine") {
+    return {
+      kind,
+      axis: oneOf(o.axis, ["x", "y"] as const, "x"),
+      amplitudePx: num(o.amplitudePx, 120),
+      periodMs: int(o.periodMs, 2000),
+    };
+  }
+  if (kind === "path") {
+    return {
+      kind,
+      points: Array.isArray(o.points)
+        ? o.points.filter(isObj).map((p) => ({ x: num(p.x, 0), y: num(p.y, 0) }))
+        : [],
+      speedPxPerSec: num(o.speedPxPerSec, 300),
+      loop: bool(o.loop, true),
+    };
+  }
+  return { kind: "static" };
+}
+
+function migrateSizeCurve(v: unknown): TargetSizeCurve | undefined {
+  if (!isObj(v)) return undefined;
+  return {
+    fromPx: num(v.fromPx, 16),
+    toPx: num(v.toPx, 16),
+    overMs: int(v.overMs, 1000),
+    easing: oneOf(v.easing, ["linear", "easeOut"] as const, "linear"),
+  };
+}
+
+/** 单个默认靶点：静态、一击、无时限。 */
+export function defaultTarget(): TargetSpec {
+  return {
+    id: "t_standard",
+    name: "标准 · 静态",
+    weight: 1,
+    radiusPx: 16,
+    lifetimeMs: null,
+    countsAsMiss: false,
+    armedMs: 0,
+    motion: { kind: "static" },
+    hitsRequired: 1,
+    scoreWeight: 1,
+    visualId: null,
+    spawnFxId: null,
+    hitFxId: null,
+    hitSoundPackId: null,
+  };
+}
+
+export function migrateTarget(v: unknown): TargetSpec {
+  const o = isObj(v) ? v : {};
+  const sizeCurve = migrateSizeCurve(o.sizeCurve);
+  return {
+    id: str(o.id, "t_standard"),
+    name: str(o.name, "标准 · 静态"),
+    weight: num(o.weight, 1),
+    radiusPx: num(o.radiusPx, 16),
+    ...(sizeCurve ? { sizeCurve } : {}),
+    lifetimeMs: typeof o.lifetimeMs === "number" ? o.lifetimeMs : null,
+    countsAsMiss: bool(o.countsAsMiss, false),
+    armedMs: int(o.armedMs, 0),
+    motion: migrateMotion(o.motion),
+    hitsRequired: int(o.hitsRequired, 1),
+    scoreWeight: num(o.scoreWeight, 1),
+    visualId: typeof o.visualId === "string" ? o.visualId : null,
+    spawnFxId: typeof o.spawnFxId === "string" ? o.spawnFxId : null,
+    hitFxId: typeof o.hitFxId === "string" ? o.hitFxId : null,
+    hitSoundPackId:
+      typeof o.hitSoundPackId === "string" ? o.hitSoundPackId : null,
+  };
+}
+
 function migrateSpawner(v: unknown): SpawnerConfig {
   const o = isObj(v) ? v : {};
   const timing = isObj(o.timing) ? o.timing : {};
@@ -180,6 +268,11 @@ function migrateSpawner(v: unknown): SpawnerConfig {
       ...(sequence ? { sequence } : {}),
     },
     size: { radiusPx: int(size.radiusPx, 16) },
+    targetPick: oneOf(o.targetPick, ["weighted", "cycle"] as const, "weighted"),
+    targets:
+      Array.isArray(o.targets) && o.targets.length > 0
+        ? o.targets.filter(isObj).map(migrateTarget)
+        : [defaultTarget()],
     ...(drift
       ? {
           drift: {

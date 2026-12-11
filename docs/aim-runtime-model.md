@@ -182,9 +182,58 @@ interface SpawnerConfig {
   };
   size: { radiusPx: number; };
   drift?: { vxPxPerSec: number; vyPxPerSec: number; bounce: boolean };
+  targetPick: "weighted" | "cycle";   // 从 targets 里抽取的规则
+  targets: TargetSpec[];              // 靶点池，至少 1 个，id 唯一
   seed: number;                   // 与 Round.seed 同源
 }
 ```
+
+### 4.1 靶点属性（TargetSpec）
+
+一局可以混用多种靶点。抽取在 spawn 时发生，把选中的 `specId` 写进目标实例，之后行为（运动、存活、命中反馈）全部由该 `TargetSpec` 决定。
+
+```ts
+type TargetMotion =
+  | { kind: "static" }
+  | { kind: "linear"; vxPxPerSec: number; vyPxPerSec: number; bounce: boolean }
+  | { kind: "sine"; axis: "x" | "y"; amplitudePx: number; periodMs: number }
+  | { kind: "path"; points: { x: number; y: number }[]; speedPxPerSec: number; loop: boolean };
+
+interface TargetSizeCurve { fromPx: number; toPx: number; overMs: number; easing: "linear" | "easeOut" }
+
+interface TargetSpec {
+  id: string;                     // 池内唯一，写入 Hit.targetSpecId
+  name: string;
+  weight: number;                 // > 0，targetPick = "weighted" 时使用
+  radiusPx: number;               // 覆盖 RoundParams.radiusPx
+  sizeCurve?: TargetSizeCurve;    // 存活期半径插值：缩小=难度递增
+  lifetimeMs: number | null;      // null = 直到命中
+  countsAsMiss: boolean;          // 到期待消失是否计入准确率分母
+  armedMs: number;                // 出现后不可命中的保护期，防预瞄
+  motion: TargetMotion;
+  hitsRequired: number;           // 1 = 一击；>1 = 多段靶
+  scoreWeight: number;            // 结算加权，1 = 标准
+  visualId: string | null;        // 皮肤/素材；null = 默认外观
+  spawnFxId: string | null;
+  hitFxId: string | null;         // 覆盖全局 Settings.hitFxId
+  hitSoundPackId: string | null;  // 覆盖全局 Settings.hitSoundPackId
+}
+
+interface TargetView {           // 运行时实例，SpawnerScript 拿到的是它
+  id: string; specId: string; x: number; y: number;
+  radiusPx: number; bornAtMs: number; hits: number;
+}
+```
+
+判定与调度规则（缺一条，指标口径就会分叉）：
+
+- **抽取**：`weighted` 按 `weight` 累积抽样；`cycle` 按数组顺序循环。随机数只来自注入的 seeded RNG。
+- **armed**：`[bornAtMs, bornAtMs + armedMs)` 内的点击不算命中，记 `earlyClick`；反应时间基准仍是 `bornAtMs`。
+- **存活**：`lifetimeMs = null` 时一直存在；否则到期移除，`countsAsMiss = true` 把该次消失计入漏球（准确率分母 = 命中 + 空枪 + 漏球）。
+- **多段靶**：每次有效命中 `hits += 1` 并记 `Hit`；`hits >= hitsRequired` 才移除。
+- **尺寸**：有 `sizeCurve` 时 `radius(t) = lerp(fromPx, toPx, clamp(t / overMs))`；否则恒为 `radiusPx`。
+- **覆盖优先级**：`TargetSpec.radiusPx` > `SpawnerConfig.size.radiusPx` > `RoundParams.radiusPx`；`hitFxId` / `hitSoundPackId` 同理优先于全局设置。
+- **不变量**：`targets` 非空、`id` 唯一、`weight > 0`、`lifetimeMs >= armedMs`（由 `validateSpawner` 强制）。
 
 外置脚本契约（接口即模型的一部分）：
 
@@ -195,7 +244,8 @@ interface SpawnerScript {
   tick(ctx: { tMs: number; alive: TargetView[]; lastHit: HitInfo | null }): SpawnAction[];
 }
 type SpawnAction =
-  | { type: "spawn"; x: number; y: number; radiusPx?: number; id?: string }
+  | { type: "spawn"; x: number; y: number; radiusPx?: number; id?: string;
+      specId?: string; hits?: number; bornAtMs?: number }
   | { type: "remove"; id: string }
   | { type: "none" };
 ```
