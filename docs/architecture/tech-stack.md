@@ -44,30 +44,26 @@
 ```
 index.html
 src/
-  main.ts                 # 入口、屏幕路由
-  game/
-    loop.ts               # rAF 与固定步长
-    input.ts              # Pointer Lock、raw 事件、合并事件、动量累积
-    render.ts             # 画布、DPR、坐标变换
-    crosshair.ts          # 参数化准星绘制 + 误差张开 + 精灵层
-    targets.ts            # 目标状态与命中判定
-    spawner.ts            # 内置策略 + Worker 桥
-    audio.ts              # AudioContext、总线、polyphony、ducking
-    log.ts                # 环形采样、事件、导出 ArrayBuffer
-  model/
-    types.ts              # 两份模型文档里的接口，唯一来源
-    metrics.ts            # 准确率/反应时间/P90/行为指标
-    mapping.ts            # px ↔ 角度 ↔ 增益
-    prng.ts               # mulberry32
-    validate.ts           # 不变量校验
+  main.ts                 # 组合根：路由装配、会话/音频/校准接线
+  model/                  # 纯领域与计算
+    types.ts              # 唯一共享契约
+    metrics.ts behavior.ts calibration.ts mapping.ts prng.ts validate.ts
+  store/                  # 持久化
+    local.ts              # localStorage 键 + 迁移
+    idb.ts                # assets / logs
+  game/                   # 运行时与输入
+    loop.ts pointer.ts sampler.ts input.ts
+  render/                 # Canvas 2D
+    canvas.ts crosshair.ts fx.ts
+  audio/                  # Web Audio
+    bus.ts limiter.ts import.ts
+  app/                    # 用例
+    session.ts round.ts log.ts config.ts calibration.ts spawn.ts
   ui/
-    dom.ts                # h() 与最小模板
-    screens/{home,setup,playing,paused,result,stats,settings}.ts
-  store/
-    local.ts              # localStorage 键读写 + 版本迁移
-    idb.ts                # assets / logs 两个 store
+    dom.ts router.ts
+    screens/{home,setup,playing,paused,result,stats,settings,calibration}.ts
 tests/
-  metrics.test.ts  prng.test.ts  validate.test.ts  mapping.test.ts
+  model/ store/ game/ render/ audio/ ui/ app/
 ```
 
 ## 5. 性能预算

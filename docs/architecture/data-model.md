@@ -123,13 +123,14 @@ interface Meta {
 | 键 | 值 |
 |---|---|
 | `aim:v0:settings` | `Settings` |
+| `aim:v0:training` | `RoundParams`（上次训练参数，Setup 与 Home 共用） |
 | `aim:v0:rounds` | `Round[]`，新局在前，封顶 200 条 |
 | `aim:v0:meta` | `Meta` |
 | `aim:v0:crosshairs` | `CrosshairPreset[]` |
 | `aim:v0:spawners` | `SpawnerConfig[]` |
 | `aim:v0:hitfx` | `HitFx[]` |
-| `aim:v0:soundpacks` | `HitSoundPack[]` + `SoundAsset` 元数据 |
-| `aim:v0:voicepacks` | `VoicePack[]` |
+| `aim:v0:hitsounds` | `HitSoundPack[]`（素材本体在 IndexedDB `assets`，元数据不单独存） |
+| `aim:v0:voicepacks` | `VoicePack[]`（预留，未实装） |
 
 `IndexedDB`（二进制，见 [`runtime-model.md`](runtime-model.md)）：
 

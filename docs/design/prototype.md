@@ -25,6 +25,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、三出口 |
 | 06 | Stats | `#/stats` | `ui/screens/stats.ts` | 准确率实线 + 反应虚线、筛选、历史表 |
 | 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入/准星/音效/数据/关于 五张卡 |
+| 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
 ## 3. 组件清单
 
@@ -37,8 +38,11 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 开关 | Settings（Y 轴/静音） | `input[type=checkbox].toggle` | 与 `data-setting` 绑定 |
 | 数据表 | Home/Stats | `table` | 首行表头，数值右对齐 |
 | 折线图 | Stats | 内联 SVG 占位 | 实线=准确率，虚线=平均反应 |
-| 准星 | Playing | 待渲染层（M10） | 参数化内线/外线/中心点/描边 |
-| 目标球 | Playing/Setup 预览 | 待渲染层（M10） | 圆 + 半径由 `TargetSpec` 决定 |
+| 准星 | Playing | `render/crosshair.ts` | 参数化内线/外线/中心点/描边；误差张开待做 |
+| 命中反馈 | Playing | `render/fx.ts` | ring + × marker；reduced-motion 退化 |
+| 文件导入 | Settings | `input[type=file]` + 隐藏 input | 命中音导入；格式/大小错误走页内提示 |
+| 校准区 | Calibration | `[data-hook=cal-pad]` + `data-action=cal-*` | 锁定、划动、空格结束、重测/保存 |
+| 目标球 | Playing | `render/canvas.ts` | 圆 + 半径由 `TargetSpec` 决定 |
 | 暂停遮罩 | Paused | 居中卡片 | 带「本局作废」说明 |
 | 提示条 | 全局底部 | `.note` | 弱化文字，说明键位与约束 |
 
@@ -61,4 +65,4 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 3. 同步 `src/ui/screens/` 与必要的测试；
 4. 需要入库时导出 PNG/SVG 到 `designs/`，并在提交信息注明原型版本。
 
-未完成的界面（设计待补）：校准流程、准星编辑器、音效导入、统计筛选细节、结算多模式变体。
+未完成的界面（设计待补）：校准页视觉稿、准星编辑器、统计筛选细节、结算多模式变体。

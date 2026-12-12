@@ -130,6 +130,8 @@ interface Calibration {
 - 加速度**默认关闭**：开启会让 `cm/360` 失效，成绩不可比；开启时在记录里打标 `acceleration.enabled=true`，统计页对两类数据分组。
 - 滤波会引入延迟（EMA `tau`），延迟计入反应时间统计，不允许静默加平滑。
 
+实现备注（v0）：`#/calibration` 三次横划取均值；单次位移小于 200 px 作废；偏差 > 5% 只提示、不阻止保存。`pxPerCountEstimate` 暂未反推（保持 1），`cmPer360Estimate` 仅基于手填 DPI。划动累计走 `rawMove`，不要求 Pointer Lock 成功。
+
 ## 3. 准星移动动效模型
 
 ```ts
@@ -234,6 +236,7 @@ interface TargetView {           // 运行时实例，SpawnerScript 拿到的是
 - **尺寸**：有 `sizeCurve` 时 `radius(t) = lerp(fromPx, toPx, clamp(t / overMs))`；否则恒为 `radiusPx`。
 - **覆盖优先级**：`TargetSpec.radiusPx` > `SpawnerConfig.size.radiusPx` > `RoundParams.radiusPx`；`hitFxId` / `hitSoundPackId` 同理优先于全局设置。
 - **不变量**：`targets` 非空、`id` 唯一、`weight > 0`、`lifetimeMs >= armedMs`（由 `validateSpawner` 强制）。
+- **v0 限制**：会话只实现 `timing.mode = afterHit`、`placement.strategy = uniform`、`motion.kind = static`；其他配置在 `createSession` 直接报错，不做静默降级。
 
 外置脚本契约（接口即模型的一部分）：
 

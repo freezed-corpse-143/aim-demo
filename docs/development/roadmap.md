@@ -202,7 +202,7 @@ S3 接线（2026-12-12）：
 | 日志派生指标 | runtime §8 | `model/behavior.ts`、结算页 | ✅ 过冲量未做 |
 | 数据模型/持久化 | data-model | `model/types.ts`、`store/*` | ✅ |
 | 配置系统 | tech-stack §9 | `app/config.ts`、`main.ts` | ✅ |
-| 七屏 UI | requirements §3 | `ui/screens/*` | ✅ |
+| UI 屏（7 + 校准） | requirements §3 | `ui/screens/*` | ✅ |
 | 路由 | — | `ui/router.ts` | ✅ |
 | 计时循环 | — | `game/loop.ts` ← `app/session.ts` | ✅ |
 | 结算落库 | data-model §2 | `app/round.ts`、`main.ts`、`store.rounds.add` | ✅ |
