@@ -487,6 +487,8 @@ export interface SessionConfig {
   /** 已含 targets 池与 seed 的快照 */
   spawner: SpawnerConfig;
   seed: number;
+  /** 行为日志采样率；缺省 0 = 不记录 */
+  logSampleHz?: 0 | 60 | 120;
 }
 
 export interface RenderHud {
@@ -525,6 +527,8 @@ export interface SessionResult {
   targetsSeen: number;
   /** 到期消失且 countsAsMiss 的目标数，计入准确率分母 */
   misses: number;
+  /** 行为日志；未开启采样时为 null */
+  log: RoundLog | null;
 }
 
 export interface SessionSnapshot {

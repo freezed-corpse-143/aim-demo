@@ -355,7 +355,7 @@ interface RoundLog {
   schemaVersion: 1;
   roundId: string;
   sampleHz: 0 | 60 | 120;         // 默认 60；实测设备回报率 ~100–115 Hz，240 无意义
-  inputHz: number;                // 本局实测 pointerrawupdate 频率，采样率取其上限
+  inputHz: number;                // 本局实测 pointerrawupdate 频率；0 = 未测量（v0 写 0）
   durationMs: number;
   columns: {                      // SoA：每列一条 TypedArray，紧凑且可分块写入
     t: Int32Array;                // 相对局起点 ms
@@ -380,7 +380,7 @@ type LogEvent = { t: number; type: string; targetId?: number; x?: number; y?: nu
 | 一局采样 | 7 200 × 14 ≈ 100 KB |
 | 采样 + 事件 + 头 | ≈ 105 KB |
 
-存储：`IndexedDB.logs`，二进制 `ArrayBuffer`（列连续），**不**写 JSON；保留最近 50 局，超出按 `startedAt` 淘汰。`sampleHz` 在设置里可关。
+存储：`IndexedDB.logs`，二进制 `ArrayBuffer`（4 B 头长 + JSON 头 + 列连续），**不**写 JSON；保留最近 50 局，按写入序号 `seq` 淘汰最旧。`sampleHz` 在设置里可关（0）。
 
 派生行为指标（读取时计算，不落库）：轨迹总长、平均/峰值速度、过冲量（overshoot）、修正次数（速度方向反转且幅度 > 阈值）、首次命中时间、空闲占比、抖动（一阶差分的标准差）。
 

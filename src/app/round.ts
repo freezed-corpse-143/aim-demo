@@ -1,5 +1,6 @@
 import type {
   Round,
+  RoundLog,
   RoundParams,
   SessionConfig,
   SessionResult,
@@ -55,6 +56,8 @@ export interface RoundBuildInput {
 export interface RoundBuild {
   round: Round;
   issues: ValidationIssue[];
+  /** 会话日志的 roundId 已对齐到 round.id；未采样时为 null。 */
+  log: RoundLog | null;
 }
 
 /**
@@ -92,5 +95,6 @@ export function buildRound(input: RoundBuildInput): RoundBuild {
     hits: input.result.hits,
   };
 
-  return { round, issues: validateRound(round) };
+  const log = input.result.log ? { ...input.result.log, roundId: round.id } : null;
+  return { round, issues: validateRound(round), log };
 }

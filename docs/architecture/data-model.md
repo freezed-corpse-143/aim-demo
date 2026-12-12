@@ -79,7 +79,7 @@ interface Round {
   spawner: SpawnerConfig; // 内嵌快照，不引用可变预设
   hitSoundPackId: string;
   hitFxId: string;
-  logId: string | null;  // IndexedDB.logs 的键；null = 本局未采样
+  logId: string | null;  // IndexedDB.logs 的键；null = 未采样或写入失败
   clicks: number;        // 总点击数（含空枪）
   hits: Hit[];           // 按时间顺序
 }

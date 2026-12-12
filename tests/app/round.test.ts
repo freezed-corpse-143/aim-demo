@@ -30,6 +30,7 @@ const result: SessionResult = {
   seed: 42,
   targetsSeen: 2,
   misses: 0,
+  log: null,
 };
 
 describe("spawnerFromParams", () => {
@@ -83,6 +84,37 @@ describe("buildRound", () => {
       startedAt: STARTED_AT,
     });
     expect(issues.length).toBeGreaterThan(0);
+  });
+
+  it("有日志时把 roundId 对齐到 round.id", () => {
+    const log = {
+      schemaVersion: 1 as const,
+      roundId: "",
+      sampleHz: 60 as const,
+      inputHz: 0,
+      durationMs: 1000,
+      columns: {
+        t: new Int32Array(0),
+        px: new Int16Array(0),
+        py: new Int16Array(0),
+        tx: new Int16Array(0),
+        ty: new Int16Array(0),
+        targetId: new Uint8Array(0),
+        flags: new Uint8Array(0),
+      },
+      events: [],
+      dropped: 0,
+    };
+    const { round, log: aligned, issues } = buildRound({
+      result: { ...result, log },
+      session: sessionConfig(),
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+      suffix: "abcd",
+    });
+    expect(issues).toEqual([]);
+    expect(aligned?.roundId).toBe(round.id);
   });
 
   it("校准结果随局快照", () => {

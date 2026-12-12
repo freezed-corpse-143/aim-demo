@@ -1,4 +1,5 @@
 import { createLoop } from "../game/loop";
+import { createSampler } from "../game/sampler";
 import type {
   Hit,
   RenderFrame,
@@ -17,6 +18,7 @@ import {
   pickTargetSpec,
   resetTargetCycle,
 } from "./spawn";
+import { createLogRecorder, type LogRecorder } from "./log";
 
 const STEP_MS = 1000 / 120;
 const MAX_CATCH_UP_MS = 250;
@@ -62,6 +64,9 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   let pendingReloads: Array<{ atMs: number }> = [];
   let result: SessionResult | null = null;
   let endFired = false;
+  let recorder: LogRecorder | null = null;
+  let sampleGate = createSampler(0);
+  const logHz = config.logSampleHz ?? 0;
 
   const crosshair = { x: canvas.w / 2, y: canvas.h / 2 };
   const endListeners = new Set<(r: SessionResult) => void>();
@@ -102,6 +107,9 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     };
   }
 
+  /** 日志里的目标编号：0 保留给"无目标"。 */
+  const numericTargetId = (view: TargetView): number => (Number(view.id.slice(1)) % 255) || 1;
+
   function resetRun(): void {
     elapsedMs = 0;
     countdownRemainingMs = 0;
@@ -117,6 +125,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     crosshair.x = canvas.w / 2;
     crosshair.y = canvas.h / 2;
     resetTargetCycle(spawner);
+    recorder = logHz === 0 ? null : createLogRecorder(logHz);
+    sampleGate = createSampler(logHz);
   }
 
   function spawnOne(): void {
@@ -133,6 +143,13 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       hits: 0,
     });
     targetsSeen++;
+    recorder?.event({
+      t: elapsedMs,
+      type: "spawn",
+      targetId: `t${spawnSeq}`,
+      x: position.x / canvas.w,
+      y: position.y / canvas.h,
+    });
   }
 
   /** 命中或到期后按 afterHit 时序补位；其他模式不在本切片调度。 */
@@ -170,7 +187,10 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       if (elapsedMs - view.bornAtMs < spec.lifetimeMs) continue;
       alive.splice(i, 1);
       // 到期漏球单独计数，进入准确率分母；targetsSeen 只表示生成数。
-      if (spec.countsAsMiss) misses++;
+      if (spec.countsAsMiss) {
+        misses++;
+        recorder?.event({ t: elapsedMs, type: "miss", targetId: view.id });
+      }
       scheduleReload();
     }
   }
@@ -184,6 +204,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       seed: config.seed,
       targetsSeen,
       misses,
+      log: recorder ? recorder.finish({ durationMs: elapsedMs, inputHz: 0 }) : null,
     };
     loop.stop();
     if (endFired) return;
@@ -212,6 +233,16 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     }
     expireTargets();
     flushReloads();
+
+    if (recorder && sampleGate.due(elapsedMs)) {
+      const view = alive[0] ?? null;
+      recorder.sample(
+        elapsedMs,
+        crosshair.x,
+        crosshair.y,
+        view ? { id: numericTargetId(view), x: view.x, y: view.y } : null,
+      );
+    }
   }
 
   function beginCountdown(): void {
@@ -253,12 +284,14 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     stateBeforePause = state;
     state = "paused";
     loop.setPaused(true);
+    recorder?.event({ t: elapsedMs, type: "pause" });
   }
 
   function resume(): void {
     if (state !== "paused") return;
     state = stateBeforePause;
     loop.setPaused(false);
+    recorder?.event({ t: elapsedMs, type: "resume" });
   }
 
   function restart(): void {
@@ -281,6 +314,13 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     clicks++;
 
     const view = hitTarget();
+    recorder?.event({
+      t: elapsedMs,
+      type: "click",
+      x: crosshair.x / canvas.w,
+      y: crosshair.y / canvas.h,
+      meta: { hit: view ? 1 : 0 },
+    });
     if (!view) return false;
     const spec = specById.get(view.specId);
     if (!spec) return false;
@@ -293,6 +333,14 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       targetId: view.id,
       targetSpecId: view.specId,
       tMs: elapsedMs,
+    });
+    recorder?.event({
+      t: elapsedMs,
+      type: "hit",
+      targetId: view.id,
+      x: crosshair.x / canvas.w,
+      y: crosshair.y / canvas.h,
+      rtMs: age,
     });
     view.hits++;
     if (view.hits >= spec.hitsRequired) {

@@ -1,5 +1,6 @@
 import type {
   Clock,
+  LogStore,
   RenderFrame,
   RenderHud,
   Renderer,
@@ -14,9 +15,11 @@ import type {
 import { computeStats } from "./model/metrics";
 import { mulberry32 } from "./model/prng";
 import { createLocalStore, STORAGE_KEYS } from "./store/local";
+import { createLogStore, openDb } from "./store/idb";
 import { defaultCrosshair } from "./store/migrations";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { buildRound, spawnerFromParams } from "./app/round";
+import { encodeRoundLog } from "./app/log";
 import { createSession } from "./app/session";
 import { createCanvasRenderer } from "./render/canvas";
 import { createPointerInput, type PointerInput } from "./game/input";
@@ -37,6 +40,7 @@ const root: HTMLElement = app;
 const store = createLocalStore(window.localStorage);
 let config: ConfigStore;
 let rounds: Round[] = [];
+let logStore: LogStore | null = null;
 
 const rafClock: Clock = {
   now: () => performance.now(),
@@ -292,8 +296,21 @@ async function finishRound(result: SessionResult): Promise<void> {
     h: session.canvas.h,
     dpr: window.devicePixelRatio || 1,
   };
-  const { round, issues } = buildRound({ result, session, settings, canvas });
-  if (issues.length === 0) await store.rounds.add(round);
+  const built = buildRound({ result, session, settings, canvas });
+  let round = built.round;
+  if (built.issues.length === 0) {
+    if (logStore && built.log) {
+      try {
+        await logStore.put(round.id, encodeRoundLog(built.log));
+        await logStore.prune(50);
+        round = { ...round, logId: round.id };
+      } catch {
+        // 私隐模式/配额失败时不落日志，Round 仍可保存。
+        round = { ...round, logId: null };
+      }
+    }
+    await store.rounds.add(round);
+  }
   rounds = await store.rounds.list();
   disposeSession();
   router.navigate("result");
@@ -309,7 +326,7 @@ function mountSession(): void {
     return;
   }
 
-  const { training } = config.snapshot();
+  const { settings, training } = config.snapshot();
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const rect = canvas.getBoundingClientRect();
   const sessionConfig: SessionConfig = {
@@ -322,6 +339,7 @@ function mountSession(): void {
     params: training,
     spawner: spawnerFromParams(training, seed),
     seed,
+    logSampleHz: settings.logSampleHz,
   };
 
   activeConfig = sessionConfig;
@@ -434,6 +452,18 @@ async function boot(): Promise<void> {
   });
 
   rounds = await store.rounds.list();
+
+  try {
+    const timeout = Promise.withResolvers<null>();
+    setTimeout(() => timeout.resolve(null), 2000);
+    const db = await Promise.race([openDb(), timeout.promise]);
+    if (db) {
+      logStore = createLogStore(db);
+      void logStore.prune(50);
+    }
+  } catch {
+    logStore = null;
+  }
 
   config.subscribe(() => paint(router.current()));
   router.subscribe(paint);

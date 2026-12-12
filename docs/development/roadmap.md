@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **170 通过 / 19 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **177 通过 / 20 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -22,7 +22,7 @@
 | 存储层 | `vitest run tests/store` | 21 |
 | 时序/输入 | `vitest run tests/game` | 16 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
-| 应用/会话 | `vitest run tests/app` | 42 |
+| 应用/会话 | `vitest run tests/app` | 49 |
 | 渲染 | `vitest run tests/render` | 15 |
 
 ## 1. 里程碑
@@ -44,7 +44,7 @@
 | M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
 | M10 | Canvas 渲染与准星/命中动效 | 🟡 | 最小渲染器已合并（15 测试 + 浏览器截图）；动效待做；见 §3 |
 | M11 | 音频（命中音导入 / 语音 / 总线） | ⬜ | 见 §4 |
-| M12 | 行为日志采样与持久化 | ⬜ | 见 §5 |
+| M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
 | M13 | 校准流程（360° 横扫） | ⬜ | 见 §5 |
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 单测 + 一次路由冒烟；无 E2E 脚本 |
@@ -119,8 +119,13 @@ S3 接线（2026-12-12）：
 
 ## 5. M12 行为日志 / M13 校准
 
-**M12**：`RoundLog` 由 `createSampler` 驱动，采样率取 `min(配置, 实测 inputHz)`；`createLogStore` 写入 IndexedDB；prune 保留最近 50 局。
-验收：一局产生 14 B/样本的 SoA 缓冲，`logId` 写进 `Round`；导出后能在测试里复原轨迹长度与过冲量。
+**M12**：`RoundLog` 由 `createSampler` 驱动；`app/log.ts` 量化（1/8 px）+ 二进制编码；`createLogStore` 写入 IndexedDB；prune 保留最近 50 局。
+
+状态 ✅（2026-12-12）：
+- 会话按 `Settings.logSampleHz`（0/60/120）采样；每样本 14 B SoA；记录 `spawn / click / hit / miss / pause / resume` 事件。
+- `buildRound` 把 `roundId` 对齐到 `Round.id`；`main` 编码后写入 `logs`，成功才设置 `round.logId`，失败保持 `null` 不影响落库。
+- 浏览器证据：10 s 局产生 `n=600` 样本、8 616 B、`sampleHz=60`、`logId == roundId`；`logs` 库 1 条。
+- 限制：`inputHz` 暂写 0（未接指针实测频率）；派生行为指标（轨迹长度/过冲）尚未实现，读取时再算。
 
 **M13**：设置页「开始校准」进入全屏态，累计 `movementX` 求 `pxPer360`，三次取均值，`spreadPct > 5` 提示重测；结果写入 `Settings.calibration`，后续 `Round` 快照携带。
 验收：校准后 `cm/360°` 显示为估算值并标注；重载页面后仍保留。
@@ -139,6 +144,7 @@ S3 接线（2026-12-12）：
 | 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
 | 端到端 | 10 s 局落库 1 条（durationMs 10000，spawner sp_from_params）；失焦 3 s 后暂停且计时冻结 |
 | 输入 | `tests/game` 16 通过：原始增量回退、锁定判定、点击/暂停、锁失败提示 |
+| 行为日志 | 10 s 局：600 样本 / 8 616 B / 60 Hz；`logId == roundId`；编码往返测试通过 |
 
 ## 7. 需求追溯
 
@@ -153,7 +159,7 @@ S3 接线（2026-12-12）：
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
 | 命中音效导入 | runtime §6 | `types.ts` 契约 | ⬜ |
 | 命中动画 | runtime §7 | `types.ts` 契约 | ⬜ |
-| 行为日志 | runtime §8 | `game/sampler.ts`、`store/idb.ts` | 🟡 未接线 |
+| 行为日志 | runtime §8 | `app/log.ts`、`app/session.ts`、`store/idb.ts` | ✅ |
 | 数据模型/持久化 | data-model | `model/types.ts`、`store/*` | ✅ |
 | 配置系统 | tech-stack §9 | `app/config.ts`、`main.ts` | ✅ |
 | 七屏 UI | requirements §3 | `ui/screens/*` | ✅ |
@@ -167,9 +173,9 @@ S3 接线（2026-12-12）：
 
 1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
 2. **M10 动效**：误差张开、轨迹、命中动效、`prefers-reduced-motion`。
-3. **M12 日志采样**：`createSampler` → `RoundLog` → IndexedDB，`Round.logId` 落库。
-4. **M11 命中音**：最小音频总线 + 导入一个 wav。
-5. **M13 校准**：接设置页入口。
+3. **M11 命中音**：最小音频总线 + 导入一个 wav。
+4. **M13 校准**：接设置页入口。
+5. **日志派生指标**：轨迹长度、峰值速度、过冲、修正次数（读取时计算）。
 6. **M14/M15**：统计聚合、历史筛选、E2E。
 
 ## 9. 风险与阻塞
@@ -210,3 +216,4 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | 新增 `docs/development/agent-registry.md`：持久化 oh-my-pi 内置 Agent 定义、角色映射与通信原语；工作流改绑真实 Agent |
 | 2026-12-12 | 按 agent-workflow 派 S1/S2：合并会话核心与最小渲染器；复核 PASS 并修复 3 处缺陷；159 测试 |
 | 2026-12-12 | S3 接线完成：会话驱动 playing 屏、结算落库、失焦 3 s 暂停、锁失败提示；M9b 完成；170 测试 |
+| 2026-12-12 | M12 完成：会话 60 Hz SoA 采样 + 事件，二进制编码写入 IndexedDB，`Round.logId` 落库；177 测试 |

@@ -440,6 +440,43 @@ describe("暂停、记录精度与失败快", () => {
   });
 });
 
+describe("行为日志", () => {
+  it("开启采样时记录样本与事件", () => {
+    const { fc, session } = setup({ durationMs: 1000, logSampleHz: 60 });
+    session.start();
+    settle(fc);
+
+    const target = session.snapshot().frame.targets[0];
+    session.moveBy(target.x - 400, target.y - 300);
+    expect(session.click()).toBe(true);
+
+    pump(fc, 100);
+    session.pause();
+    session.resume();
+    pump(fc, 1100);
+
+    const log = session.snapshot().result?.log;
+    expect(log).not.toBeNull();
+    expect(log?.sampleHz).toBe(60);
+    const n = log?.columns.t.length ?? 0;
+    expect(n).toBeGreaterThan(50);
+    expect(n).toBeLessThanOrEqual(62);
+
+    const types = new Set(log?.events.map((e) => e.type));
+    for (const type of ["spawn", "click", "hit", "pause", "resume"] as const) {
+      expect(types.has(type)).toBe(true);
+    }
+  });
+
+  it("未开启时不产生日志", () => {
+    const { fc, session } = setup({ durationMs: 300 });
+    session.start();
+    settle(fc);
+    pump(fc, 400);
+    expect(session.snapshot().result?.log).toBeNull();
+  });
+});
+
 describe("计时与结束", () => {
   it("durationMs 到点转 result，onEnd 只触发一次", () => {
     const { fc, session } = setup({ durationMs: 500 });
