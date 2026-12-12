@@ -1,5 +1,6 @@
 import type { CrosshairPreset, RenderFrame, Renderer } from "../model/types";
 import { buildCrosshair, type Segment } from "./crosshair";
+import { DEFAULT_HIT_FX, drawImpacts } from "./fx";
 
 /** 物理像素尺寸：canvas.width/height 只接受整数。 */
 export function computeSurface(w: number, h: number, dpr: number): { pixelW: number; pixelH: number } {
@@ -12,7 +13,7 @@ export function computeSurface(w: number, h: number, dpr: number): { pixelW: num
  */
 export function createCanvasRenderer(
   canvas: HTMLCanvasElement,
-  opts: { crosshair: CrosshairPreset; background?: string },
+  opts: { crosshair: CrosshairPreset; background?: string; reducedMotion?: boolean },
 ): Renderer {
   let ctx: CanvasRenderingContext2D | null = canvas.getContext("2d");
   if (!ctx) throw new Error("无法获取 Canvas 2D 上下文");
@@ -55,6 +56,11 @@ export function createCanvasRenderer(
         c.arc(target.x, target.y, target.radiusPx, 0, Math.PI * 2);
         c.fill();
       }
+
+      drawImpacts(c, frame.impacts, frame.nowMs, {
+        fx: DEFAULT_HIT_FX,
+        reducedMotion: opts.reducedMotion === true,
+      });
 
       const geo = buildCrosshair(opts.crosshair, frame.crosshair);
       stroke(geo.outline);

@@ -520,6 +520,16 @@ export interface RenderHud {
   accuracy: number;
 }
 
+/** 一次命中的视觉锚点；渲染器按 nowMs - tMs 决定动画进度。 */
+export interface Impact {
+  /** 画布 CSS px */
+  x: number;
+  y: number;
+  /** 局内命中时刻 ms */
+  tMs: number;
+  targetId: string | null;
+}
+
 /** 渲染层唯一输入：纯数据，不含会话内部状态。 */
 export interface RenderFrame {
   canvas: { w: number; h: number };
@@ -527,6 +537,10 @@ export interface RenderFrame {
   crosshair: { x: number; y: number };
   targets: TargetView[];
   hud: RenderHud;
+  /** 局内时间 ms，所有动效的进度基准 */
+  nowMs: number;
+  /** 最近命中，按时间升序；渲染器自行丢弃过期项 */
+  impacts: Impact[];
 }
 
 export interface Renderer {

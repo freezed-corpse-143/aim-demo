@@ -81,6 +81,8 @@ function frame(over: Partial<RenderFrame> = {}): RenderFrame {
     crosshair: { x: 100, y: 200 },
     targets: [],
     hud: { state: "playing", remainingMs: 1000, countdown: null, hits: 0, clicks: 0, accuracy: 0 },
+    nowMs: 0,
+    impacts: [],
     ...over,
   };
 }
@@ -143,6 +145,34 @@ describe("createCanvasRenderer", () => {
     expect(ops(calls, "moveTo")[0]).toEqual([100, 196]);
     expect(ops(calls, "lineTo")[0]).toEqual([100, 186]);
     expect(ops(calls, "stroke")).toHaveLength(4);
+  });
+
+  it("绘制顺序:目标圆 -> 命中特效 -> 准星", () => {
+    Object.defineProperty(globalThis, "devicePixelRatio", { value: 1, configurable: true });
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset() });
+    r.resize(100, 100);
+    r.render(
+      frame({
+        targets: [{ id: "t1", specId: "s", x: 300, y: 400, radiusPx: 20, bornAtMs: 0, hits: 0 }],
+        impacts: [{ x: 500, y: 300, tMs: 0, targetId: "t1" }],
+      }),
+    );
+    const arcs = ops(calls, "arc");
+    expect(arcs[0]).toEqual([300, 400, 20, 0, Math.PI * 2]);
+    expect(arcs[1][0]).toBe(500);
+    const ringIdx = calls.findIndex((c) => c.op === "arc" && c.args[0] === 500);
+    // marker 两臂以 rotateDeg 旋转，按「离命中中心不超过臂长」定位。
+    const markerIdx = calls.findIndex(
+      (c) =>
+        c.op === "moveTo" &&
+        Math.hypot((c.args[0] as number) - 500, (c.args[1] as number) - 300) < 20,
+    );
+    const crossIdx = calls.findIndex(
+      (c) => c.op === "lineTo" && c.args[0] === 100 && c.args[1] === 186,
+    );
+    expect(ringIdx).toBeLessThan(markerIdx);
+    expect(markerIdx).toBeLessThan(crossIdx);
   });
 
   it("dispose 后不再触达画布", () => {

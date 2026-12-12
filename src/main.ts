@@ -25,6 +25,7 @@ import { encodeRoundLog } from "./app/log";
 import { createSession } from "./app/session";
 import { createCanvasRenderer } from "./render/canvas";
 import { createPointerInput, type PointerInput } from "./game/input";
+import { createAudioBus, type AudioBus } from "./audio/bus";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
@@ -54,6 +55,7 @@ let activeSession: SessionController | null = null;
 let activeConfig: SessionConfig | null = null;
 let activeInput: PointerInput | null = null;
 let activeRenderer: Renderer | null = null;
+let audio: AudioBus | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
@@ -261,12 +263,13 @@ function attachView(canvas: HTMLCanvasElement): void {
   activeRenderer = createCanvasRenderer(canvas, {
     crosshair: defaultCrosshair(),
     background: "#111111",
+    reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   });
   activeRenderer.resize(w, h);
   activeInput = createPointerInput(canvas, {
     moveBy: (dx, dy) => activeSession?.moveBy(dx, dy),
     click: () => {
-      activeSession?.click();
+      if (activeSession?.click()) audio?.playHit();
     },
     pause: () => pauseFromLock(),
     lockFailed: () => {
@@ -472,6 +475,17 @@ async function boot(): Promise<void> {
   } catch {
     logStore = null;
   }
+
+  audio = createAudioBus({
+    getVolume: () => config.snapshot().settings.audio.masterVolume,
+    isMuted: () => config.snapshot().settings.audio.muted,
+    polyphony: 8,
+    retriggerMs: 30,
+  });
+  // 首次用户手势解锁音频；之后重复调用是幂等的。
+  root.addEventListener("pointerdown", () => {
+    void audio?.unlock();
+  });
 
   config.subscribe(() => paint(router.current()));
   router.subscribe(paint);

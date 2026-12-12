@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **184 通过 / 21 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **200 通过 / 23 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -23,7 +23,8 @@
 | 时序/输入 | `vitest run tests/game` | 17 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
 | 应用/会话 | `vitest run tests/app` | 50 |
-| 渲染 | `vitest run tests/render` | 15 |
+| 渲染 | `vitest run tests/render` | 25 |
+| 音频 | `vitest run tests/audio` | 6 |
 
 ## 1. 里程碑
 
@@ -42,8 +43,8 @@
 | M8 | 配置系统（文件→UI→编辑→写回→热更新） | ✅ | 10 单测 + 双标签页实测（§6） |
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
 | M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
-| M10 | Canvas 渲染与准星/命中动效 | 🟡 | 最小渲染器已合并（15 测试 + 浏览器截图）；动效待做；见 §3 |
-| M11 | 音频（命中音导入 / 语音 / 总线） | ⬜ | 见 §4 |
+| M10 | Canvas 渲染与准星/命中动效 | 🟡 | 命中 marker+ring 已接（25 渲染测试）；移动误差/轨迹/burst/freeze 待做 |
+| M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 内置合成命中音 + 总线（6 测试）；导入管线/语音待做 |
 | M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
 | M13 | 校准流程（360° 横扫） | ⬜ | 见 §5 |
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
@@ -106,7 +107,12 @@ S3 接线（2026-12-12）：
 3. 144 Hz 下渲染单帧 ≤ 8 ms（`performance.now()` 采样 300 帧中位数）。
 4. 减少动效开启时无轨迹/抖动。
 
-已合并的最小版只覆盖：画布/DPR、目标圆、参数化准星（描边/内线/外线/点）。未做：误差张开、轨迹、命中动效、精灵层、4K 缩放验收、帧耗时基线。验收 1–4 仍待完整版。
+已合并的最小版只覆盖：画布/DPR、目标圆、参数化准星（描边/内线/外线/点）。
+命中反馈（2026-12-12）：
+- `render/fx.ts`：`DEFAULT_HIT_FX`（cross marker + ring，320 ms）、`impactProgress`、`drawImpacts`；`RenderFrame.nowMs/impacts` 由会话提供（最后 8 次命中）。
+- 绘制顺序：目标 → ring → marker → 准星；`prefers-reduced-motion` 只画 120 ms 静态 marker。
+- 浏览器截图：三个不同 age 的命中同时可见；marker 两臂垂直，`rotateDeg=0` 为「+」、45° 为「×」。
+未做：移动/开火误差张开、轨迹、burst、freeze/shake、精灵层、4K 缩放验收、帧耗时基线。
 
 ## 4. M11 音频
 
@@ -116,6 +122,13 @@ S3 接线（2026-12-12）：
 1. 导入 wav/mp3/ogg 各一，3 MB 上限与错误提示可用。
 2. 连点 90 次不糊（`retriggerMs` 生效），声部数不超 `polyphony`。
 3. 首次点击解锁音频；未解锁时 UI 明示静音状态。
+
+状态 🟡（2026-12-12，最小闭环）：
+- `audio/limiter.ts`：retrigger + polyphony 纯逻辑（6 测试）。
+- `audio/bus.ts`：懒创建 `AudioContext`、`unlock()`、LCG 确定性 50 ms click、8 声部/30 ms retrigger（`main.ts` 传入）、抢最旧声部、muted/音量阻塞计数。
+- `main.ts`：命中（`session.click() === true`）即 `playHit()`；首次 `pointerdown` 解锁。
+- 浏览器证据：`unlock → running`；10 次间隔 40 ms 命中 → `played=10 / blocked=0 / active=0`；muted 总线 `blocked=1`。
+未做：wav/mp3/ogg 导入管线、`HitSoundPack` 预设、语音/ducking、未解锁时的 UI 明示。
 
 ## 5. M12 行为日志 / M13 校准
 
@@ -151,6 +164,9 @@ S3 接线（2026-12-12）：
 | 行为日志 | 10 s 局：600 样本 / 8 616 B / 60 Hz；`logId == roundId`；编码往返测试通过 |
 | 日志增强 | `inputHz=10`（峰值桶）；按住 1.2 s 有 73 个采样置 bit2；结算页显示 6 项轨迹指标 |
 | IDB 事务 | 真实 Chromium 复测通过（修复前 put 静默失败、`logId` 为 null） |
+| 命中动效 | 浏览器截图：3 个 age（0/120/240 ms）的 ring+marker 与准星/目标同帧正确；reduced-motion 单测 |
+| 命中音 | 浏览器：`running`，10 次命中 `played=10 blocked=0`；muted `blocked=1`；声部归零 |
+| 真实应用 | 10 s 局：canvas 挂载、计时 00:09、结算落库 1 条，无页面错误 |
 
 ## 7. 需求追溯
 
@@ -163,8 +179,8 @@ S3 接线（2026-12-12）：
 | 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
 | 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）已建模；无调度器/脚本执行器 | 🟡 |
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
-| 命中音效导入 | runtime §6 | `types.ts` 契约 | ⬜ |
-| 命中动画 | runtime §7 | `types.ts` 契约 | ⬜ |
+| 命中音效 | runtime §6 | `audio/bus.ts`（内置合成） | 🟡 导入管线待做 |
+| 命中动画 | runtime §7 | `render/fx.ts` | 🟡 marker+ring；burst/freeze 待做 |
 | 行为日志 | runtime §8 | `app/log.ts`、`app/session.ts`、`store/idb.ts` | ✅ |
 | 日志派生指标 | runtime §8 | `model/behavior.ts`、结算页 | ✅ 过冲量未做 |
 | 数据模型/持久化 | data-model | `model/types.ts`、`store/*` | ✅ |
@@ -179,8 +195,8 @@ S3 接线（2026-12-12）：
 ## 8. 下一步（按顺序）
 
 1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
-2. **M10 动效**：误差张开、轨迹、命中动效、`prefers-reduced-motion`。
-3. **M11 命中音**：最小音频总线 + 导入一个 wav。
+2. **M11 导入**：wav/mp3/ogg 导入管线 + `HitSoundPack` 预设 + 未解锁提示。
+3. **M10 剩余**：移动/开火误差张开、轨迹、burst、freeze/shake、帧耗时基线。
 4. **M13 校准**：接设置页入口。
 5. **M14/M15**：统计聚合、历史筛选、E2E。
 
@@ -224,3 +240,4 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | S3 接线完成：会话驱动 playing 屏、结算落库、失焦 3 s 暂停、锁失败提示；M9b 完成；170 测试 |
 | 2026-12-12 | M12 完成：会话 60 Hz SoA 采样 + 事件，二进制编码写入 IndexedDB，`Round.logId` 落库；177 测试 |
 | 2026-12-12 | 日志补全：峰值 inputHz、flags（失焦/按下）、轨迹派生指标与结算展示；修复 IDB 事务失效；184 测试 |
+| 2026-12-12 | 命中反馈闭环：RenderFrame impacts + ring/marker、内置合成命中音与 8 声部总线；200 测试 |

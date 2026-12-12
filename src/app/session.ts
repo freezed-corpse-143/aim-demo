@@ -9,6 +9,7 @@ import type {
   SessionResult,
   SessionSnapshot,
   SessionState,
+  Impact,
   TargetSpec,
   TargetView,
 } from "../model/types";
@@ -81,9 +82,20 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   });
 
   function buildFrame(): RenderFrame {
-    return {
-      canvas: { w: canvas.w, h: canvas.h },
-      crosshair: { x: crosshair.x, y: crosshair.y },
+  const impacts: Impact[] = hits
+    .filter((hit) => hit.tMs !== undefined)
+    .slice(-8)
+    .map((hit) => ({
+      x: hit.x * canvas.w,
+      y: hit.y * canvas.h,
+      tMs: hit.tMs as number,
+      targetId: hit.targetId ?? null,
+    }));
+  return {
+    canvas: { w: canvas.w, h: canvas.h },
+    crosshair: { x: crosshair.x, y: crosshair.y },
+    nowMs: elapsedMs,
+    impacts,
       // 半径按当前存活时间重算，避免渲染尺寸与命中判定使用不同半径。
       targets: alive.map((view) => {
         const spec = specById.get(view.specId);
