@@ -1,6 +1,7 @@
 /**
  * Pointer Lock 输入适配：把鼠标相对位移与点击接到会话上。
- * DOM 细节被隔离在这里，会话只看到 moveBy/click/pause。
+ * DOM 细节被隔离在这里，会话只看到 moveBy/click/pause；
+ * 同时统计输入事件频率与按键状态，供行为日志使用。
  */
 
 export interface PointerTargets {
@@ -15,6 +16,9 @@ export interface PointerInput {
   /** 请求指针锁定；需在用户手势中调用。 */
   lock(): void;
   readonly locked: boolean;
+  /** 本局峰值输入事件率（按 1 秒分桶取最大）。 */
+  peakHz(): number;
+  readonly pressed: boolean;
   dispose(): void;
 }
 
@@ -30,6 +34,9 @@ export function createPointerInput(
 ): PointerInput {
   const lockable = surface as unknown as PointerLockSurface;
   const isLocked = (): boolean => doc.pointerLockElement === surface;
+  const buckets = new Map<number, number>();
+  let peak = 0;
+  let pressed = false;
 
   const request = (): void => {
     try {
@@ -47,13 +54,24 @@ export function createPointerInput(
   };
 
   const onMove = (event: MouseEvent): void => {
+    // 频率统计不受锁定影响：未锁定时也记录，日志里的 inputHz 才是真实设备回报率。
+    // 用峰值而不是结束瞬间：对局末段通常已停手，瞬时值会归零。
+    const bucket = Math.floor(performance.now() / 1000);
+    const count = (buckets.get(bucket) ?? 0) + 1;
+    buckets.set(bucket, count);
+    if (count > peak) peak = count;
     if (isLocked()) targets.moveBy(event.movementX, event.movementY);
   };
 
   const onClick = (event: MouseEvent): void => {
     if (event.button !== 0) return;
+    pressed = true;
     if (isLocked()) targets.click();
     else request();
+  };
+
+  const onRelease = (event: MouseEvent): void => {
+    if (event.button === 0) pressed = false;
   };
 
   const onLockChange = (): void => {
@@ -62,6 +80,7 @@ export function createPointerInput(
 
   surface.addEventListener("mousemove", onMove);
   surface.addEventListener("mousedown", onClick);
+  doc.addEventListener("mouseup", onRelease);
   doc.addEventListener("pointerlockchange", onLockChange);
 
   return {
@@ -69,9 +88,16 @@ export function createPointerInput(
     get locked(): boolean {
       return isLocked();
     },
+    peakHz(): number {
+      return peak;
+    },
+    get pressed(): boolean {
+      return pressed;
+    },
     dispose(): void {
       surface.removeEventListener("mousemove", onMove);
       surface.removeEventListener("mousedown", onClick);
+      doc.removeEventListener("mouseup", onRelease);
       doc.removeEventListener("pointerlockchange", onLockChange);
     },
   };

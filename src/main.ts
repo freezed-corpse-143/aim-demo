@@ -1,4 +1,5 @@
 import type {
+  BehaviorStats,
   Clock,
   LogStore,
   RenderFrame,
@@ -13,6 +14,7 @@ import type {
   VNode,
 } from "./model/types";
 import { computeStats } from "./model/metrics";
+import { computeBehavior } from "./model/behavior";
 import { mulberry32 } from "./model/prng";
 import { createLocalStore, STORAGE_KEYS } from "./store/local";
 import { createLogStore, openDb } from "./store/idb";
@@ -53,6 +55,7 @@ let activeConfig: SessionConfig | null = null;
 let activeInput: PointerInput | null = null;
 let activeRenderer: Renderer | null = null;
 let lastFrame: RenderFrame | null = null;
+let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
 
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -169,6 +172,7 @@ function view(route: RouteId): VNode {
         radiusPx: p?.radiusPx ?? t.radiusPx,
         presetLabel: PRESET_LABEL[p?.preset ?? t.preset] ?? "自定义",
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
+        behavior: lastBehavior,
       });
 
     case "stats":
@@ -297,6 +301,7 @@ async function finishRound(result: SessionResult): Promise<void> {
     dpr: window.devicePixelRatio || 1,
   };
   const built = buildRound({ result, session, settings, canvas });
+  lastBehavior = built.log ? computeBehavior(built.log) : null;
   let round = built.round;
   if (built.issues.length === 0) {
     if (logStore && built.log) {
@@ -329,6 +334,7 @@ function mountSession(): void {
   const { settings, training } = config.snapshot();
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const rect = canvas.getBoundingClientRect();
+  lastBehavior = null;
   const sessionConfig: SessionConfig = {
     durationMs: training.durationSec * 1000,
     countdownMs: 3000,
@@ -352,6 +358,8 @@ function mountSession(): void {
         activeRenderer?.render(frame);
         updateHud(frame.hud);
       },
+      inputHz: () => activeInput?.peakHz() ?? 0,
+      flags: () => (document.hasFocus() ? 0 : 2) | (activeInput?.pressed ? 4 : 0),
     },
     sessionConfig,
   );

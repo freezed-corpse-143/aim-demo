@@ -364,6 +364,23 @@ export interface RoundLog {
 
 /* ------------------------------------------------------------------ 派生 */
 
+/** 从行为日志派生的轨迹指标（读取时计算，不落库）。 */
+export interface BehaviorStats {
+  samples: number;
+  /** 轨迹总长，CSS px */
+  pathPx: number;
+  avgSpeedPxPerSec: number;
+  peakSpeedPxPerSec: number;
+  /** 速度低于阈值的采样占比，0–1 */
+  idleRatio: number;
+  /** 方向反转次数（速度点积为负且超过移动阈值） */
+  reversals: number;
+  /** 每步位移的标准差，px */
+  jitterPx: number;
+  /** 有目标时的平均距离，px；无目标采样不计 */
+  avgDistanceToTargetPx: number | null;
+}
+
 export interface RoundStats {
   hits: number;
   clicks: number;
@@ -470,7 +487,8 @@ export interface PointerTracker {
   push(s: PointerSample): void;
   clear(): void;
   consume(): PointerSample[];
-  stats(): { events: number; hz: number; totalDx: number; totalDy: number };
+  /** nowMs 指定统计锚点（默认取最后事件时间）；传入当前时间可避免事件停止后频率“冻结”。 */
+  stats(nowMs?: number): { events: number; hz: number; totalDx: number; totalDy: number };
 }
 
 /* ------------------------------------------------------------------ 会话 */
@@ -560,6 +578,10 @@ export interface SessionDeps {
   rng: () => number;
   /** 每帧渲染回调 */
   onFrame?: (frame: RenderFrame) => void;
+  /** 本局实测输入事件频率，结束写进日志；缺省 0 = 未测量 */
+  inputHz?: () => number;
+  /** 采样状态位：bit1 失焦、bit2 按下 */
+  flags?: () => number;
 }
 
 /* ------------------------------------------------------------------ UI */

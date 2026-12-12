@@ -203,11 +203,13 @@ describe("pointer", () => {
     expect(p.stats()).toEqual({ events: 300, hz: 0, totalDx: 0, totalDy: 0 });
   });
 
-  it("hz 只统计最新样本前 1000ms 窗口内的事件，少于 2 个样本为 0", () => {
+  it("hz 按 1000ms 窗口统计，并可指定锚点用于衰减", () => {
     const p = createPointerTracker();
     expect(p.stats().hz).toBe(0);
     p.push(sample(0));
-    expect(p.stats().hz).toBe(0);
+    expect(p.stats().hz).toBe(1);
+    // 事件停止后，用当前时间做锚点会衰减到 0，而不是冻结在旧值。
+    expect(p.stats(1200).hz).toBe(0);
 
     const q = createPointerTracker();
     for (let i = 0; i < 240; i++) q.push(sample(i * 10)); // 0..2390ms

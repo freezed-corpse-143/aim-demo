@@ -1,4 +1,4 @@
-import type { RoundStats, VNode } from "../../model/types";
+import type { BehaviorStats, RoundStats, VNode } from "../../model/types";
 import { h } from "../dom";
 
 export interface ResultModel {
@@ -9,6 +9,8 @@ export interface ResultModel {
   presetLabel: string;
   /** 例如 "12-11 20:31" */
   startedAtLabel: string;
+  /** 行为日志派生指标；未采样时为 null */
+  behavior?: BehaviorStats | null;
 }
 
 const pct = (value: number): string => {
@@ -60,6 +62,25 @@ export function resultScreen(m: ResultModel): VNode {
       stat("最快", ms(s.rtMin)),
       stat("最慢", ms(s.rtMax)),
     ),
+    ...(m.behavior
+      ? [
+          h(
+            "div",
+            { class: "stat-grid" },
+            stat("轨迹长度", `${Math.round(m.behavior.pathPx)} px`),
+            stat("平均速度", `${Math.round(m.behavior.avgSpeedPxPerSec)} px/s`),
+            stat("空闲占比", pct(m.behavior.idleRatio)),
+            stat("方向反转", String(m.behavior.reversals)),
+            stat("抖动", `${m.behavior.jitterPx.toFixed(1)} px`),
+            stat(
+              "平均距靶",
+              m.behavior.avgDistanceToTargetPx == null
+                ? "—"
+                : `${Math.round(m.behavior.avgDistanceToTargetPx)} px`,
+            ),
+          ),
+        ]
+      : []),
     h(
       "div",
       { class: "card result-distribution" },

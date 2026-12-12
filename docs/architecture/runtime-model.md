@@ -355,7 +355,7 @@ interface RoundLog {
   schemaVersion: 1;
   roundId: string;
   sampleHz: 0 | 60 | 120;         // 默认 60；实测设备回报率 ~100–115 Hz，240 无意义
-  inputHz: number;                // 本局实测 pointerrawupdate 频率；0 = 未测量（v0 写 0）
+  inputHz: number;                // 本局峰值输入事件率（1 秒桶）；0 = 未测量
   durationMs: number;
   columns: {                      // SoA：每列一条 TypedArray，紧凑且可分块写入
     t: Int32Array;                // 相对局起点 ms
@@ -364,7 +364,7 @@ interface RoundLog {
     tx: Int16Array;               // 当前目标中心，量化同上；无目标 = -1
     ty: Int16Array;
     targetId: Uint8Array;         // 0 = 无
-    flags: Uint8Array;            // bit0 暂停, bit1 失焦, bit2 已按下
+    flags: Uint8Array;            // bit0 暂停, bit1 失焦, bit2 已按下（v0 写 bit1/bit2）
   };
   events: LogEvent[];             // spawn/hit/click/miss/pause/resume/focus/spawnerError
   dropped: number;                // 掉帧丢弃的采样数（诚实计数，不插值补）
@@ -382,7 +382,7 @@ type LogEvent = { t: number; type: string; targetId?: number; x?: number; y?: nu
 
 存储：`IndexedDB.logs`，二进制 `ArrayBuffer`（4 B 头长 + JSON 头 + 列连续），**不**写 JSON；保留最近 50 局，按写入序号 `seq` 淘汰最旧。`sampleHz` 在设置里可关（0）。
 
-派生行为指标（读取时计算，不落库）：轨迹总长、平均/峰值速度、过冲量（overshoot）、修正次数（速度方向反转且幅度 > 阈值）、首次命中时间、空闲占比、抖动（一阶差分的标准差）。
+派生行为指标（读取时计算，不落库）：轨迹总长、平均/峰值速度、空闲占比、方向反转次数、抖动（每步位移标准差）、平均距靶（`model/behavior.ts`）。过冲量与首次命中时间尚未实现。
 
 **隐私**：只记指针位置与目标状态，不记键盘、不记窗口标题、不记录本机原始鼠标 counts。
 

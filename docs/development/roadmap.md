@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **177 通过 / 20 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **184 通过 / 21 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -18,11 +18,11 @@
 
 | 区域 | 命令 | 通过 |
 |---|---|---|
-| 计算层 | `vitest run tests/model` | 54 |
+| 计算层 | `vitest run tests/model` | 59 |
 | 存储层 | `vitest run tests/store` | 21 |
-| 时序/输入 | `vitest run tests/game` | 16 |
+| 时序/输入 | `vitest run tests/game` | 17 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
-| 应用/会话 | `vitest run tests/app` | 49 |
+| 应用/会话 | `vitest run tests/app` | 50 |
 | 渲染 | `vitest run tests/render` | 15 |
 
 ## 1. 里程碑
@@ -125,7 +125,11 @@ S3 接线（2026-12-12）：
 - 会话按 `Settings.logSampleHz`（0/60/120）采样；每样本 14 B SoA；记录 `spawn / click / hit / miss / pause / resume` 事件。
 - `buildRound` 把 `roundId` 对齐到 `Round.id`；`main` 编码后写入 `logs`，成功才设置 `round.logId`，失败保持 `null` 不影响落库。
 - 浏览器证据：10 s 局产生 `n=600` 样本、8 616 B、`sampleHz=60`、`logId == roundId`；`logs` 库 1 条。
-- 限制：`inputHz` 暂写 0（未接指针实测频率）；派生行为指标（轨迹长度/过冲）尚未实现，读取时再算。
+补充（同日）：
+- `inputHz` 改为整局峰值输入事件率（1 秒桶）；浏览器实测 10 次事件 → `inputHz=10`，`logId == roundId`。
+- `flags` 已写：bit1 失焦（`document.hasFocus()`）、bit2 按下（mousedown/mouseup）；浏览器实测按住 1.2 s 有 73 个采样带 bit2。
+- 派生指标 `model/behavior.ts`：轨迹长度、平均/峰值速度、空闲占比、方向反转、抖动、平均距靶；结算页新增对应 6 项。过冲量未实现。
+- 修复真实 Chromium 下的 IDB 事务缺陷：`await` 读请求后在同一事务写入会 `TransactionInactiveError`；put/prune 改为先读事务、后写事务。
 
 **M13**：设置页「开始校准」进入全屏态，累计 `movementX` 求 `pxPer360`，三次取均值，`spreadPct > 5` 提示重测；结果写入 `Settings.calibration`，后续 `Round` 快照携带。
 验收：校准后 `cm/360°` 显示为估算值并标注；重载页面后仍保留。
@@ -143,8 +147,10 @@ S3 接线（2026-12-12）：
 | 会话核心 | `tests/app` 42 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast/结算组装 |
 | 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
 | 端到端 | 10 s 局落库 1 条（durationMs 10000，spawner sp_from_params）；失焦 3 s 后暂停且计时冻结 |
-| 输入 | `tests/game` 16 通过：原始增量回退、锁定判定、点击/暂停、锁失败提示 |
+| 输入 | `tests/game` 17 通过：原始增量回退、锁定判定、点击/暂停、锁失败提示、峰值频率 |
 | 行为日志 | 10 s 局：600 样本 / 8 616 B / 60 Hz；`logId == roundId`；编码往返测试通过 |
+| 日志增强 | `inputHz=10`（峰值桶）；按住 1.2 s 有 73 个采样置 bit2；结算页显示 6 项轨迹指标 |
+| IDB 事务 | 真实 Chromium 复测通过（修复前 put 静默失败、`logId` 为 null） |
 
 ## 7. 需求追溯
 
@@ -160,6 +166,7 @@ S3 接线（2026-12-12）：
 | 命中音效导入 | runtime §6 | `types.ts` 契约 | ⬜ |
 | 命中动画 | runtime §7 | `types.ts` 契约 | ⬜ |
 | 行为日志 | runtime §8 | `app/log.ts`、`app/session.ts`、`store/idb.ts` | ✅ |
+| 日志派生指标 | runtime §8 | `model/behavior.ts`、结算页 | ✅ 过冲量未做 |
 | 数据模型/持久化 | data-model | `model/types.ts`、`store/*` | ✅ |
 | 配置系统 | tech-stack §9 | `app/config.ts`、`main.ts` | ✅ |
 | 七屏 UI | requirements §3 | `ui/screens/*` | ✅ |
@@ -175,8 +182,7 @@ S3 接线（2026-12-12）：
 2. **M10 动效**：误差张开、轨迹、命中动效、`prefers-reduced-motion`。
 3. **M11 命中音**：最小音频总线 + 导入一个 wav。
 4. **M13 校准**：接设置页入口。
-5. **日志派生指标**：轨迹长度、峰值速度、过冲、修正次数（读取时计算）。
-6. **M14/M15**：统计聚合、历史筛选、E2E。
+5. **M14/M15**：统计聚合、历史筛选、E2E。
 
 ## 9. 风险与阻塞
 
@@ -217,3 +223,4 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | 按 agent-workflow 派 S1/S2：合并会话核心与最小渲染器；复核 PASS 并修复 3 处缺陷；159 测试 |
 | 2026-12-12 | S3 接线完成：会话驱动 playing 屏、结算落库、失焦 3 s 暂停、锁失败提示；M9b 完成；170 测试 |
 | 2026-12-12 | M12 完成：会话 60 Hz SoA 采样 + 事件，二进制编码写入 IndexedDB，`Round.logId` 落库；177 测试 |
+| 2026-12-12 | 日志补全：峰值 inputHz、flags（失焦/按下）、轨迹派生指标与结算展示；修复 IDB 事务失效；184 测试 |

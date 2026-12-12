@@ -4,7 +4,7 @@ import { createPointerInput } from "../../src/game/input";
 /** 最小 DOM 替身：只实现 input.ts 用到的事件与指针锁定接口。 */
 function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
   const surfaceListeners = new Map<string, Array<(event: unknown) => void>>();
-  const docListeners = new Map<string, Array<() => void>>();
+  const docListeners = new Map<string, Array<(event?: unknown) => void>>();
   const lockCalls: Array<{ unadjustedMovement?: boolean } | undefined> = [];
 
   const surface = {
@@ -26,12 +26,12 @@ function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
 
   const doc = {
     pointerLockElement: null as unknown,
-    addEventListener(type: string, fn: () => void): void {
+    addEventListener(type: string, fn: (event?: unknown) => void): void {
       const list = docListeners.get(type) ?? [];
       list.push(fn);
       docListeners.set(type, list);
     },
-    removeEventListener(type: string, fn: () => void): void {
+    removeEventListener(type: string, fn: (event?: unknown) => void): void {
       docListeners.set(type, (docListeners.get(type) ?? []).filter((x) => x !== fn));
     },
     exitPointerLock(): void {
@@ -42,8 +42,8 @@ function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
   const fireSurface = (type: string, event: unknown): void => {
     for (const fn of surfaceListeners.get(type) ?? []) fn(event);
   };
-  const fireDoc = (type: string): void => {
-    for (const fn of docListeners.get(type) ?? []) fn();
+  const fireDoc = (type: string, event?: unknown): void => {
+    for (const fn of docListeners.get(type) ?? []) fn(event);
   };
 
   return {
@@ -97,6 +97,18 @@ describe("createPointerInput", () => {
     env.doc.pointerLockElement = env.surface;
     env.fireSurface("mousemove", mouse({ movementX: 5, movementY: -3 }));
     expect(targets.moveBy).toHaveBeenCalledWith(5, -3);
+  });
+
+  it("统计输入频率并在按下/释放间切换 pressed", () => {
+    const { env, input } = makeInput();
+    env.fireSurface("mousemove", mouse({ movementX: 1, movementY: 0 }));
+    env.fireSurface("mousemove", mouse({ movementX: 2, movementY: 0 }));
+    expect(input.peakHz()).toBe(2);
+
+    env.fireSurface("mousedown", mouse({ button: 0 }));
+    expect(input.pressed).toBe(true);
+    env.fireDoc("mouseup", mouse({ button: 0 }));
+    expect(input.pressed).toBe(false);
   });
 
   it("未锁定时左键请求锁定不计点击；锁定后左键计点击", () => {

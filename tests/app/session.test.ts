@@ -468,6 +468,20 @@ describe("行为日志", () => {
     }
   });
 
+  it("把输入频率与状态位写进日志", () => {
+    const { fc, session } = setup(
+      { durationMs: 400, logSampleHz: 60 },
+      { inputHz: () => 108, flags: () => 2 },
+    );
+    session.start();
+    settle(fc);
+    pump(fc, 500);
+    const log = session.snapshot().result?.log;
+    expect(log?.inputHz).toBe(108);
+    expect(log?.columns.flags.length).toBeGreaterThan(0);
+    expect([...(log?.columns.flags ?? [])].every((f) => f === 2)).toBe(true);
+  });
+
   it("未开启时不产生日志", () => {
     const { fc, session } = setup({ durationMs: 300 });
     session.start();

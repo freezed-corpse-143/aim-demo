@@ -98,10 +98,12 @@ export function createAssetStore(db: IDBDatabase): AssetStore {
 export function createLogStore(db: IDBDatabase): LogStore {
   return {
     async put(roundId: string, buf: ArrayBuffer): Promise<void> {
+      // 先只读取序号，再开写事务：await 之后原事务已提交，
+      // 继续在同一事务里 put 会在真实 Chromium 抛 TransactionInactiveError。
+      const read = db.transaction(STORE_LOGS, "readonly");
+      const last = await lastSeq(read.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX));
       const tx = db.transaction(STORE_LOGS, "readwrite");
-      const store = tx.objectStore(STORE_LOGS);
-      const last = await lastSeq(store.index(LOG_SEQ_INDEX));
-      store.put({ roundId, buf, seq: last + 1 } satisfies LogRecord);
+      tx.objectStore(STORE_LOGS).put({ roundId, buf, seq: last + 1 } satisfies LogRecord);
       await done(tx);
     },
 
@@ -116,13 +118,15 @@ export function createLogStore(db: IDBDatabase): LogStore {
 
     async prune(keep: number): Promise<number> {
       const n = keep > 0 ? Math.floor(keep) : 0;
-      const tx = db.transaction(STORE_LOGS, "readwrite");
-      const store = tx.objectStore(STORE_LOGS);
-      // 索引的 getAllKeys 按索引顺序返回主键，正好可用于删除最旧记录。
+      // 同上：先读后写，避免跨事务等待后的失效写。
+      const read = db.transaction(STORE_LOGS, "readonly");
       const keys = await request<IDBValidKey[]>(
-        store.index(LOG_SEQ_INDEX).getAllKeys(),
+        read.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX).getAllKeys(),
       );
       const removed = Math.max(0, keys.length - n);
+      if (removed === 0) return 0;
+      const tx = db.transaction(STORE_LOGS, "readwrite");
+      const store = tx.objectStore(STORE_LOGS);
       for (const key of keys.slice(0, removed)) store.delete(key);
       await done(tx);
       return removed;

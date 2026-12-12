@@ -204,7 +204,9 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       seed: config.seed,
       targetsSeen,
       misses,
-      log: recorder ? recorder.finish({ durationMs: elapsedMs, inputHz: 0 }) : null,
+      log: recorder
+        ? recorder.finish({ durationMs: elapsedMs, inputHz: deps.inputHz?.() ?? 0 })
+        : null,
     };
     loop.stop();
     if (endFired) return;
@@ -241,6 +243,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
         crosshair.x,
         crosshair.y,
         view ? { id: numericTargetId(view), x: view.x, y: view.y } : null,
+        deps.flags?.() ?? 0,
       );
     }
   }
