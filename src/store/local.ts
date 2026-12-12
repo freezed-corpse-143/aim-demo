@@ -6,6 +6,7 @@
 import type {
   CrosshairPreset,
   HitFx,
+  HitSoundPack,
   Meta,
   MetaStore,
   PresetStore,
@@ -27,6 +28,7 @@ export const STORAGE_KEYS = {
   meta: "aim:v0:meta",
   crosshairs: "aim:v0:crosshairs",
   spawners: "aim:v0:spawners",
+  hitSounds: "aim:v0:hitsounds",
   hitFx: "aim:v0:hitfx",
 } as const;
 
@@ -161,6 +163,7 @@ export interface LocalStore {
   crosshairs: PresetStore<CrosshairPreset>;
   spawners: PresetStore<SpawnerConfig>;
   hitFx: PresetStore<HitFx>;
+  hitSounds: PresetStore<HitSoundPack>;
   meta: MetaStore;
 }
 
@@ -178,6 +181,7 @@ export function createLocalStore(storage: StorageLike): LocalStore {
       STORAGE_KEYS.spawners,
     ),
     hitFx: createPresetStore<HitFx>(storage, STORAGE_KEYS.hitFx),
+    hitSounds: createPresetStore<HitSoundPack>(storage, STORAGE_KEYS.hitSounds),
     meta: createMetaStore(storage),
   };
 }

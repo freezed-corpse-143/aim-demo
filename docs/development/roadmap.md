@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **208 通过 / 24 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **218 通过 / 25 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -21,10 +21,10 @@
 | 计算层 | `vitest run tests/model` | 59 |
 | 存储层 | `vitest run tests/store` | 21 |
 | 时序/输入 | `vitest run tests/game` | 17 |
-| UI + 路由 | `vitest run tests/ui` | 24 |
+| UI + 路由 | `vitest run tests/ui` | 25 |
 | 应用/会话 | `vitest run tests/app` | 56 |
 | 渲染 | `vitest run tests/render` | 25 |
-| 音频 | `vitest run tests/audio` | 6 |
+| 音频 | `vitest run tests/audio` | 15 |
 
 ## 1. 里程碑
 
@@ -44,7 +44,7 @@
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
 | M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
 | M10 | Canvas 渲染与准星/命中动效 | 🟡 | 命中 marker+ring 已接（25 渲染测试）；移动误差/轨迹/burst/freeze 待做 |
-| M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 内置合成命中音 + 总线（6 测试）；导入管线/语音待做 |
+| M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 总线 + 导入管线完成；语音/连击层待做 |
 | M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
 | M13 | 校准流程（360° 横扫） | ✅ | 三次划动 + 偏差提示 + 保存；下一局快照携带 |
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
@@ -123,6 +123,14 @@ S3 接线（2026-12-12）：
 2. 连点 90 次不糊（`retriggerMs` 生效），声部数不超 `polyphony`。
 3. 首次点击解锁音频；未解锁时 UI 明示静音状态。
 
+状态 🟡（2026-12-12）：
+- `audio/import.ts`：文件头嗅探（wav/mp3/ogg）、3 MB 上限、SHA-256 去重 id、解码验证、峰值归一化到 -1 dBFS（增益上限 +24 dB）。
+- 素材二进制进 IndexedDB `assets`（按哈希键）；`HitSoundPack` 存 `aim:v0:hitsounds`，归一化增益写进 `pack.hit.gainDb`（不单独持久化 `SoundAsset` 元数据）。
+- 设置页：命中音下拉（内置 + 已导入）、`选择文件…`、导入结果提示；`config.updateSettings` 选中后热更新。
+- `AudioBus.decodeAudioData/setSample`：导入样本优先于内置 click，按 `gainDb` 缩放；解码失败自动退回内置。
+- 浏览器实测：构造 100 ms WAV 两次导入 → 仅 1 个 pack/asset（去重），`hs_e00254b728ff` 选中，下一局 `Round.hitSoundPackId` 对齐。
+- 未做：语音包、连击层、未解锁音频的 UI 明示。
+
 状态 🟡（2026-12-12，最小闭环）：
 - `audio/limiter.ts`：retrigger + polyphony 纯逻辑（6 测试）。
 - `audio/bus.ts`：懒创建 `AudioContext`、`unlock()`、LCG 确定性 50 ms click、8 声部/30 ms retrigger（`main.ts` 传入）、抢最旧声部、muted/音量阻塞计数。
@@ -175,6 +183,7 @@ S3 接线（2026-12-12）：
 | 命中音 | 浏览器：`running`，10 次命中 `played=10 blocked=0`；muted `blocked=1`；声部归零 |
 | 真实应用 | 10 s 局：canvas 挂载、计时 00:09、结算落库 1 条，无页面错误 |
 | 校准 | 三次划动 6000/6100/5900 → `pxPer360=6000`、偏差 1.4%；保存后下一局快照携带 |
+| 命中音导入 | 100 ms WAV 导入两次 → 1 pack/1 asset（SHA-256 去重）；选中 id 与下一局快照一致 |
 
 ## 7. 需求追溯
 
@@ -187,7 +196,7 @@ S3 接线（2026-12-12）：
 | 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
 | 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）已建模；无调度器/脚本执行器 | 🟡 |
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
-| 命中音效 | runtime §6 | `audio/bus.ts`（内置合成） | 🟡 导入管线待做 |
+| 命中音效 | runtime §6 | `audio/bus.ts`、`audio/import.ts`、设置页 | ✅ 内置 + 导入 |
 | 命中动画 | runtime §7 | `render/fx.ts` | 🟡 marker+ring；burst/freeze 待做 |
 | 行为日志 | runtime §8 | `app/log.ts`、`app/session.ts`、`store/idb.ts` | ✅ |
 | 日志派生指标 | runtime §8 | `model/behavior.ts`、结算页 | ✅ 过冲量未做 |
@@ -203,8 +212,8 @@ S3 接线（2026-12-12）：
 ## 8. 下一步（按顺序）
 
 1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
-2. **M11 导入**：wav/mp3/ogg 导入管线 + `HitSoundPack` 预设 + 未解锁提示。
-3. **M10 剩余**：移动/开火误差张开、轨迹、burst、freeze/shake、帧耗时基线。
+2. **M10 剩余**：移动/开火误差张开、轨迹、burst、freeze/shake、帧耗时基线。
+3. **M11 剩余**：语音包、连击层、未解锁音频提示。
 4. **M14/M15**：统计聚合、历史筛选、E2E。
 
 ## 9. 风险与阻塞
@@ -249,3 +258,4 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | 日志补全：峰值 inputHz、flags（失焦/按下）、轨迹派生指标与结算展示；修复 IDB 事务失效；184 测试 |
 | 2026-12-12 | 命中反馈闭环：RenderFrame impacts + ring/marker、内置合成命中音与 8 声部总线；200 测试 |
 | 2026-12-12 | M13 完成：360° 校准页 + 3 次划动状态机 + 保存校验；下一局快照携带；208 测试 |
+| 2026-12-12 | M11 导入完成：3 MB 上限、格式嗅探、SHA-256 去重、归一化、IDB 素材、设置页选择；218 测试 |

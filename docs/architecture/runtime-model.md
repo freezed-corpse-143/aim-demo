@@ -319,6 +319,8 @@ interface HitSoundPack {
 4. 峰值归一化到 -1 dBFS，写入 `gainDb`；原始字节存 IndexedDB，不改写用户文件。
 5. `AudioContext` 必须由用户手势创建/恢复（自动播放策略）；未解锁时静音并在设置页提示。
 
+实现备注（v0）：素材按 SHA-256 前缀命名（`sa_<12>` / `hs_<12>`），原始字节存 IndexedDB `assets`；归一化增益写入 `HitSoundPack.hit.gainDb`，因为素材元数据没有独立存储。重复导入同一文件复用同一 id。
+
 `polyphony` + `retriggerMs` 是防「一局 90 次命中糊成噪音」的关键参数，模型里必须有，不能靠渲染层临时判断。
 
 ## 7. 命中动画模型

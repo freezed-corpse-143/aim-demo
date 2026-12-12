@@ -15,6 +15,10 @@ export interface AudioBus {
   playHit(): void;
   state(): AudioBusState;
   stats(): AudioBusStats;
+  /** 解码导入的音频字节；内部会复制一份，避免 decodeAudioData 分离调用方的 ArrayBuffer。 */
+  decodeAudioData(bytes: ArrayBuffer): Promise<AudioBuffer>;
+  /** 命中样本；null = 使用内置合成 click。gainDb 来自归一化。 */
+  setSample(sample: AudioBuffer | null, gainDb?: number): void;
   dispose(): void;
 }
 
@@ -65,6 +69,8 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   const voices = new Map<string, Voice>();
   let ctx: AudioContext | null = null;
   let buffer: AudioBuffer | null = null;
+  let sample: AudioBuffer | null = null;
+  let sampleGain = 1;
   let played = 0;
   let blocked = 0;
   let disposed = false;
@@ -83,7 +89,9 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   }
 
   function playHit(): void {
-    if (disposed || ctx === null || buffer === null || ctx.state !== "running") return;
+    if (disposed || ctx === null || ctx.state !== "running") return;
+    const playback = sample ?? buffer;
+    if (playback === null) return;
     const volume = Math.min(1, Math.max(0, opts.getVolume()));
     if (opts.isMuted() || !(volume > 0)) {
       blocked++;
@@ -103,9 +111,9 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
 
     const id = acquired.id;
     const source = ctx.createBufferSource();
-    source.buffer = buffer;
+    source.buffer = playback;
     const gain = ctx.createGain();
-    gain.gain.value = volume;
+    gain.gain.value = volume * (sample === null ? 1 : sampleGain);
     source.connect(gain);
     gain.connect(ctx.destination);
     const voice: Voice = { id, source, gain };
@@ -117,6 +125,31 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     };
     source.start();
     played++;
+  }
+
+  function ensureContext(): AudioContext | null {
+    if (ctx !== null) return ctx;
+    const Ctor = audioCtor();
+    if (Ctor === null) return null;
+    try {
+      const created = new Ctor();
+      buffer = synthClick(created);
+      ctx = created;
+      return created;
+    } catch {
+      return null;
+    }
+  }
+
+  async function decodeAudioData(bytes: ArrayBuffer): Promise<AudioBuffer> {
+    const context = ensureContext();
+    if (context === null) throw new Error("AudioContext 不可用");
+    return context.decodeAudioData(bytes.slice(0));
+  }
+
+  function setSample(next: AudioBuffer | null, gainDb = 0): void {
+    sample = next;
+    sampleGain = Math.pow(10, gainDb / 20);
   }
 
   async function unlock(): Promise<void> {
@@ -156,6 +189,7 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     const closing = ctx;
     ctx = null;
     buffer = null;
+    sample = null;
     if (closing !== null) void closing.close().catch(() => {});
   }
 
@@ -164,6 +198,8 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     playHit,
     state,
     stats: () => ({ played, blocked, active: voices.size }),
+    decodeAudioData,
+    setSample,
     dispose,
   };
 }

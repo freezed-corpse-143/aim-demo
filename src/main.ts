@@ -1,6 +1,8 @@
 import type {
+  AssetStore,
   BehaviorStats,
   Clock,
+  HitSoundPack,
   LogStore,
   RenderFrame,
   RenderHud,
@@ -17,7 +19,7 @@ import { computeStats } from "./model/metrics";
 import { computeBehavior } from "./model/behavior";
 import { mulberry32 } from "./model/prng";
 import { createLocalStore, STORAGE_KEYS } from "./store/local";
-import { createLogStore, openDb } from "./store/idb";
+import { createAssetStore, createLogStore, openDb } from "./store/idb";
 import { defaultCrosshair } from "./store/migrations";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { buildRound, spawnerFromParams } from "./app/round";
@@ -31,6 +33,7 @@ import {
 import { createCanvasRenderer } from "./render/canvas";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
+import { importHitSound, sha256Hex, SoundImportError } from "./audio/import";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
@@ -65,6 +68,9 @@ let audio: AudioBus | null = null;
 let calibrationInput: PointerInput | null = null;
 let calibrationRun: CalibrationRun | null = null;
 let calibrationMessage: string | null = null;
+let assetStore: AssetStore | null = null;
+let hitPacks: HitSoundPack[] = [];
+let hitSoundMessage: string | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
@@ -222,7 +228,16 @@ function view(route: RouteId): VNode {
             }
           : null,
         crosshairName: s.crosshairId,
-        hitSoundPackName: s.hitSoundPackId,
+        hitSoundPackName:
+          s.hitSoundPackId === "hs_click"
+            ? "内置 · 合成 click"
+            : (hitPacks.find((pack) => pack.id === s.hitSoundPackId)?.name ?? s.hitSoundPackId),
+        hitSoundOptions: [
+          { id: "hs_click", name: "内置 · 合成 click" },
+          ...hitPacks.map((pack) => ({ id: pack.id, name: pack.name })),
+        ],
+        hitSoundId: s.hitSoundPackId,
+        hitSoundMessage,
         voicePackName: s.voicePackId,
         volume: s.audio.masterVolume,
         muted: s.audio.muted,
@@ -481,6 +496,66 @@ async function saveCalibration(): Promise<void> {
   router.navigate("settings");
 }
 
+async function loadHitSoundSample(packId: string): Promise<void> {
+  const bus = audio;
+  if (!bus) return;
+  if (packId === "hs_click") {
+    bus.setSample(null);
+    return;
+  }
+  const pack = hitPacks.find((item) => item.id === packId);
+  if (!pack || !assetStore) {
+    bus.setSample(null);
+    return;
+  }
+  try {
+    const blob = await assetStore.get(pack.hit.assetId);
+    if (!blob) {
+      bus.setSample(null);
+      return;
+    }
+    const buffer = await bus.decodeAudioData(await blob.arrayBuffer());
+    bus.setSample(buffer, pack.hit.gainDb);
+  } catch {
+    // 解码失败时退回内置 click，不阻塞训练。
+    bus.setSample(null);
+  }
+}
+
+async function importHitSoundFile(file: File): Promise<void> {
+  hitSoundMessage = null;
+  const bus = audio;
+  if (!bus || !assetStore) {
+    hitSoundMessage = "音频或存储不可用，无法导入";
+    paint(router.current());
+    return;
+  }
+  try {
+    const imported = await importHitSound(
+      { name: file.name, size: file.size, arrayBuffer: () => file.arrayBuffer() },
+      { digest: sha256Hex, decode: (bytes) => bus.decodeAudioData(bytes) },
+    );
+    if ((await assetStore.get(imported.asset.id)) === null) {
+      await assetStore.put(
+        imported.asset.id,
+        new Blob([imported.bytes], { type: imported.asset.mime }),
+      );
+    }
+    await store.hitSounds.put(imported.pack);
+    hitPacks = await store.hitSounds.list();
+    // decodeAudioData 返回 AudioBuffer；导入模块只依赖其结构子集。
+    const sample = imported.decoded as unknown as AudioBuffer;
+    bus.setSample(sample, imported.pack.hit.gainDb);
+    hitSoundMessage = `已导入 ${file.name}（${imported.asset.durationMs} ms）`;
+    await config.updateSettings({ hitSoundPackId: imported.pack.id });
+    paint(router.current());
+  } catch (error) {
+    hitSoundMessage =
+      error instanceof SoundImportError ? error.message : "导入失败：无法读取该文件";
+    paint(router.current());
+  }
+}
+
 function paint(route: RouteId): void {
   if (route === "playing" && lastPainted === "playing") return;
   lastPainted = route;
@@ -533,6 +608,9 @@ function applyAction(action: string): void {
       calibrationMessage = null;
       router.navigate("settings");
       return;
+    case "import-hit-sound":
+      root.querySelector<HTMLInputElement>("[data-hook='hit-sound-file']")?.click();
+      return;
     case "reset":
       void config.resetTraining();
       return;
@@ -566,6 +644,10 @@ function applyControl(el: HTMLInputElement): void {
     void config.updateSettings({ dpi: Math.round(Number(el.value)) });
   } else if (setting === "sensitivity") {
     void config.updateSettings({ sensitivity: Number(el.value) });
+  } else if (setting === "hitSoundPackId") {
+    const packId = el.value;
+    void config.updateSettings({ hitSoundPackId: packId });
+    void loadHitSoundSample(packId);
   } else if (training === "radiusPx") {
     void config.updateTraining({ radiusPx: Math.round(Number(el.value)) });
   } else if (training === "refreshDelayMs") {
@@ -595,6 +677,7 @@ async function boot(): Promise<void> {
   });
 
   rounds = await store.rounds.list();
+  hitPacks = await store.hitSounds.list();
 
   try {
     const timeout = Promise.withResolvers<null>();
@@ -602,10 +685,12 @@ async function boot(): Promise<void> {
     const db = await Promise.race([openDb(), timeout.promise]);
     if (db) {
       logStore = createLogStore(db);
+      assetStore = createAssetStore(db);
       void logStore.prune(50);
     }
   } catch {
     logStore = null;
+    assetStore = null;
   }
 
   audio = createAudioBus({
@@ -618,6 +703,7 @@ async function boot(): Promise<void> {
   root.addEventListener("pointerdown", () => {
     void audio?.unlock();
   });
+  void loadHitSoundSample(config.snapshot().settings.hitSoundPackId);
 
   config.subscribe(() => paint(router.current()));
   router.subscribe(paint);
@@ -628,6 +714,15 @@ async function boot(): Promise<void> {
   });
 
   root.addEventListener("change", (event) => {
+    const fileInputEl = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
+      "[data-hook='hit-sound-file']",
+    );
+    if (fileInputEl?.files?.[0]) {
+      const file = fileInputEl.files[0];
+      fileInputEl.value = "";
+      void importHitSoundFile(file);
+      return;
+    }
     const el = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
       "[data-setting],[data-training]",
     );

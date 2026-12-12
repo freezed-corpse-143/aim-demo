@@ -17,6 +17,9 @@ export interface SettingsModel {
   crosshairGapPx?: number;
   crosshairThicknessPx?: number;
   hitSoundPackName: string;
+  hitSoundOptions?: Array<{ id: string; name: string }>;
+  hitSoundId?: string;
+  hitSoundMessage?: string | null;
   voicePackName: string | null;
   /** 0–1 */
   volume: number;
@@ -130,7 +133,35 @@ export function settingsScreen(m: SettingsModel): VNode {
         "div",
         { class: "card" },
         h("p", { class: "card__label" }, "音效"),
-        field("命中音", m.hitSoundPackName),
+        field(
+          "命中音",
+          m.hitSoundPackName,
+          h(
+            "select",
+            { "data-setting": "hitSoundPackId", "aria-label": "命中音" },
+            ...(m.hitSoundOptions ?? [{ id: m.hitSoundId ?? "hs_click", name: m.hitSoundPackName }]).map(
+              (option) =>
+                h(
+                  "option",
+                  { value: option.id, selected: option.id === (m.hitSoundId ?? "hs_click") },
+                  option.name,
+                ),
+            ),
+          ),
+        ),
+        field(
+          "导入命中音",
+          "wav / mp3 / ogg，≤ 3 MB",
+          h("button", { class: "btn", type: "button", "data-action": "import-hit-sound" }, "选择文件…"),
+        ),
+        h("input", {
+          type: "file",
+          accept: "audio/wav,audio/mpeg,audio/ogg,.wav,.mp3,.ogg",
+          hidden: true,
+          "data-hook": "hit-sound-file",
+          "aria-label": "导入命中音",
+        }),
+        ...(m.hitSoundMessage ? [h("p", { class: "note" }, m.hitSoundMessage)] : []),
         field("语音包", m.voicePackName ?? "关闭"),
         field(
           "主音量",

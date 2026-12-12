@@ -308,6 +308,28 @@ describe("screens", () => {
     expectScreen(root, "settings");
     expectText(root, ["未校准", "开始校准", "校准后成绩才可横向比较", "默认语音"]);
   });
+
+  it("settings lists imported hit packs and an import control", () => {
+    const root = settingsScreen({
+      sensitivity: 0.42,
+      dpi: 800,
+      invertY: false,
+      calibration: null,
+      crosshairName: "青色十字",
+      hitSoundPackName: "custom.wav",
+      hitSoundOptions: [
+        { id: "hs_click", name: "内置 · 合成 click" },
+        { id: "hs_abc", name: "custom.wav" },
+      ],
+      hitSoundId: "hs_abc",
+      hitSoundMessage: "已导入 custom.wav（120 ms）",
+      voicePackName: null,
+      volume: 0.7,
+      muted: false,
+    });
+
+    expectText(root, ["custom.wav", "选择文件…", "已导入 custom.wav（120 ms）", "内置 · 合成 click"]);
+  });
 });
 
 describe("calibration", () => {
