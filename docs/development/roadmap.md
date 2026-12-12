@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **116 通过 / 13 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **159 通过 / 17 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -22,7 +22,8 @@
 | 存储层 | `vitest run tests/store` | 21 |
 | 时序/输入 | `vitest run tests/game` | 9 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
-| 配置 | `vitest run tests/app` | 10 |
+| 应用/会话 | `vitest run tests/app` | 38 |
+| 渲染 | `vitest run tests/render` | 15 |
 
 ## 1. 里程碑
 
@@ -40,8 +41,8 @@
 | M7 | 路由与应用外壳 | ✅ | 8 单测 + 浏览器 14 次跳转 |
 | M8 | 配置系统（文件→UI→编辑→写回→热更新） | ✅ | 10 单测 + 双标签页实测（§6） |
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
-| M9b | 训练会话核心 | ⬜ | 见 §2 |
-| M10 | Canvas 渲染与准星/命中动效 | ⬜ | 见 §3 |
+| M9b | 训练会话核心 | 🟡 | S1 已合并（38 应用测试）；待 main 接线与落库；见 §2 |
+| M10 | Canvas 渲染与准星/命中动效 | 🟡 | 最小渲染器已合并（15 测试 + 浏览器截图）；动效待做；见 §3 |
 | M11 | 音频（命中音导入 / 语音 / 总线） | ⬜ | 见 §4 |
 | M12 | 行为日志采样与持久化 | ⬜ | 见 §5 |
 | M13 | 校准流程（360° 横扫） | ⬜ | 见 §5 |
@@ -70,7 +71,19 @@
 5. 命中记录携带 `targetId` / `targetSpecId` / `tMs`，且 `targetSpecId` 能在本局 `spawner.targets` 中找到。
 
 依赖：M5（loop/pointer）、M3（metrics/validate/prng）、M4（rounds store）。
-缺口证据：`rounds.add` 在 `src/` 中 0 处调用；`createLoop` 仅定义未使用。
+
+G0 证据（2026-12-12）：`types.ts` 已冻结 `SessionState / SessionConfig / RenderFrame / Renderer / SessionController / SessionDeps`；`TargetView.x/y` 明确为画布 CSS px。
+
+G1–G3 证据（2026-12-12）：
+- S1 合并：`app/spawn.ts` + `app/session.ts`，38 应用测试；S2 合并：`render/*`，15 渲染测试。
+- 独立复核（`reviewer`）PASS，并修复其 P3：暂停在倒数阶段丢失数字、清屏未覆盖取整后的物理表面、`rt/tMs` 测试盲区、放宽重试未断言调用次数。
+- 未实现模式改为 fail fast（`timing.mode` 仅 afterHit、`placement` 仅 uniform、`motion` 仅 static）。
+- 浏览器证据：Vite + 真实 Chromium 渲染 800×600（DPR 1.5 → 1200×900），准星描边/内线/外线/点与目标圆位置正确。
+- 新增口径：`SessionResult.misses`；HUD 准确率分母 = `clicks + misses`。
+
+仍缺（M9b 未完成）：`main.ts` 未接 `createSession`/`createRenderer`；`rounds.add` 仍为 0 处调用；Pointer Lock 输入未接。
+
+缺口证据：`rounds.add` 在 `src/` 中 0 处调用；`main.ts` 未 import `createSession`/`createCanvasRenderer`；`game/pointer.ts` 未接 Pointer Lock。
 
 ## 3. M10 渲染
 
@@ -86,6 +99,8 @@
 2. 1080p 与 4K 下准星尺寸按 `scaleWithResolution` 缩放一致（像素测量）。
 3. 144 Hz 下渲染单帧 ≤ 8 ms（`performance.now()` 采样 300 帧中位数）。
 4. 减少动效开启时无轨迹/抖动。
+
+已合并的最小版只覆盖：画布/DPR、目标圆、参数化准星（描边/内线/外线/点）。未做：误差张开、轨迹、命中动效、精灵层、4K 缩放验收、帧耗时基线。验收 1–4 仍待完整版。
 
 ## 4. M11 音频
 
@@ -113,14 +128,16 @@
 | 日志开销 | 同上：7200 样本 0.7 ms，14 B/样本 |
 | 路由 | 浏览器实跑 14 次跳转（home→stats→settings→setup→playing→paused→setup→playing→paused→playing→paused→home→result） |
 | 配置热更新 | 双标签页：A 写 0.77 → B 读到 0.77；B 写 0.33 → A 无刷新变 0.33 |
-| 测试 | `vitest run` 116 通过；分区域计数见 §0 |
+| 测试 | `vitest run` 159 通过；分区域计数见 §0 |
+| 会话核心 | `tests/app` 38 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast |
+| 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
 
 ## 7. 需求追溯
 
 | 需求/能力 | 模型 | 代码 | 状态 |
 |---|---|---|---|
-| 点球规则与准确率口径 | requirements §4 | — | ⬜ |
-| 准星参数化图示 | runtime §1 | `types.ts` 契约 | 🟡 |
+| 点球规则与准确率口径 | requirements §4 | `app/session.ts`（v0 无超时；misses 已建模） | 🟡 待接线 |
+| 准星参数化图示 | runtime §1 | `render/crosshair.ts`（静态绘制） | 🟡 误差张开待做 |
 | 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts` | 🟡 有算法未接线 |
 | 移动轨迹动效 | runtime §3 | — | ⬜ |
 | 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
@@ -140,9 +157,9 @@
 
 ## 8. 下一步（按顺序）
 
-1. **M10 渲染器最小版**：画布 + 准星参数绘制（无动效），可目视验收。
-2. **M9b 会话核心**：接 `createLoop` + `createPointerTracker` + 生成器 + 命中判定，跑通一局并 `rounds.add`。
-3. **M12 日志采样**：把 `RoundLog` 写到 IndexedDB，`Round.logId` 落库。
+1. **S3 接线**：`main.ts` 用 `createSession` + `createCanvasRenderer` 驱动 `playing` 屏；结果组装 `Round` 并 `rounds.add`；Pointer Lock + `moveBy` + `click`。
+2. **M10 动效**：误差张开、轨迹、命中动效、`prefers-reduced-motion`。
+3. **M12 日志采样**：`createSampler` → `RoundLog` → IndexedDB，`Round.logId` 落库。
 4. **M11 命中音**：最小音频总线 + 导入一个 wav。
 5. **M13 校准**：接设置页入口。
 6. **M14/M15**：统计聚合、历史筛选、E2E。
@@ -183,3 +200,4 @@
 | 2026-12-12 | 新增 `docs/工程规范.md`；文档重组为 requirements/design/architecture/development；新增 M16 与设计文档；根 README |
 | 2026-12-12 | 新增 `docs/development/agent-workflow.md`：按切片配角色，定义通信拓扑与门禁 |
 | 2026-12-12 | 新增 `docs/development/agent-registry.md`：持久化 oh-my-pi 内置 Agent 定义、角色映射与通信原语；工作流改绑真实 Agent |
+| 2026-12-12 | 按 agent-workflow 派 S1/S2：合并会话核心与最小渲染器；复核 PASS 并修复 3 处缺陷；159 测试 |

@@ -1,0 +1,525 @@
+import { describe, expect, it } from "vitest";
+import { createSession } from "../../src/app/session";
+import type {
+  Clock,
+  RoundParams,
+  SessionConfig,
+  SessionController,
+  SessionDeps,
+  SpawnerConfig,
+  TargetSpec,
+} from "../../src/model/types";
+
+const STEP = 1000 / 120;
+
+interface FakeClock {
+  clock: Clock;
+  readonly now: number;
+  advance(ms: number): void;
+  frame(): void;
+}
+
+/** 确定性假时钟：手动推进时间、手动泵一帧。 */
+function fakeClock(startMs = 0): FakeClock {
+  let now = startMs;
+  let seq = 0;
+  const pending = new Map<number, (tMs: number) => void>();
+
+  const clock: Clock = {
+    now: () => now,
+    requestFrame(cb) {
+      const h = ++seq;
+      pending.set(h, cb);
+      return h;
+    },
+    cancelFrame(h) {
+      pending.delete(h);
+    },
+  };
+
+  return {
+    clock,
+    get now() {
+      return now;
+    },
+    advance(ms: number) {
+      now += ms;
+    },
+    /** 执行当前所有挂起帧回调（每个循环恰好一个）。 */
+    frame() {
+      const cbs = [...pending.values()];
+      pending.clear();
+      for (const cb of cbs) cb(now);
+    },
+  };
+}
+
+/** 每帧推进一个固定步长，保证一次 onStep。 */
+function pump(fc: FakeClock, ms: number): void {
+  const frames = Math.ceil(ms / STEP - 1e-9);
+  for (let i = 0; i < frames; i++) {
+    fc.advance(STEP);
+    fc.frame();
+  }
+}
+
+/** 消掉循环首帧 dt=0，之后每帧正好一个步长。 */
+function settle(fc: FakeClock): void {
+  fc.frame();
+}
+
+function enterPlaying(fc: FakeClock, session: SessionController): void {
+  settle(fc);
+  for (let i = 0; i < 2000 && session.snapshot().state !== "playing"; i++) pump(fc, STEP);
+}
+
+function spec(over: Partial<TargetSpec> = {}): TargetSpec {
+  return {
+    id: "a",
+    name: "A",
+    weight: 1,
+    radiusPx: 20,
+    lifetimeMs: null,
+    countsAsMiss: false,
+    armedMs: 0,
+    motion: { kind: "static" },
+    hitsRequired: 1,
+    scoreWeight: 1,
+    visualId: null,
+    spawnFxId: null,
+    hitFxId: null,
+    hitSoundPackId: null,
+    ...over,
+  };
+}
+
+function spawner(over: Partial<SpawnerConfig> = {}): SpawnerConfig {
+  return {
+    schemaVersion: 1,
+    id: "s1",
+    name: "S1",
+    timing: { mode: "afterHit", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+    lifetime: { ms: null, countsAsMiss: false },
+    placement: {
+      strategy: "uniform",
+      region: { cx: 0.5, cy: 0.5, w: 0.4, h: 0.4 },
+      minDistancePx: 0,
+    },
+    size: { radiusPx: 20 },
+    targetPick: "weighted",
+    targets: [spec()],
+    seed: 1,
+    ...over,
+  };
+}
+
+const params: RoundParams = {
+  durationSec: 60,
+  radiusPx: 20,
+  areaW: 0.4,
+  areaH: 0.4,
+  refreshDelayMs: 0,
+  preset: "custom",
+};
+
+function makeConfig(over: Partial<SessionConfig> = {}): SessionConfig {
+  return {
+    durationMs: 1000,
+    countdownMs: 0,
+    canvas: { w: 800, h: 600 },
+    params,
+    spawner: spawner(),
+    seed: 7,
+    ...over,
+  };
+}
+
+function setup(over: Partial<SessionConfig> = {}, deps: Partial<SessionDeps> = {}) {
+  const fc = fakeClock();
+  const session = createSession(
+    { clock: fc.clock, rng: () => 0.5, ...deps },
+    makeConfig(over),
+  );
+  return { fc, session };
+}
+
+describe("countdown", () => {
+  it("倒数显示 3/2/1，结束进入 playing 并生成首个目标；期间点击不计数", () => {
+    const { fc, session } = setup({ countdownMs: 3000, durationMs: 5000 });
+    session.start();
+    settle(fc);
+
+    let snap = session.snapshot();
+    expect(snap.state).toBe("countdown");
+    expect(snap.frame.hud.countdown).toBe(3);
+    expect(session.click()).toBe(false);
+    expect(session.snapshot().frame.hud.clicks).toBe(0);
+
+    pump(fc, 1100);
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+    pump(fc, 1000);
+    expect(session.snapshot().frame.hud.countdown).toBe(1);
+    pump(fc, 1000);
+
+    snap = session.snapshot();
+    expect(snap.state).toBe("playing");
+    expect(snap.frame.hud.countdown).toBeNull();
+    expect(snap.frame.targets).toHaveLength(1);
+  });
+
+  it("倒数期间 pause 冻结倒计时，恢复后继续", () => {
+    const { fc, session } = setup({ countdownMs: 3000 });
+    session.start();
+    settle(fc);
+    pump(fc, 1100);
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+
+    session.pause();
+    expect(session.snapshot().state).toBe("paused");
+    pump(fc, 5000);
+    expect(session.snapshot().state).toBe("paused");
+
+    session.resume();
+    expect(session.snapshot().state).toBe("countdown");
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+    enterPlaying(fc, session);
+    expect(session.snapshot().state).toBe("playing");
+  });
+});
+
+describe("playing: 命中与点击", () => {
+  it("准星在目标中心时命中；空白点击 false 且 clicks+1；Hit 字段正确", () => {
+    const { fc, session } = setup({ durationMs: 200 });
+    session.start();
+    expect(session.snapshot().state).toBe("playing");
+    const target = session.snapshot().frame.targets[0];
+    expect(target).toBeDefined();
+
+    expect(session.click()).toBe(true);
+
+    // 移到左上角，远离居中目标。
+    session.moveBy(-1000, -1000);
+    expect(session.snapshot().frame.crosshair).toEqual({ x: 0, y: 0 });
+    expect(session.click()).toBe(false);
+
+    expect(session.snapshot().frame.hud.clicks).toBe(2);
+    expect(session.snapshot().frame.hud.accuracy).toBe(0.5);
+
+    pump(fc, 200 + STEP);
+    const result = session.snapshot().result;
+    expect(session.snapshot().state).toBe("result");
+    expect(result).not.toBeNull();
+    expect(result?.hits).toHaveLength(1);
+    expect(result?.clicks).toBe(2);
+    expect(result?.seed).toBe(7);
+    const hit = result?.hits[0];
+    expect(hit?.rt).toBe(0);
+    expect(hit?.tMs).toBe(0);
+    expect(hit?.x).toBeCloseTo(0.5, 10);
+    expect(hit?.y).toBeCloseTo(0.5, 10);
+    expect(hit?.targetId).toBe(target.id);
+    expect(hit?.targetSpecId).toBe("a");
+  });
+
+  it("armedMs 内的点击不算命中但计 clicks", () => {
+    const { fc, session } = setup({ durationMs: 2000, spawner: spawner({ targets: [spec({ armedMs: 500 })] }) });
+    session.start();
+    expect(session.click()).toBe(false);
+    expect(session.snapshot().frame.hud.clicks).toBe(1);
+    expect(session.snapshot().frame.hud.hits).toBe(0);
+
+    pump(fc, 600);
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.hud.hits).toBe(1);
+  });
+
+  it("多段靶达到 hitsRequired 才移除", () => {
+    const { session } = setup({ spawner: spawner({ targets: [spec({ hitsRequired: 2 })] }) });
+    session.start();
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+    expect(session.snapshot().frame.hud.hits).toBe(1);
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.targets).toHaveLength(0);
+  });
+});
+
+describe("playing: 存活期与补位", () => {
+  it("lifetimeMs 到期消失；countsAsMiss 计入 misses，延时后补位", () => {
+    const { fc, session } = setup({
+      durationMs: 3000,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 100, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+        targets: [spec({ lifetimeMs: 300, countsAsMiss: true })],
+      }),
+    });
+    session.start();
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+
+    pump(fc, 350);
+    let snap = session.snapshot();
+    expect(snap.frame.targets).toHaveLength(0);
+    expect(snap.result).toBeNull();
+    // 1 次生成 + 1 次漏球。
+    expect(snap.frame.hud.hits).toBe(0);
+
+    pump(fc, 100);
+    snap = session.snapshot();
+    expect(snap.frame.targets).toHaveLength(1);
+
+    pump(fc, 3000 + STEP);
+    const result = session.snapshot().result;
+    expect(result?.misses).toBeGreaterThanOrEqual(2);
+    expect(result?.targetsSeen).toBeGreaterThanOrEqual(3);
+  });
+
+  it("countsAsMiss=false 的到期不计 misses", () => {
+    const { fc, session } = setup({
+      durationMs: 5000,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 1000, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+        targets: [spec({ lifetimeMs: 200, countsAsMiss: false })],
+      }),
+    });
+    session.start();
+    pump(fc, 250);
+    expect(session.snapshot().frame.targets).toHaveLength(0);
+    pump(fc, 5000 + STEP);
+    const result = session.snapshot().result;
+    expect(result?.misses).toBe(0);
+    // 到期会持续补位，因此生成数大于 1，但都不计漏球。
+    expect(result?.targetsSeen).toBeGreaterThan(1);
+  });
+});
+
+describe("渲染帧与重开", () => {
+  it("frame 中的半径随 sizeCurve 变化", () => {
+    const { fc, session } = setup({
+      durationMs: 2000,
+      spawner: spawner({
+        targets: [
+          spec({ sizeCurve: { fromPx: 20, toPx: 10, overMs: 1000, easing: "linear" } }),
+        ],
+      }),
+    });
+    session.start();
+    expect(session.snapshot().frame.targets[0].radiusPx).toBe(20);
+    settle(fc);
+    pump(fc, 500);
+    const { elapsedMs, frame } = session.snapshot();
+    // 半径必须与同一帧的 elapsed 一致（渲染尺寸与命中判定同一口径）。
+    expect(frame.targets[0].radiusPx).toBeCloseTo(20 - 10 * (elapsedMs / 1000), 6);
+  });
+
+  it("restart 重置 cycle 抽取顺序", () => {
+    const { fc, session } = setup({
+      durationMs: 1000,
+      spawner: spawner({
+        targetPick: "cycle",
+        targets: [spec({ id: "a" }), spec({ id: "b" })],
+      }),
+    });
+    session.start();
+    expect(session.snapshot().frame.targets[0].specId).toBe("a");
+    session.restart();
+    settle(fc);
+    expect(session.snapshot().frame.targets[0].specId).toBe("a");
+  });
+
+  it("misses 计入准确率分母", () => {
+    const { fc, session } = setup({
+      durationMs: 2000,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 100, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+        targets: [spec({ lifetimeMs: 200, countsAsMiss: true })],
+      }),
+    });
+    session.start();
+    const target = session.snapshot().frame.targets[0];
+    session.moveBy(target.x - 400, target.y - 300);
+    expect(session.click()).toBe(true);
+    pump(fc, 400);
+    // hits=1, clicks=1, misses=1 → 1 / 2
+    expect(session.snapshot().frame.hud.accuracy).toBeCloseTo(0.5, 6);
+  });
+});
+
+describe("暂停、记录精度与失败快", () => {
+  it("倒数中暂停仍显示被冻结的数字", () => {
+    const { fc, session } = setup({ countdownMs: 3000, durationMs: 10000 });
+    session.start();
+    settle(fc);
+    pump(fc, 1000);
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+
+    session.pause();
+    expect(session.snapshot().state).toBe("paused");
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+    pump(fc, 500);
+    expect(session.snapshot().frame.hud.countdown).toBe(2);
+  });
+
+  it("第二靶命中时 rt 与 tMs 不混淆", () => {
+    const { fc, session } = setup({
+      durationMs: 1000,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 100, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+      }),
+    });
+    session.start();
+    settle(fc);
+
+    const first = session.snapshot().frame.targets[0];
+    session.moveBy(first.x - 400, first.y - 300);
+    expect(session.click()).toBe(true);
+
+    pump(fc, 150);
+    const second = session.snapshot().frame.targets[0];
+    expect(second.bornAtMs).toBeGreaterThan(0);
+    session.moveBy(second.x - first.x, second.y - first.y);
+    expect(session.click()).toBe(true);
+
+    pump(fc, 1200);
+    const hits = session.snapshot().result?.hits ?? [];
+    expect(hits).toHaveLength(2);
+    const hit = hits[1];
+    expect(hit.rt).toBeGreaterThan(0);
+    expect(hit.tMs).toBeGreaterThan(hit.rt ?? 0);
+    // tMs - rt 必须回到该靶的出现时刻。
+    expect((hit.tMs ?? 0) - hit.rt).toBe(second.bornAtMs);
+  });
+
+  it("到期只计 misses，不污染 targetsSeen", () => {
+    const { fc, session } = setup({
+      durationMs: 500,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 10000, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+        targets: [spec({ lifetimeMs: 100, countsAsMiss: true })],
+      }),
+    });
+    session.start();
+    settle(fc);
+    pump(fc, 200);
+    expect(session.snapshot().frame.targets).toHaveLength(0);
+    pump(fc, 400);
+    const result = session.snapshot().result;
+    expect(result?.targetsSeen).toBe(1);
+    expect(result?.misses).toBe(1);
+  });
+
+  it("未实现的调度/放置/运动模式立即抛错", () => {
+    expect(() =>
+      setup({
+        spawner: spawner({
+          timing: { mode: "interval", delayMs: 0, jitterMs: 0, intervalMs: 100, maxAlive: 1 },
+        }),
+      }),
+    ).toThrow(/timing.mode/);
+
+    expect(() =>
+      setup({
+        spawner: spawner({
+          placement: {
+            strategy: "sequence",
+            region: { cx: 0.5, cy: 0.5, w: 0.4, h: 0.4 },
+            minDistancePx: 0,
+          },
+        }),
+      }),
+    ).toThrow(/placement.strategy/);
+
+    expect(() =>
+      setup({
+        spawner: spawner({
+          targets: [
+            spec({ motion: { kind: "linear", vxPxPerSec: 100, vyPxPerSec: 0, bounce: false } }),
+          ],
+        }),
+      }),
+    ).toThrow(/motion/);
+  });
+});
+
+describe("计时与结束", () => {
+  it("durationMs 到点转 result，onEnd 只触发一次", () => {
+    const { fc, session } = setup({ durationMs: 500 });
+    const ends: number[] = [];
+    session.onEnd((r) => ends.push(r.durationMs));
+    session.start();
+    settle(fc);
+    pump(fc, 500 + 2 * STEP);
+
+    expect(session.snapshot().state).toBe("result");
+    expect(ends).toEqual([500]);
+    expect(session.snapshot().result?.durationMs).toBe(500);
+
+    pump(fc, 1000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it("pause 期间 elapsed 不增长，resume 后继续且不追帧", () => {
+    const { fc, session } = setup({ durationMs: 5000 });
+    session.start();
+    pump(fc, 200);
+    const before = session.snapshot().elapsedMs;
+    expect(before).toBeGreaterThan(0);
+
+    session.pause();
+    pump(fc, 1000);
+    expect(session.snapshot().elapsedMs).toBe(before);
+    expect(session.snapshot().remainingMs).toBeGreaterThan(5000 - before - 1);
+
+    session.resume();
+    pump(fc, 100);
+    const after = session.snapshot().elapsedMs;
+    expect(after).toBeGreaterThan(before);
+    expect(after - before).toBeLessThanOrEqual(150);
+  });
+
+  it("restart 清空本局数据回到倒数，并可再次触发 onEnd", () => {
+    const { fc, session } = setup({ countdownMs: 500, durationMs: 300 });
+    const ends: number[] = [];
+    session.onEnd((r) => ends.push(r.durationMs));
+
+    session.start();
+    enterPlaying(fc, session);
+    pump(fc, 300 + STEP);
+    expect(session.snapshot().state).toBe("result");
+    expect(ends).toHaveLength(1);
+
+    session.restart();
+    const snap = session.snapshot();
+    expect(snap.state).toBe("countdown");
+    expect(snap.elapsedMs).toBe(0);
+    expect(snap.result).toBeNull();
+    expect(snap.frame.hud.hits).toBe(0);
+    expect(snap.frame.hud.clicks).toBe(0);
+
+    enterPlaying(fc, session);
+    pump(fc, 300 + STEP);
+    expect(session.snapshot().state).toBe("result");
+    expect(ends).toHaveLength(2);
+  });
+});
+
+describe("准星与 dispose", () => {
+  it("初始居中，moveBy 相对移动并夹在画布内", () => {
+    const { session } = setup();
+    expect(session.snapshot().frame.crosshair).toEqual({ x: 400, y: 300 });
+    session.moveBy(-1000, -1000);
+    expect(session.snapshot().frame.crosshair).toEqual({ x: 0, y: 0 });
+    session.moveBy(5000, 5000);
+    expect(session.snapshot().frame.crosshair).toEqual({ x: 800, y: 600 });
+  });
+
+  it("dispose 后停止循环且不再触发结束回调", () => {
+    const { fc, session } = setup({ durationMs: 100 });
+    const ends: number[] = [];
+    session.onEnd((r) => ends.push(r.durationMs));
+    session.start();
+    session.dispose();
+    pump(fc, 500);
+    expect(ends).toHaveLength(0);
+    expect(session.snapshot().state).toBe("idle");
+  });
+});

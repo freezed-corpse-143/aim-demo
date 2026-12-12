@@ -231,6 +231,7 @@ export interface SpawnerConfig {
 export interface TargetView {
   id: string;
   specId: string;
+  /** 画布 CSS px，原点左上 */
   x: number;
   y: number;
   radiusPx: number;
@@ -470,6 +471,91 @@ export interface PointerTracker {
   clear(): void;
   consume(): PointerSample[];
   stats(): { events: number; hz: number; totalDx: number; totalDy: number };
+}
+
+/* ------------------------------------------------------------------ 会话 */
+
+export type SessionState = "idle" | "countdown" | "playing" | "paused" | "result";
+
+export interface SessionConfig {
+  durationMs: number;
+  /** 开局倒数，默认 3000 */
+  countdownMs: number;
+  /** 逻辑画布尺寸（CSS px） */
+  canvas: { w: number; h: number };
+  params: RoundParams;
+  /** 已含 targets 池与 seed 的快照 */
+  spawner: SpawnerConfig;
+  seed: number;
+}
+
+export interface RenderHud {
+  state: SessionState;
+  remainingMs: number;
+  /** 3/2/1；不在倒数时为 null */
+  countdown: number | null;
+  hits: number;
+  clicks: number;
+  /** 0–1；分母为 clicks + misses，全为 0 时为 0 */
+  accuracy: number;
+}
+
+/** 渲染层唯一输入：纯数据，不含会话内部状态。 */
+export interface RenderFrame {
+  canvas: { w: number; h: number };
+  /** 准星位置，画布 CSS px，原点左上 */
+  crosshair: { x: number; y: number };
+  targets: TargetView[];
+  hud: RenderHud;
+}
+
+export interface Renderer {
+  render(frame: RenderFrame): void;
+  resize(w: number, h: number): void;
+  dispose(): void;
+}
+
+export interface SessionResult {
+  /** 实际计时（不含倒数与暂停） */
+  durationMs: number;
+  hits: Hit[];
+  clicks: number;
+  seed: number;
+  /** 本局生成过的目标总数（含已命中/到期） */
+  targetsSeen: number;
+  /** 到期消失且 countsAsMiss 的目标数，计入准确率分母 */
+  misses: number;
+}
+
+export interface SessionSnapshot {
+  state: SessionState;
+  elapsedMs: number;
+  remainingMs: number;
+  frame: RenderFrame;
+  result: SessionResult | null;
+}
+
+export interface SessionController {
+  start(): void;
+  pause(): void;
+  resume(): void;
+  restart(): void;
+  dispose(): void;
+  /** 输入层调用：相对移动准星（CSS px） */
+  moveBy(dx: number, dy: number): void;
+  /** 一次点击；返回本次是否命中 */
+  click(): boolean;
+  snapshot(): SessionSnapshot;
+  /** 结束回调；返回取消订阅函数 */
+  onEnd(fn: (result: SessionResult) => void): () => void;
+}
+
+export interface SessionDeps {
+  clock: Clock;
+  /** seeded PRNG，取自 model/prng */
+  rng: () => number;
+  /** 每帧渲染回调 */
+  onFrame?: (frame: RenderFrame) => void;
 }
 
 /* ------------------------------------------------------------------ UI */

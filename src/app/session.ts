@@ -1,0 +1,324 @@
+import { createLoop } from "../game/loop";
+import type {
+  Hit,
+  RenderFrame,
+  SessionConfig,
+  SessionController,
+  SessionDeps,
+  SessionResult,
+  SessionSnapshot,
+  SessionState,
+  TargetSpec,
+  TargetView,
+} from "../model/types";
+import {
+  currentRadiusPx,
+  pickSpawnPosition,
+  pickTargetSpec,
+  resetTargetCycle,
+} from "./spawn";
+
+const STEP_MS = 1000 / 120;
+const MAX_CATCH_UP_MS = 250;
+
+type ActiveState = "countdown" | "playing";
+
+/**
+ * 一局训练的状态机：idle → countdown → playing → result，
+ * paused 叠在 countdown/playing 之上（恢复时回到暂停前的状态）。
+ * 所有推进都走 createLoop 的固定步长，不使用 setTimeout。
+ */
+export function createSession(deps: SessionDeps, config: SessionConfig): SessionController {
+  const { clock, rng } = deps;
+  const canvas = config.canvas;
+  const spawner = config.spawner;
+  const durationMs = config.durationMs;
+  const countdownUnitMs = config.countdownMs > 0 ? config.countdownMs / 3 : 0;
+  const specById = new Map<string, TargetSpec>(spawner.targets.map((spec) => [spec.id, spec]));
+
+  // 未实现的调度/运动模式必须立即失败，避免静默退化成别的行为。
+  if (spawner.timing.mode !== "afterHit") {
+    throw new Error(`未实现 timing.mode=${spawner.timing.mode}，当前仅支持 afterHit`);
+  }
+  if (spawner.placement.strategy !== "uniform") {
+    throw new Error(`未实现 placement.strategy=${spawner.placement.strategy}，当前仅支持 uniform`);
+  }
+  const moving = spawner.targets.find((spec) => spec.motion.kind !== "static");
+  if (moving) {
+    throw new Error(`未实现 target motion=${moving.motion.kind}（${moving.id}），当前仅支持 static`);
+  }
+
+  let state: SessionState = "idle";
+  let stateBeforePause: ActiveState = "countdown";
+  let countdownRemainingMs = 0;
+  let elapsedMs = 0;
+
+  let clicks = 0;
+  let targetsSeen = 0;
+  let misses = 0;
+  let hits: Hit[] = [];
+  let alive: TargetView[] = [];
+  let spawnSeq = 0;
+  let pendingReloads: Array<{ atMs: number }> = [];
+  let result: SessionResult | null = null;
+  let endFired = false;
+
+  const crosshair = { x: canvas.w / 2, y: canvas.h / 2 };
+  const endListeners = new Set<(r: SessionResult) => void>();
+
+  const loop = createLoop(clock, {
+    stepMs: STEP_MS,
+    maxCatchUpMs: MAX_CATCH_UP_MS,
+    onStep: step,
+    onRender: () => {
+      deps.onFrame?.(buildFrame());
+    },
+  });
+
+  function buildFrame(): RenderFrame {
+    return {
+      canvas: { w: canvas.w, h: canvas.h },
+      crosshair: { x: crosshair.x, y: crosshair.y },
+      // 半径按当前存活时间重算，避免渲染尺寸与命中判定使用不同半径。
+      targets: alive.map((view) => {
+        const spec = specById.get(view.specId);
+        return spec
+          ? { ...view, radiusPx: currentRadiusPx(spec, elapsedMs - view.bornAtMs) }
+          : view;
+      }),
+      hud: {
+        state,
+        remainingMs: Math.max(0, durationMs - elapsedMs),
+        // 暂停在倒数阶段时仍要显示被冻结的数字，否则倒数浮层会凭空消失。
+        countdown:
+          (state === "countdown" || (state === "paused" && stateBeforePause === "countdown")) &&
+          countdownUnitMs > 0
+            ? Math.max(1, Math.ceil(countdownRemainingMs / countdownUnitMs))
+            : null,
+        hits: hits.length,
+        clicks,
+        accuracy: clicks + misses > 0 ? hits.length / (clicks + misses) : 0,
+      },
+    };
+  }
+
+  function resetRun(): void {
+    elapsedMs = 0;
+    countdownRemainingMs = 0;
+    clicks = 0;
+    targetsSeen = 0;
+    misses = 0;
+    hits = [];
+    alive = [];
+    spawnSeq = 0;
+    pendingReloads = [];
+    result = null;
+    endFired = false;
+    crosshair.x = canvas.w / 2;
+    crosshair.y = canvas.h / 2;
+    resetTargetCycle(spawner);
+  }
+
+  function spawnOne(): void {
+    const spec = pickTargetSpec(spawner, rng);
+    const position = pickSpawnPosition(spawner, rng, canvas, alive);
+    spawnSeq++;
+    alive.push({
+      id: `t${spawnSeq}`,
+      specId: spec.id,
+      x: position.x,
+      y: position.y,
+      radiusPx: currentRadiusPx(spec, 0),
+      bornAtMs: elapsedMs,
+      hits: 0,
+    });
+    targetsSeen++;
+  }
+
+  /** 命中或到期后按 afterHit 时序补位；其他模式不在本切片调度。 */
+  function scheduleReload(): void {
+    const timing = spawner.timing;
+    if (timing.mode !== "afterHit") return;
+    const jitter = (rng() * 2 - 1) * timing.jitterMs;
+    pendingReloads.push({ atMs: elapsedMs + Math.max(0, timing.delayMs + jitter) });
+  }
+
+  /** 到期的补位：maxAlive 满员时保留待办，等空位出现再补。 */
+  function flushReloads(): void {
+    const maxAlive = spawner.timing.maxAlive;
+    let i = 0;
+    while (i < pendingReloads.length) {
+      const pending = pendingReloads[i];
+      if (pending.atMs > elapsedMs) {
+        i++;
+        continue;
+      }
+      if (alive.length >= maxAlive) {
+        i++;
+        continue;
+      }
+      pendingReloads.splice(i, 1);
+      spawnOne();
+    }
+  }
+
+  function expireTargets(): void {
+    for (let i = alive.length - 1; i >= 0; i--) {
+      const view = alive[i];
+      const spec = specById.get(view.specId);
+      if (!spec || spec.lifetimeMs === null) continue;
+      if (elapsedMs - view.bornAtMs < spec.lifetimeMs) continue;
+      alive.splice(i, 1);
+      // 到期漏球单独计数，进入准确率分母；targetsSeen 只表示生成数。
+      if (spec.countsAsMiss) misses++;
+      scheduleReload();
+    }
+  }
+
+  function finish(): void {
+    state = "result";
+    result = {
+      durationMs: elapsedMs,
+      hits: hits.slice(),
+      clicks,
+      seed: config.seed,
+      targetsSeen,
+      misses,
+    };
+    loop.stop();
+    if (endFired) return;
+    endFired = true;
+    for (const listener of [...endListeners]) listener(result);
+  }
+
+  function step(dtMs: number): void {
+    if (state === "countdown") {
+      countdownRemainingMs -= dtMs;
+      if (countdownRemainingMs <= 0) {
+        countdownRemainingMs = 0;
+        state = "playing";
+        elapsedMs = 0;
+        spawnOne();
+      }
+      return;
+    }
+    if (state !== "playing") return;
+
+    elapsedMs += dtMs;
+    if (elapsedMs >= durationMs) {
+      elapsedMs = durationMs;
+      finish();
+      return;
+    }
+    expireTargets();
+    flushReloads();
+  }
+
+  function beginCountdown(): void {
+    resetRun();
+    state = "countdown";
+    stateBeforePause = "countdown";
+    loop.setPaused(false);
+    if (config.countdownMs <= 0) {
+      state = "playing";
+      spawnOne();
+    } else {
+      countdownRemainingMs = config.countdownMs;
+    }
+    loop.start();
+  }
+
+  function hitTarget(): TargetView | null {
+    for (let i = alive.length - 1; i >= 0; i--) {
+      const view = alive[i];
+      const spec = specById.get(view.specId);
+      if (!spec) continue;
+      const age = elapsedMs - view.bornAtMs;
+      if (age < spec.armedMs) continue;
+      const radius = currentRadiusPx(spec, age);
+      const dx = crosshair.x - view.x;
+      const dy = crosshair.y - view.y;
+      if (dx * dx + dy * dy <= radius * radius) return view;
+    }
+    return null;
+  }
+
+  function start(): void {
+    if (state !== "idle") return;
+    beginCountdown();
+  }
+
+  function pause(): void {
+    if (state !== "countdown" && state !== "playing") return;
+    stateBeforePause = state;
+    state = "paused";
+    loop.setPaused(true);
+  }
+
+  function resume(): void {
+    if (state !== "paused") return;
+    state = stateBeforePause;
+    loop.setPaused(false);
+  }
+
+  function restart(): void {
+    beginCountdown();
+  }
+
+  function dispose(): void {
+    loop.stop();
+    endListeners.clear();
+    state = "idle";
+  }
+
+  function moveBy(dx: number, dy: number): void {
+    crosshair.x = Math.min(canvas.w, Math.max(0, crosshair.x + dx));
+    crosshair.y = Math.min(canvas.h, Math.max(0, crosshair.y + dy));
+  }
+
+  function click(): boolean {
+    if (state !== "playing") return false;
+    clicks++;
+
+    const view = hitTarget();
+    if (!view) return false;
+    const spec = specById.get(view.specId);
+    if (!spec) return false;
+
+    const age = elapsedMs - view.bornAtMs;
+    hits.push({
+      x: crosshair.x / canvas.w,
+      y: crosshair.y / canvas.h,
+      rt: age,
+      targetId: view.id,
+      targetSpecId: view.specId,
+      tMs: elapsedMs,
+    });
+    view.hits++;
+    if (view.hits >= spec.hitsRequired) {
+      const index = alive.indexOf(view);
+      if (index >= 0) alive.splice(index, 1);
+      scheduleReload();
+    }
+    return true;
+  }
+
+  function snapshot(): SessionSnapshot {
+    return {
+      state,
+      elapsedMs,
+      remainingMs: Math.max(0, durationMs - elapsedMs),
+      frame: buildFrame(),
+      result,
+    };
+  }
+
+  function onEnd(fn: (r: SessionResult) => void): () => void {
+    endListeners.add(fn);
+    return () => {
+      endListeners.delete(fn);
+    };
+  }
+
+  return { start, pause, resume, restart, dispose, moveBy, click, snapshot, onEnd };
+}
