@@ -34,6 +34,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#setup")).toBe("setup");
     expect(parseRoute("/stats")).toBe("stats");
     expect(parseRoute("playing/")).toBe("playing");
+    expect(parseRoute("#/calibration")).toBe("calibration");
   });
 
   it("returns null for unknown or empty routes", () => {

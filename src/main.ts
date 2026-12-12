@@ -23,6 +23,11 @@ import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/con
 import { buildRound, spawnerFromParams } from "./app/round";
 import { encodeRoundLog } from "./app/log";
 import { createSession } from "./app/session";
+import {
+  CALIBRATION_SAMPLES,
+  createCalibrationRun,
+  type CalibrationRun,
+} from "./app/calibration";
 import { createCanvasRenderer } from "./render/canvas";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
@@ -35,6 +40,7 @@ import { pausedScreen } from "./ui/screens/paused";
 import { resultScreen } from "./ui/screens/result";
 import { statsScreen } from "./ui/screens/stats";
 import { settingsScreen } from "./ui/screens/settings";
+import { calibrationScreen } from "./ui/screens/calibration";
 
 const app = document.getElementById("app");
 if (!app) throw new Error("#app missing");
@@ -56,6 +62,9 @@ let activeConfig: SessionConfig | null = null;
 let activeInput: PointerInput | null = null;
 let activeRenderer: Renderer | null = null;
 let audio: AudioBus | null = null;
+let calibrationInput: PointerInput | null = null;
+let calibrationRun: CalibrationRun | null = null;
+let calibrationMessage: string | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
@@ -220,6 +229,27 @@ function view(route: RouteId): VNode {
         storedRounds: rounds.length,
         appVersion: "0.1.0",
       });
+
+    case "calibration": {
+      const run = calibrationRun;
+      const result = run?.complete() ?? null;
+      return calibrationScreen({
+        capturing: run?.isCapturing() ?? false,
+        samples: run?.samples().length ?? 0,
+        target: CALIBRATION_SAMPLES,
+        currentPx: run?.currentPx() ?? 0,
+        result: result
+          ? {
+              pxPer360: result.pxPer360,
+              cmPer360: result.cmPer360Estimate,
+              spreadPct: result.quality.spreadPct,
+            }
+          : null,
+        needsRetry: run?.needsRetry() ?? false,
+        message: calibrationMessage,
+        dpi: s.dpi,
+      });
+    }
   }
 }
 
@@ -373,14 +403,97 @@ function mountSession(): void {
   activeSession.start();
 }
 
+function detachCalibration(): void {
+  calibrationInput?.dispose();
+  calibrationInput = null;
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function updateCalibrationHud(): void {
+  const run = calibrationRun;
+  if (!run) return;
+  setHud("cal-current", `本次位移 ${Math.round(run.currentPx())} px`);
+  setHud("cal-samples", `已完成 ${run.samples().length} / ${CALIBRATION_SAMPLES}`);
+  if (run.isCapturing()) setHud("cal-state", "捕捉中：水平划动约 360° 后按空格结束");
+}
+
+function mountCalibration(): void {
+  const pad = root.querySelector<HTMLElement>("[data-hook='cal-pad']");
+  if (!pad) return;
+  if (!calibrationRun) {
+    calibrationRun = createCalibrationRun({ dpiDeclared: config.snapshot().settings.dpi });
+  }
+  calibrationInput = createPointerInput(pad, {
+    moveBy: () => {},
+    rawMove: (dx) => {
+      if (!calibrationRun?.isCapturing()) return;
+      calibrationRun.addDelta(dx);
+      updateCalibrationHud();
+    },
+    click: () => {},
+    pause: () => {
+      if (!calibrationRun?.isCapturing()) return;
+      calibrationRun.endSwipe();
+      calibrationMessage = "本次取消：指针锁定中断，请重试";
+      paint("calibration");
+    },
+    lockFailed: () => {
+      calibrationMessage = "指针锁定失败，请再次点击「开始本次」";
+      updateCalibrationHud();
+    },
+  });
+}
+
+function startCalibrationSwipe(): void {
+  const run = calibrationRun;
+  if (!run || run.isCapturing() || run.samples().length >= CALIBRATION_SAMPLES) return;
+  calibrationMessage = null;
+  run.begin();
+  updateCalibrationHud();
+  calibrationInput?.lock();
+}
+
+function finishCalibrationSwipe(): void {
+  const run = calibrationRun;
+  if (!run?.isCapturing()) return;
+  const px = run.endSwipe();
+  calibrationMessage = px === null ? "本次位移太小，请重新划动约 360°" : null;
+  paint("calibration");
+}
+
+function resetCalibration(): void {
+  calibrationRun = createCalibrationRun({ dpiDeclared: config.snapshot().settings.dpi });
+  calibrationMessage = null;
+  paint("calibration");
+}
+
+async function saveCalibration(): Promise<void> {
+  const result = calibrationRun?.complete() ?? null;
+  if (!result) return;
+  const issues = await config.updateSettings({ calibration: result });
+  if (issues.length > 0) {
+    calibrationMessage = `保存失败：${issues[0]!.path} ${issues[0]!.message}`;
+    paint("calibration");
+    return;
+  }
+  calibrationRun = null;
+  calibrationMessage = null;
+  router.navigate("settings");
+}
+
 function paint(route: RouteId): void {
   if (route === "playing" && lastPainted === "playing") return;
   lastPainted = route;
   detachView();
+  detachCalibration();
   document.body.dataset.route = route;
   root.replaceChildren(render(view(route)));
-  if (route === "playing") mountSession();
-  else if (route !== "paused") disposeSession();
+  if (route === "playing") {
+    mountSession();
+  } else {
+    if (route === "calibration") mountCalibration();
+    if (route !== "paused") disposeSession();
+  }
 }
 
 function applyAction(action: string): void {
@@ -400,6 +513,25 @@ function applyAction(action: string): void {
     case "quit":
       disposeSession();
       router.navigate("home");
+      return;
+    case "calibrate":
+      calibrationRun = null;
+      calibrationMessage = null;
+      router.navigate("calibration");
+      return;
+    case "cal-swipe":
+      startCalibrationSwipe();
+      return;
+    case "cal-reset":
+      resetCalibration();
+      return;
+    case "cal-save":
+      void saveCalibration();
+      return;
+    case "cal-cancel":
+      calibrationRun = null;
+      calibrationMessage = null;
+      router.navigate("settings");
       return;
     case "reset":
       void config.resetTraining();
@@ -520,6 +652,11 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener("keydown", (event) => {
+    if (event.key === " " && router.current() === "calibration" && calibrationRun?.isCapturing()) {
+      event.preventDefault();
+      finishCalibrationSwipe();
+      return;
+    }
     if (event.key !== "Escape") return;
     const current = router.current();
     if (current === "playing") {

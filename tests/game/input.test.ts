@@ -60,7 +60,13 @@ function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
 
 function makeInput(behaviour: "grant" | "reject" | "deny" = "grant") {
   const env = fakeEnvironment(behaviour);
-  const targets = { moveBy: vi.fn(), click: vi.fn(), pause: vi.fn(), lockFailed: vi.fn() };
+  const targets = {
+    moveBy: vi.fn(),
+    click: vi.fn(),
+    pause: vi.fn(),
+    lockFailed: vi.fn(),
+    rawMove: vi.fn(),
+  };
   const input = createPointerInput(
     env.surface as unknown as HTMLElement,
     targets,
@@ -93,6 +99,8 @@ describe("createPointerInput", () => {
     const { env, targets } = makeInput();
     env.fireSurface("mousemove", mouse({ movementX: 5, movementY: -3 }));
     expect(targets.moveBy).not.toHaveBeenCalled();
+    // 校准用的原始位移不受锁定影响。
+    expect(targets.rawMove).toHaveBeenCalledWith(5, -3);
 
     env.doc.pointerLockElement = env.surface;
     env.fireSurface("mousemove", mouse({ movementX: 5, movementY: -3 }));

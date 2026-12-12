@@ -8,6 +8,11 @@ export interface PointerTargets {
   moveBy(dx: number, dy: number): void;
   click(): void;
   pause(): void;
+  /**
+   * 每次 mousemove 都会调用（无论是否锁定）。
+   * 供 360° 校准累计 movementX；普通训练不要用它改准星。
+   */
+  rawMove?: (dx: number, dy: number) => void;
   /** 原始输入与普通锁定都失败时通知 UI，让用户重试。 */
   lockFailed?: () => void;
 }
@@ -55,6 +60,7 @@ export function createPointerInput(
 
   const onMove = (event: MouseEvent): void => {
     // 频率统计不受锁定影响：未锁定时也记录，日志里的 inputHz 才是真实设备回报率。
+    targets.rawMove?.(event.movementX, event.movementY);
     // 用峰值而不是结束瞬间：对局末段通常已停手，瞬时值会归零。
     const bucket = Math.floor(performance.now() / 1000);
     const count = (buckets.get(bucket) ?? 0) + 1;

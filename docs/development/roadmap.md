@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **200 通过 / 23 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **208 通过 / 24 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -21,8 +21,8 @@
 | 计算层 | `vitest run tests/model` | 59 |
 | 存储层 | `vitest run tests/store` | 21 |
 | 时序/输入 | `vitest run tests/game` | 17 |
-| UI + 路由 | `vitest run tests/ui` | 22 |
-| 应用/会话 | `vitest run tests/app` | 50 |
+| UI + 路由 | `vitest run tests/ui` | 24 |
+| 应用/会话 | `vitest run tests/app` | 56 |
 | 渲染 | `vitest run tests/render` | 25 |
 | 音频 | `vitest run tests/audio` | 6 |
 
@@ -46,7 +46,7 @@
 | M10 | Canvas 渲染与准星/命中动效 | 🟡 | 命中 marker+ring 已接（25 渲染测试）；移动误差/轨迹/burst/freeze 待做 |
 | M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 内置合成命中音 + 总线（6 测试）；导入管线/语音待做 |
 | M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
-| M13 | 校准流程（360° 横扫） | ⬜ | 见 §5 |
+| M13 | 校准流程（360° 横扫） | ✅ | 三次划动 + 偏差提示 + 保存；下一局快照携带 |
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 单测 + 一次路由冒烟；无 E2E 脚本 |
 | M16 | 工程规范落地 | 🟡 | 文档结构已重构；CI/lint/集成/E2E 待建，见 §10 |
@@ -147,6 +147,13 @@ S3 接线（2026-12-12）：
 **M13**：设置页「开始校准」进入全屏态，累计 `movementX` 求 `pxPer360`，三次取均值，`spreadPct > 5` 提示重测；结果写入 `Settings.calibration`，后续 `Round` 快照携带。
 验收：校准后 `cm/360°` 显示为估算值并标注；重载页面后仍保留。
 
+状态 ✅（2026-12-12）：
+- `app/calibration.ts`：3 次划动状态机；单次最小位移 200 px、反向取绝对值、偏差 > 5% 提示重测；`measuredAt` 可注入时钟。
+- `ui/screens/calibration.ts` + 路由 `#/calibration`：开始第 N 次 → 指针锁定 → 水平 360° → 空格结束；实时显示本次位移与进度。
+- `game/input.ts` 新增 `rawMove`（不受锁定影响），校准页用它累计 `movementX`；普通训练不用。
+- 保存走 `config.updateSettings({ calibration })`，经 `validateSettings` 校验；设置页立即显示 `pxPer360 / cm/360° / 偏差`。
+- 浏览器实测：三次 6000/6100/5900 px → `pxPer360=6000`、偏差 1.4%、`cm/360°≈19.05`；保存后设置页显示；下一局 `Round.calibration.pxPer360=6000`。
+
 ## 6. 证据索引
 
 | 能力 | 证据 |
@@ -167,6 +174,7 @@ S3 接线（2026-12-12）：
 | 命中动效 | 浏览器截图：3 个 age（0/120/240 ms）的 ring+marker 与准星/目标同帧正确；reduced-motion 单测 |
 | 命中音 | 浏览器：`running`，10 次命中 `played=10 blocked=0`；muted `blocked=1`；声部归零 |
 | 真实应用 | 10 s 局：canvas 挂载、计时 00:09、结算落库 1 条，无页面错误 |
+| 校准 | 三次划动 6000/6100/5900 → `pxPer360=6000`、偏差 1.4%；保存后下一局快照携带 |
 
 ## 7. 需求追溯
 
@@ -190,15 +198,14 @@ S3 接线（2026-12-12）：
 | 计时循环 | — | `game/loop.ts` ← `app/session.ts` | ✅ |
 | 结算落库 | data-model §2 | `app/round.ts`、`main.ts`、`store.rounds.add` | ✅ |
 | 统计与趋势 | requirements §3 | `ui/screens/stats.ts` | 🟡 无数据/筛选 |
-| 校准流程 | runtime §2 | `model/calibration.ts` | 🟡 无 UI 流程 |
+| 校准流程 | runtime §2 | `model/calibration.ts`、`app/calibration.ts`、`ui/screens/calibration.ts` | ✅ |
 
 ## 8. 下一步（按顺序）
 
 1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
 2. **M11 导入**：wav/mp3/ogg 导入管线 + `HitSoundPack` 预设 + 未解锁提示。
 3. **M10 剩余**：移动/开火误差张开、轨迹、burst、freeze/shake、帧耗时基线。
-4. **M13 校准**：接设置页入口。
-5. **M14/M15**：统计聚合、历史筛选、E2E。
+4. **M14/M15**：统计聚合、历史筛选、E2E。
 
 ## 9. 风险与阻塞
 
@@ -241,3 +248,4 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | M12 完成：会话 60 Hz SoA 采样 + 事件，二进制编码写入 IndexedDB，`Round.logId` 落库；177 测试 |
 | 2026-12-12 | 日志补全：峰值 inputHz、flags（失焦/按下）、轨迹派生指标与结算展示；修复 IDB 事务失效；184 测试 |
 | 2026-12-12 | 命中反馈闭环：RenderFrame impacts + ring/marker、内置合成命中音与 8 声部总线；200 测试 |
+| 2026-12-12 | M13 完成：360° 校准页 + 3 次划动状态机 + 保存校验；下一局快照携带；208 测试 |

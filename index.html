@@ -79,10 +79,23 @@
         font-size: 120px; font-weight: 700; color: #fff; pointer-events: none;
       }
       .countdown:empty { display: none; }
-      .playfield__foot {
-        position: absolute; inset: auto 24px 16px; display: flex;
-        justify-content: space-between; color: #777;
-      }
+ .playfield__foot {
+   position: absolute; inset: auto 24px 16px; display: flex;
+   justify-content: space-between; color: #777;
+ }
+ .screen--calibration { max-width: 720px; margin: 0 auto; }
+ .calibration-pad {
+   border: 1px dashed var(--line); border-radius: 16px; padding: 48px 24px;
+   display: grid; gap: 10px; justify-items: center; text-align: center;
+   cursor: crosshair; user-select: none;
+ }
+ .calibration-pad__state { color: var(--ink); }
+ .calibration-pad__current {
+   font-size: 28px; font-variant-numeric: tabular-nums; color: var(--ink);
+ }
+ .calibration-pad__samples { font-size: 13px; color: var(--muted); }
+ .calibration-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+ .calibration-warning { color: #c0392b; }
     </style>
   </head>
   <body>

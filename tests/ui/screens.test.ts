@@ -5,6 +5,7 @@ import { pausedScreen } from "../../src/ui/screens/paused";
 import { playingScreen } from "../../src/ui/screens/playing";
 import { resultScreen } from "../../src/ui/screens/result";
 import { settingsScreen } from "../../src/ui/screens/settings";
+import { calibrationScreen } from "../../src/ui/screens/calibration";
 import { setupScreen } from "../../src/ui/screens/setup";
 import { statsScreen } from "../../src/ui/screens/stats";
 
@@ -306,5 +307,50 @@ describe("screens", () => {
 
     expectScreen(root, "settings");
     expectText(root, ["未校准", "开始校准", "校准后成绩才可横向比较", "默认语音"]);
+  });
+});
+
+describe("calibration", () => {
+  it("shows progress, instructions and actions while collecting", () => {
+    const root = calibrationScreen({
+      capturing: false,
+      samples: 1,
+      target: 3,
+      currentPx: 0,
+      result: null,
+      needsRetry: false,
+      message: null,
+      dpi: 800,
+    });
+    expectScreen(root, "calibration");
+    expectText(root, [
+      "360° 校准",
+      "已完成 1 / 3",
+      "开始第 2 次",
+      "重测",
+      "保存校准",
+      "取消",
+      "当前 DPI 元数据：800",
+    ]);
+  });
+
+  it("shows result stats and retry warning when spread is high", () => {
+    const root = calibrationScreen({
+      capturing: false,
+      samples: 3,
+      target: 3,
+      currentPx: 0,
+      result: { pxPer360: 9000, cmPer360: 28.6, spreadPct: 6.2 },
+      needsRetry: true,
+      message: null,
+      dpi: 800,
+    });
+    expectText(root, [
+      "9000",
+      "28.6 cm",
+      "6.2%",
+      "三次划动偏差 6.2%，超过 5%：建议点「重测」再保存。",
+      "已完成三次",
+    ]);
   });
 });

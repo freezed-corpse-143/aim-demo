@@ -1,6 +1,15 @@
 /** Hash 路由：`#/home` … `#/settings`。解析与订阅都通过注入的 deps，node 环境可测。 */
 
-export const ROUTES = ["home", "setup", "playing", "paused", "result", "stats", "settings"] as const;
+export const ROUTES = [
+  "home",
+  "setup",
+  "playing",
+  "paused",
+  "result",
+  "stats",
+  "settings",
+  "calibration",
+] as const;
 
 export type RouteId = (typeof ROUTES)[number];
 
