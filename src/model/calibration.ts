@@ -1,7 +1,7 @@
 import type { Calibration } from "./types";
 
 /**
- * 由 360° 横划样本汇总校准值（docs/aim-runtime-model.md §2）。
+ * 由 360° 横划样本汇总校准值（docs/architecture/runtime-model.md §2）。
  * pxPer360 = 样本均值；spreadPct = 总体标准差 / 均值 × 100。
  *
  * pxPerCountEstimate / cmPer360Estimate 仅在声明 DPI 时给出。

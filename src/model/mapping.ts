@@ -2,7 +2,7 @@ import type { Calibration, InputMapping } from "./types";
 
 const DEG_TO_RAD = Math.PI / 180;
 
-/** 360° 所需的物理鼠标位移（cm），docs/aim-runtime-model.md §2。 */
+/** 360° 所需的物理鼠标位移（cm），docs/architecture/runtime-model.md §2。 */
 export function cmPer360(i: {
   dpi: number;
   sensitivity: number;

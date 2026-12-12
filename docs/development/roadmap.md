@@ -3,7 +3,7 @@
 > 本项目**只有这一份进度文档**。每次改动完成、每次提交前，更新下表的「状态 / 证据 / 下一步」。
 > 不要新建 `progress.md`、`TODO.md` 或类似文件。
 
-最后更新：2026-12-11 · 索引：`codegraph init`（36 文件 / 622 节点 / 1 915 边）
+最后更新：2026-12-12 · 索引：`codegraph init`（36 文件 / 622 节点 / 1 915 边）
 
 ## 0. 快照
 
@@ -30,8 +30,8 @@
 
 | # | 里程碑 | 状态 | 验收标准 |
 |---|---|---|---|
-| M0 | 需求、数据模型、运行时模型、技术选型 | ✅ | `docs/*.md` 四份互不矛盾，示例 JSON 可解析 |
-| M1 | 风险 spike（指针/音频/日志） | ✅ | 三个 spike 有实测数字并写回 `tech-stack.md §6.1` |
+| M0 | 需求、数据模型、运行时模型、技术选型 | ✅ | `docs/{requirements,architecture}` 各份互不矛盾，示例 JSON 可解析 |
+| M1 | 风险 spike（指针/音频/日志） | ✅ | 三个 spike 有实测数字并写回 [`../architecture/tech-stack.md §6.1`](../architecture/tech-stack.md) |
 | M2 | 工程骨架与共享契约 | ✅ | Vite+TS+Vitest 可跑；`src/model/types.ts` 为唯一契约 |
 | M3 | 计算层（指标/校验/映射/校准/PRNG） | ✅ | 39 测试；文档数值对拍 |
 | M4 | 存储层（localStorage / IndexedDB / 迁移） | ✅ | 21 测试；损坏 JSON 不抛错；200 局上限 |
@@ -47,6 +47,7 @@
 | M13 | 校准流程（360° 横扫） | ⬜ | 见 §5 |
 | M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 单测 + 一次路由冒烟；无 E2E 脚本 |
+| M16 | 工程规范落地 | 🟡 | 文档结构已重构；CI/lint/集成/E2E 待建，见 §10 |
 
 ## 2. M9b 训练会话核心（当前焦点）
 
@@ -107,12 +108,12 @@
 
 | 能力 | 证据 |
 |---|---|
-| 指针原始增量 | `docs/tech-stack.md §6.1`：`unadjustedMovement` granted，~108 Hz |
+| 指针原始增量 | [`tech-stack.md §6.1`](../architecture/tech-stack.md)：`unadjustedMovement` granted，~108 Hz |
 | 音频 | 同上：`baseLatency` 10 ms + `outputLatency` 40 ms；8 声部 0.2 ms |
 | 日志开销 | 同上：7200 样本 0.7 ms，14 B/样本 |
 | 路由 | 浏览器实跑 14 次跳转（home→stats→settings→setup→playing→paused→setup→playing→paused→playing→paused→home→result） |
 | 配置热更新 | 双标签页：A 写 0.77 → B 读到 0.77；B 写 0.33 → A 无刷新变 0.33 |
-| 测试 | `vitest run` 101 通过；分区域计数见 §0 |
+| 测试 | `vitest run` 116 通过；分区域计数见 §0 |
 
 ## 7. 需求追溯
 
@@ -155,9 +156,27 @@
 | 无真实指针输入时浏览器验证受限 | 已知 | 单测注入 + 人工手感验收 |
 | 训练参数与历史局参数不一致 | 未处理 | M9 落库时以 `Round.params` 为准 |
 
-## 10. 变更记录
+## 10. 工程规范落地（M16）
+
+依据 [`../工程规范.md`](../工程规范.md) §12。文档结构重构已完成；其余按优先级推进，不与功能里程碑抢跑。
+
+| 项 | 状态 | 完成标准 |
+|---|---|---|
+| 文档按 requirements/design/architecture/development 重组 | ✅ | 本提交；相对链接全部可解析 |
+| 应用服务层（`app/` 用例） | ⬜ | `main.ts` 只装配；会话/结算用例有独立测试 |
+| 会话状态机 | ⬜ | `idle→countdown→playing→paused→result` 集中在 `app/session.ts`，路由不表达 playing/paused |
+| lint + import 边界 | ⬜ | ESLint 规则拒绝 `ui→store/app`、`model→平台 API` |
+| CI | ⬜ | Actions 跑 `tsc` + `vitest` + `build` |
+| 集成测试 | ⬜ | `tests/integration`：固定 seed 跑完一局并断言 `rounds.add` |
+| E2E 脚本 | ⬜ | `scripts/e2e` 可重跑，替代人工冒烟 |
+| 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
+| 性能基线 | ⬜ | `tests/perf` 阈值门禁 |
+| 版本单一来源 | ⬜ | 运行时读 `package.json`，移除硬编码 `0.0.1` |
+
+## 11. 变更记录
 
 | 日期 | 变更 |
 |---|---|
 | 2026-12-11 | 建立本文件；汇总 M0–M15 状态与证据；标记 M9 为当前焦点 |
 | 2026-12-11 | M9 拆为 M9a（靶点属性模型，完成）与 M9b（会话核心）；Hit 增加 targetId/targetSpecId/tMs |
+| 2026-12-12 | 新增 `docs/工程规范.md`；文档重组为 requirements/design/architecture/development；新增 M16 与设计文档；根 README |

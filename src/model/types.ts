@@ -1,5 +1,5 @@
 /**
- * 共享契约。唯一来源：docs/data-model.md、docs/aim-runtime-model.md、docs/tech-stack.md。
+ * 共享契约。唯一来源：docs/architecture/data-model.md、runtime-model.md、tech-stack.md。
  * 任何模块都从这里 import type，不在别处重新声明同名结构。
  */
 

@@ -1,0 +1,29 @@
+# 文档索引
+
+按「做什么 → 长什么样 → 怎么实现 → 做到哪了」的顺序阅读。
+
+| 目录 | 文档 | 内容 | 何时读 |
+|---|---|---|---|
+| 根 | [`工程规范.md`](工程规范.md) | 10 阶段流程、分层依赖、编码/测试/文档/门禁规范 | 动手前 |
+| `requirements/` | [`index.md`](requirements/index.md) | 范围、屏幕、训练规则、指标口径、边界 | 明确需求与验收 |
+| `design/` | [`prototype.md`](design/prototype.md) | 页面/组件清单、设计源文件、设计↔代码映射 | 改 UI 前 |
+| `architecture/` | [`data-model.md`](architecture/data-model.md) | 持久化实体、存储布局、不变量 | 改数据/落库 |
+| | [`runtime-model.md`](architecture/runtime-model.md) | 准星、输入映射、动效、生成、音频、日志 | 改运行时 |
+| | [`tech-stack.md`](architecture/tech-stack.md) | 选型决策、目录、性能预算、spike 结果 | 引入依赖/排性能 |
+| `development/` | [`roadmap.md`](development/roadmap.md) | 里程碑、当前焦点、证据、下一步 | **每次开工先读** |
+
+## 事实来源
+
+- 目标与进度：只有 `development/roadmap.md`。不要新建 `progress.md`、`TODO.md`。
+- 需求冲突：以 `requirements/index.md` 为准；实现与文档不一致时同提交修正。
+- 设计源：FigCraft 文件 + `design/prototype.md`；代码是实现的唯一真相。
+
+## 更新规则
+
+| 改动类型 | 必须更新 |
+|---|---|
+| 新功能/行为变化 | roadmap（状态、证据）+ 对应需求/模型文档 |
+| UI 或交互变化 | `design/prototype.md` + roadmap 证据 |
+| 数据结构/持久化 | `architecture/data-model.md` + 迁移与测试 |
+| 流程/门禁变化 | `工程规范.md` + `AGENTS.md` |
+| 每次提交前 | roadmap 的「下一步」与变更记录 |

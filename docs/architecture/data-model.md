@@ -1,6 +1,6 @@
 # FPS 点球训练器 · 数据模型 v0
 
-依据 `docs/requirements.md`（单模式点球、命中即刷新、60 秒、本地持久化）。本文是**实现契约**，字段名即代码字段名。
+依据 [`../requirements/index.md`](../requirements/index.md)（单模式点球、命中即刷新、60 秒、本地持久化）。本文是**实现契约**，字段名即代码字段名。
 
 ## 1. 实体总览
 
@@ -35,7 +35,7 @@ interface Settings {
   yawPerCountDeg: number;   // 0.07（Valorant 档）/ 0.022（CS 档）
   invertY: boolean;
   calibration: Calibration | null; // 实测 pxPer360（runtime-model §2），null = 未校准
-  crosshairId: string;      // → CrosshairPreset（docs/aim-runtime-model.md §1）
+  crosshairId: string;      // → CrosshairPreset（runtime-model.md §1）
   hitSoundPackId: string;   // → HitSoundPack（§6）
   hitFxId: string;          // → HitFx（§7）
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
@@ -84,7 +84,7 @@ interface Round {
   hits: Hit[];           // 按时间顺序
 }
 
-/** 靶点属性，内嵌在 Round.spawner.targets；完整语义见 aim-runtime-model §4.1 */
+/** 靶点属性，内嵌在 Round.spawner.targets；完整语义见 runtime-model.md §4.1 */
 interface TargetSpec {
   id: string;
   name: string;
@@ -131,7 +131,7 @@ interface Meta {
 | `aim:v0:soundpacks` | `HitSoundPack[]` + `SoundAsset` 元数据 |
 | `aim:v0:voicepacks` | `VoicePack[]` |
 
-`IndexedDB`（二进制，见 `docs/aim-runtime-model.md`）：
+`IndexedDB`（二进制，见 [`runtime-model.md`](runtime-model.md)）：
 
 | store | 键 | 值 |
 |---|---|---|

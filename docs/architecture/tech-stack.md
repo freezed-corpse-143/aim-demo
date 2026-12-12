@@ -1,7 +1,7 @@
 # 技术选型 v0（ADR）
 
 状态：已定 · 2026-12-11
-关联：`docs/requirements.md`、`docs/data-model.md`、`docs/aim-runtime-model.md`
+关联：[`../requirements/index.md`](../requirements/index.md)、[`data-model.md`](data-model.md)、[`runtime-model.md`](runtime-model.md)
 
 ## 1. 决策
 

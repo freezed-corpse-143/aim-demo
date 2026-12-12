@@ -10,7 +10,8 @@
     "test:model": "vitest run tests/model",
     "test:store": "vitest run tests/store",
     "test:game": "vitest run tests/game",
-    "test:ui": "vitest run tests/ui"
+    "test:ui": "vitest run tests/ui",
+    "test:app": "vitest run tests/app"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",

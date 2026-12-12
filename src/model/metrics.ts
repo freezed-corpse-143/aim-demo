@@ -1,6 +1,6 @@
 import type { Round, RoundStats } from "./types";
 
-/** 单局派生指标；只读原始量，不落库（docs/data-model.md §4）。 */
+/** 单局派生指标；只读原始量，不落库（docs/architecture/data-model.md §4）。 */
 export function computeStats(round: Round): RoundStats {
   const hits = round.hits;
   const n = hits.length;

@@ -2,7 +2,8 @@
 
 ## 唯一进度来源
 
-- `docs/roadmap.md` 是目标、状态与证据的**唯一事实来源**。开工前先读它的「当前焦点」和「下一步」。
+- [`docs/development/roadmap.md`](docs/development/roadmap.md) 是目标、状态与证据的**唯一事实来源**。开工前先读它的「当前焦点」和「下一步」。
+- 流程、分层、测试与门禁规则见 [`docs/工程规范.md`](docs/工程规范.md)；文档目录见 [`docs/README.md`](docs/README.md)。
 - 每次改动完成、每次提交前，更新 roadmap 的：里程碑状态、证据、下一步。
 - 不要新建 `TODO.md`、`progress.md`、`plan.md`；需要记录就改 roadmap 的变更记录。
 
@@ -33,4 +34,4 @@ codegraph init                              # 更新代码索引
 
 ## 已锁定的技术决策
 
-见 `docs/tech-stack.md`：Vite + TypeScript + Canvas 2D + 原生 DOM + Web Audio + IndexedDB + Worker；不引入 UI 框架、引擎或服务端。
+见 [`docs/architecture/tech-stack.md`](docs/architecture/tech-stack.md)：Vite + TypeScript + Canvas 2D + 原生 DOM + Web Audio + IndexedDB + Worker；不引入 UI 框架、引擎或服务端。
