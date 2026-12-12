@@ -5,6 +5,7 @@ import type {
   HitSoundPack,
   LogStore,
   RenderFrame,
+  StatsRange,
   RenderHud,
   Renderer,
   Round,
@@ -15,14 +16,15 @@ import type {
   SessionResult,
   VNode,
 } from "./model/types";
-import { computeStats } from "./model/metrics";
+import { computeStats, summarize } from "./model/metrics";
 import { computeBehavior } from "./model/behavior";
 import { mulberry32 } from "./model/prng";
-import { createLocalStore, STORAGE_KEYS } from "./store/local";
-import { createAssetStore, createLogStore, openDb } from "./store/idb";
+import { clearLocalData, createLocalStore, STORAGE_KEYS } from "./store/local";
+import { clearBinaryData, createAssetStore, createLogStore, openDb } from "./store/idb";
 import { defaultCrosshair } from "./store/migrations";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { buildRound, spawnerFromParams } from "./app/round";
+import { filterRounds } from "./app/history";
 import { encodeRoundLog } from "./app/log";
 import { createSession } from "./app/session";
 import {
@@ -53,6 +55,7 @@ const store = createLocalStore(window.localStorage);
 let config: ConfigStore;
 let rounds: Round[] = [];
 let logStore: LogStore | null = null;
+let binaryDb: IDBDatabase | null = null;
 
 const rafClock: Clock = {
   now: () => performance.now(),
@@ -74,6 +77,10 @@ let hitSoundMessage: string | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
+let statsRange: StatsRange = "all";
+let statsMessage: string | null = null;
+let settingsClearMessage: string | null = null;
+let rawInputDenied = false;
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -116,6 +123,13 @@ const EMPTY_STATS: RoundStats = {
   rtMax: null,
   rtP90: null,
 };
+
+function audioNotice(): string {
+  const settings = config.snapshot().settings;
+  if (settings.audio.muted || settings.audio.masterVolume === 0) return "音频已静音";
+  if (audio?.state() === "unsupported") return "此浏览器不支持音频";
+  return audio?.state() === "running" ? "" : "音频未解锁：点击页面启用声音";
+}
 
 function hudNow(): RenderHud {
   const snapshot = activeSession?.snapshot();
@@ -173,6 +187,7 @@ function view(route: RouteId): VNode {
         accuracy: hud.accuracy,
         timeLabel: formatClock(hud.remainingMs),
         countdown: hud.countdown,
+        audioNotice: audioNotice(),
       });
 
     case "paused":
@@ -192,13 +207,18 @@ function view(route: RouteId): VNode {
         behavior: lastBehavior,
       });
 
-    case "stats":
+    case "stats": {
+      const visible = filterRounds(rounds, statsRange);
       return statsScreen({
-        range: "all",
-        rounds: rounds.map((r, i) => {
+        range: statsRange,
+        summary: summarize(visible),
+        clearMessage: statsMessage,
+        rounds: visible.map((r, i) => {
           const stats = computeStats(r);
-          const prev = rounds[i + 1];
-          const deltaPct = prev ? (stats.accuracy - computeStats(prev).accuracy) * 100 : null;
+          const prev = visible[i + 1];
+          const previousAccuracy = prev ? computeStats(prev).accuracy : null;
+          const deltaPct = stats.accuracy !== null && previousAccuracy !== null
+            ? (stats.accuracy - previousAccuracy) * 100 : null;
           return {
             startedAtLabel: formatWhen(r.startedAt),
             durationSec: r.params.durationSec,
@@ -212,8 +232,9 @@ function view(route: RouteId): VNode {
         }),
         totalRounds: rounds.length,
         earliestLabel:
-          rounds.length > 0 ? formatWhen(rounds[rounds.length - 1]!.startedAt) : undefined,
+          visible.length > 0 ? formatWhen(visible[visible.length - 1]!.startedAt) : undefined,
       });
+    }
 
     case "settings":
       return settingsScreen({
@@ -238,10 +259,12 @@ function view(route: RouteId): VNode {
         ],
         hitSoundId: s.hitSoundPackId,
         hitSoundMessage,
+        audioNotice: audioNotice(),
         voicePackName: s.voicePackId,
         volume: s.audio.masterVolume,
         muted: s.audio.muted,
         storedRounds: rounds.length,
+        clearMessage: settingsClearMessage,
         appVersion: "0.1.0",
       });
 
@@ -305,14 +328,28 @@ function attachView(canvas: HTMLCanvasElement): void {
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(320, Math.round(rect.width) || 1440);
   const h = Math.max(240, Math.round(rect.height) || 900);
+  const crosshair = defaultCrosshair();
+  crosshair.error.movement = { enabled: true, multiplierPxPerPx: 0.008 };
+  crosshair.error.firing = { enabled: true, multiplierPxPerPx: 1 };
   activeRenderer = createCanvasRenderer(canvas, {
-    crosshair: defaultCrosshair(),
+    crosshair,
     background: "#111111",
     reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    motionFx: {
+      schemaVersion: 1,
+      id: "motion_default",
+      trail: {
+        enabled: true, lengthMs: 150, samples: 16, widthFromPx: 2, widthToPx: 0.5,
+        opacityFrom: 0.5, opacityTo: 0, blend: "normal", spline: "linear",
+      },
+      lag: { enabled: false, follow: 1 },
+      kick: { enabled: false, pxPerHit: 0, decayMs: 0, axis: "up" },
+    },
   });
   activeRenderer.resize(w, h);
   activeInput = createPointerInput(canvas, {
     moveBy: (dx, dy) => activeSession?.moveBy(dx, dy),
+    preferRaw: !rawInputDenied && config.snapshot().settings.calibration?.method !== "manual",
     click: () => {
       if (activeSession?.click()) audio?.playHit();
     },
@@ -320,6 +357,13 @@ function attachView(canvas: HTMLCanvasElement): void {
     lockFailed: () => {
       const note = root.querySelector<HTMLElement>(".playfield__foot .note");
       if (note) note.textContent = "指针锁定失败：点击画面重试";
+    },
+    rawUnavailable: () => {
+      if (router.current() !== "playing") return;
+      rawInputDenied = true;
+      calibrationRun = null;
+      calibrationMessage = "原始指针输入不可用：普通锁定成功，请重新校准后开始训练";
+      router.navigate("calibration");
     },
   });
   if (lastFrame) activeRenderer.render(lastFrame);
@@ -485,7 +529,8 @@ function resetCalibration(): void {
 async function saveCalibration(): Promise<void> {
   const result = calibrationRun?.complete() ?? null;
   if (!result) return;
-  const issues = await config.updateSettings({ calibration: result });
+  const calibration = rawInputDenied ? { ...result, method: "manual" as const } : result;
+  const issues = await config.updateSettings({ calibration });
   if (issues.length > 0) {
     calibrationMessage = `保存失败：${issues[0]!.path} ${issues[0]!.message}`;
     paint("calibration");
@@ -571,6 +616,46 @@ function paint(route: RouteId): void {
   }
 }
 
+async function clearHistory(): Promise<void> {
+  if (!window.confirm("确定清空全部历史记录？此操作不可撤销。")) return;
+  const logs = logStore;
+  if (!logs) {
+    statsMessage = "清空失败：行为日志存储不可用，历史尚未删除";
+    paint("stats");
+    return;
+  }
+  try {
+    await store.rounds.clear();
+    rounds = await store.rounds.list();
+    if (rounds.length > 0) {
+      statsMessage = "清空失败：历史记录仍在，请检查浏览器存储权限";
+    } else {
+      try {
+        await logs.prune(0);
+        statsMessage = null;
+      } catch {
+        statsMessage = "成绩已清空，但行为日志未能清理";
+      }
+    }
+  } catch {
+    statsMessage = "清空失败：浏览器存储不可用";
+  }
+  paint("stats");
+}
+
+async function clearAllData(): Promise<void> {
+  if (!window.confirm("确定清空所有训练记录、设置与导入素材？此操作不可撤销。")) return;
+  try {
+    if (!binaryDb) throw new Error("IndexedDB 不可用");
+    await clearBinaryData(binaryDb);
+    clearLocalData(window.localStorage);
+    window.location.reload();
+  } catch {
+    settingsClearMessage = "清空失败：存储不可用，部分数据可能未删除";
+    paint("settings");
+  }
+}
+
 function applyAction(action: string): void {
   switch (action) {
     case "start":
@@ -614,8 +699,20 @@ function applyAction(action: string): void {
     case "reset":
       void config.resetTraining();
       return;
+    case "clear":
+      if (router.current() === "stats") void clearHistory();
+      else if (router.current() === "settings") void clearAllData();
+      return;
     default:
       break;
+  }
+  if (action.startsWith("filter-") && router.current() === "stats") {
+    const range = action.slice("filter-".length);
+    if (range === "all" || range === "7d" || range === "30d") {
+      statsRange = range;
+      paint("stats");
+    }
+    return;
   }
   if (action.startsWith("duration-")) {
     const durationSec = Number(action.slice("duration-".length));
@@ -684,6 +781,7 @@ async function boot(): Promise<void> {
     setTimeout(() => timeout.resolve(null), 2000);
     const db = await Promise.race([openDb(), timeout.promise]);
     if (db) {
+      binaryDb = db;
       logStore = createLogStore(db);
       assetStore = createAssetStore(db);
       void logStore.prune(50);
@@ -701,7 +799,7 @@ async function boot(): Promise<void> {
   });
   // 首次用户手势解锁音频；之后重复调用是幂等的。
   root.addEventListener("pointerdown", () => {
-    void audio?.unlock();
+    void audio?.unlock().then(() => setHud("audio", audioNotice()));
   });
   void loadHitSoundSample(config.snapshot().settings.hitSoundPackId);
 

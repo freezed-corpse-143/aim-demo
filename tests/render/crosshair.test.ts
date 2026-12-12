@@ -111,6 +111,26 @@ describe("buildCrosshair 张开", () => {
   });
 });
 
+describe("buildCrosshair 分辨率缩放", () => {
+  it("1080p 基准、2160p 双倍尺寸；关闭缩放时尺寸不变", () => {
+    const dynamic = preset({
+      scaleWithResolution: true,
+      dot: { visible: true, thicknessPx: 3, opacity: 1 },
+    });
+    const base = buildCrosshair(dynamic, { x: 0, y: 0 }, 2, 1080);
+    const doubled = buildCrosshair(dynamic, { x: 0, y: 0 }, 2, 2160);
+    expect(doubled.body[0].y1).toBe(base.body[0].y1 * 2);
+    expect(doubled.body[0].y2).toBe(base.body[0].y2 * 2);
+    expect(doubled.body[0].widthPx).toBe(base.body[0].widthPx * 2);
+    expect(doubled.outline[0].widthPx).toBe(base.outline[0].widthPx * 2);
+    expect(doubled.dot?.sizePx).toBe(base.dot!.sizePx * 2);
+
+    const fixed = preset({ scaleWithResolution: false });
+    expect(buildCrosshair(fixed, { x: 0, y: 0 }, 2, 1080))
+      .toEqual(buildCrosshair(fixed, { x: 0, y: 0 }, 2, 2160));
+  });
+});
+
 describe("buildCrosshair 描边与点", () => {
   it("描边数组独立，宽度大于本体，颜色原样传递", () => {
     const color = "rgba(12, 34, 56, 0.78)";

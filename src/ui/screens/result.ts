@@ -13,7 +13,8 @@ export interface ResultModel {
   behavior?: BehaviorStats | null;
 }
 
-const pct = (value: number): string => {
+const pct = (value: number | null): string => {
+  if (value === null) return "—";
   const n = value * 100;
   return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
 };
@@ -51,6 +52,9 @@ export function resultScreen(m: ResultModel): VNode {
       h("p", { class: "card__label" }, "准确率"),
       h("p", { class: "result-accuracy" }, pct(s.accuracy)),
       h("p", { class: "result-counts" }, `命中 ${s.hits} · 点击 ${s.clicks}`),
+      ...(s.accuracy === null
+        ? [h("p", { class: "note" }, "旧局未记录到期漏球数，准确率无法还原")]
+        : []),
     ),
     h(
       "div",

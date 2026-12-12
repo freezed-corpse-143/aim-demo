@@ -213,7 +213,7 @@ describe("playing: 命中与点击", () => {
     expect(result?.clicks).toBe(2);
     expect(result?.seed).toBe(7);
     const hit = result?.hits[0];
-    expect(hit?.rt).toBe(0);
+    expect(hit?.rt).toBe(1);
     expect(hit?.tMs).toBe(0);
     expect(hit?.x).toBeCloseTo(0.5, 10);
     expect(hit?.y).toBeCloseTo(0.5, 10);
@@ -386,7 +386,7 @@ describe("暂停、记录精度与失败快", () => {
     expect(hit.rt).toBeGreaterThan(0);
     expect(hit.tMs).toBeGreaterThan(hit.rt ?? 0);
     // tMs - rt 必须回到该靶的出现时刻。
-    expect((hit.tMs ?? 0) - hit.rt).toBe(second.bornAtMs);
+    expect(Math.abs((hit.tMs ?? 0) - hit.rt - second.bornAtMs)).toBeLessThanOrEqual(1);
   });
 
   it("到期只计 misses，不污染 targetsSeen", () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRound, spawnerFromParams } from "../../src/app/round";
 import type { SessionConfig, SessionResult, Settings } from "../../src/model/types";
-import { defaultSettings, defaultTraining } from "../../src/store/migrations";
+import { defaultSettings, defaultTarget, defaultTraining } from "../../src/store/migrations";
 
 const STARTED_AT = "2026-12-12T10:00:00.000Z";
 const STARTED_MS = Date.parse(STARTED_AT);
@@ -68,11 +68,27 @@ describe("buildRound", () => {
     expect(round.durationMs).toBe(60_007);
     expect(round.seed).toBe(42);
     expect(round.clicks).toBe(3);
+    expect(round.misses).toBe(0);
     expect(round.hits).toHaveLength(1);
     expect(round.input).toEqual({ sensitivity: 0.42, dpi: 800, yawPerCountDeg: 0.07 });
     expect(round.canvas).toEqual({ w: 1440, h: 900, dpr: 1.5 });
     expect(round.spawner.id).toBe("sp_from_params");
     expect(round.logId).toBeNull();
+  });
+
+  it("到期漏球随会话结果写进对局记录", () => {
+    const { round, issues } = buildRound({
+      result: { ...result, misses: 2 },
+      session: sessionConfig({ spawner: {
+        ...sessionConfig().spawner,
+        targets: [{ ...defaultTarget(), lifetimeMs: 500, countsAsMiss: true }],
+      } }),
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(issues).toEqual([]);
+    expect(round.misses).toBe(2);
   });
 
   it("hits 多于 clicks 时返回校验问题而不是抛错", () => {

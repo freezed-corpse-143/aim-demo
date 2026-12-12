@@ -37,9 +37,9 @@ describe("parseRoute", () => {
     expect(parseRoute("#/calibration")).toBe("calibration");
   });
 
-  it("returns null for unknown or empty routes", () => {
+  it("treats the root hash as home but rejects unknown and empty input", () => {
     expect(parseRoute("")).toBeNull();
-    expect(parseRoute("#/")).toBeNull();
+    expect(parseRoute("#/")).toBe("home");
     expect(parseRoute("#/nope")).toBeNull();
   });
 });
@@ -93,6 +93,14 @@ describe("createRouter", () => {
     h.setHash("#/settings");
     expect(router.current()).toBe("settings");
     expect(seen).toHaveBeenCalledWith("settings");
+  });
+
+  it("returns from a completed round when the home link changes the hash to #/", () => {
+    const h = harness("#/result");
+    const router = createRouter(h.deps);
+    router.start();
+    h.setHash("#/");
+    expect(router.current()).toBe("home");
   });
 
   it("ignores unknown external hashes", () => {

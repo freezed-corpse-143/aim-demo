@@ -231,6 +231,9 @@ export function validateRound(round: Round): ValidationIssue[] {
   if (!isFiniteNumber(clicks) || !Number.isInteger(clicks) || clicks < 0) {
     add("clicks", "clicks 必须是非负整数");
   }
+  if (round?.misses !== undefined && round.misses !== null) {
+    checkInt(issues, "misses", round.misses, 0, Number.MAX_SAFE_INTEGER, "到期漏球数");
+  }
   const hits = round?.hits;
   if (!Array.isArray(hits)) {
     add("hits", "hits 必须是数组");

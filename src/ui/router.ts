@@ -17,8 +17,9 @@ export function isRouteId(value: string): value is RouteId {
   return (ROUTES as readonly string[]).includes(value);
 }
 
-/** 接受 `#/setup`、`#setup`、`setup`、`/setup`；未知返回 null。 */
+/** 接受 `#/setup`、`#setup`、`setup`、`/setup`；`#/` 为首页，未知返回 null。 */
 export function parseRoute(hash: string): RouteId | null {
+  if (hash === "#/") return "home";
   const raw = hash.replace(/^#/, "").replace(/^\/+/, "").replace(/\/+$/, "").trim();
   return isRouteId(raw) ? raw : null;
 }

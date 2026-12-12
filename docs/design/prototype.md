@@ -37,10 +37,11 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
 | 开关 | Settings（Y 轴/静音） | `input[type=checkbox].toggle` | 与 `data-setting` 绑定 |
 | 数据表 | Home/Stats | `table` | 首行表头，数值右对齐 |
-| 折线图 | Stats | 内联 SVG 占位 | 实线=准确率，虚线=平均反应 |
-| 准星 | Playing | `render/crosshair.ts` | 参数化内线/外线/中心点/描边；误差张开待做 |
+| 趋势与汇总 | Stats | 内联 SVG + 聚合摘要（真实历史局） | 准确率/平均反应双序列，缺失值留空，7/30 天筛选 |
+| 准星 | Playing | `render/crosshair.ts` | 参数化线条/描边；移动与点击扩散仅影响内线 |
 | 命中反馈 | Playing | `render/fx.ts` | ring + × marker；reduced-motion 退化 |
 | 文件导入 | Settings | `input[type=file]` + 隐藏 input | 命中音导入；格式/大小错误走页内提示 |
+| 音频状态提示 | Playing/Settings | `data-hud=audio` + `aria-live` | 未解锁、静音或不支持时说明原因；解锁后更新 |
 | 校准区 | Calibration | `[data-hook=cal-pad]` + `data-action=cal-*` | 锁定、划动、空格结束、重测/保存 |
 | 目标球 | Playing | `render/canvas.ts` | 圆 + 半径由 `TargetSpec` 决定 |
 | 暂停遮罩 | Paused | 居中卡片 | 带「本局作废」说明 |
@@ -51,7 +52,8 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 - 点击意图统一走 `data-action`；表单值统一走 `data-setting`（全局设置）或 `data-training`（本局参数）。
 - `Esc` 只在 `playing ↔ paused` 之间切换，不直接返回首页；退出需显式选择（本局作废）。
 - 每屏单一根节点，带 `data-screen="<route>"`，用于冒烟测试与样式隔离。
-- 空数据：无历史局时统计表显示空态，指标用 `—`，不显示 `0`。
+- 空数据：无历史局时统计表显示空态；所选时间范围无记录时可切回「全部」。旧局到期漏球未知时准确率显示 `—`；可计算的 0% 仍显示 `0%`。
+- Stats「清空历史」须确认，只删除历史局和对应行为日志；Settings「清空全部数据」须确认，删除本应用元数据、素材和日志并重载，不触碰同源其它应用的键。
 
 ## 5. 与需求的对应关系
 

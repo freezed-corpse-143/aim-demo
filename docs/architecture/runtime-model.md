@@ -130,7 +130,7 @@ interface Calibration {
 - 加速度**默认关闭**：开启会让 `cm/360` 失效，成绩不可比；开启时在记录里打标 `acceleration.enabled=true`，统计页对两类数据分组。
 - 滤波会引入延迟（EMA `tau`），延迟计入反应时间统计，不允许静默加平滑。
 
-实现备注（v0）：`#/calibration` 三次横划取均值；单次位移小于 200 px 作废；偏差 > 5% 只提示、不阻止保存。`pxPerCountEstimate` 暂未反推（保持 1），`cmPer360Estimate` 仅基于手填 DPI。划动累计走 `rawMove`，不要求 Pointer Lock 成功。
+实现备注（v0）：`#/calibration` 三次横划取均值；单次位移小于 200 px 作废；偏差 > 5% 只提示、不阻止保存。`pxPerCountEstimate` 暂未反推（保持 1），`cmPer360Estimate` 仅基于手填 DPI。划动累计走 `rawMove`，不要求 Pointer Lock 成功。若原始指针锁定被拒而普通锁定获批，先跳转强制校准；保存为 `method="manual"`，后续对局直接请求普通锁定，避免再次跳转校准。
 
 ## 3. 准星移动动效模型
 
@@ -157,7 +157,7 @@ interface MotionFx {
 不变量：
 
 - **视觉效果永不回写判定**。`lag` 只影响绘制位置；命中判定用真实指针坐标，否则日志与手感对不上。
-- 轨迹用环形缓冲，内存固定 `samples × 8B`，不按帧分配。
+- 轨迹用环形缓冲，当前实现以 x/y/time 三列 Float64Array 预分配，内存固定 `samples × 24B`，不按帧扩容。
 - 采样点按 `age / lengthMs` 衰减透明度，线性或 `easeOut`；`samples` 超上限截断。
 - `prefers-reduced-motion` 时强制 `trail.enabled=false, kick.enabled=false`（系统级覆盖，不可被预设绕过）。
 
@@ -231,7 +231,7 @@ interface TargetView {           // 运行时实例，SpawnerScript 拿到的是
 
 - **抽取**：`weighted` 按 `weight` 累积抽样；`cycle` 按数组顺序循环。随机数只来自注入的 seeded RNG。
 - **armed**：`[bornAtMs, bornAtMs + armedMs)` 内的点击不算命中，记 `earlyClick`；反应时间基准仍是 `bornAtMs`。
-- **存活**：`lifetimeMs = null` 时一直存在；否则到期移除，`countsAsMiss = true` 把该次消失计入漏球（准确率分母 = 命中 + 空枪 + 漏球）。
+- **存活**：`lifetimeMs = null` 时一直存在；否则到期移除，`countsAsMiss = true` 把该次消失计入漏球（准确率分母 = 点击 + 到期漏球）；`Round.misses` 必须存储该数，旧局无法还原时不显示准确率。
 - **多段靶**：每次有效命中 `hits += 1` 并记 `Hit`；`hits >= hitsRequired` 才移除。
 - **尺寸**：有 `sizeCurve` 时 `radius(t) = lerp(fromPx, toPx, clamp(t / overMs))`；否则恒为 `radiusPx`。
 - **覆盖优先级**：`TargetSpec.radiusPx` > `SpawnerConfig.size.radiusPx` > `RoundParams.radiusPx`；`hitFxId` / `hitSoundPackId` 同理优先于全局设置。

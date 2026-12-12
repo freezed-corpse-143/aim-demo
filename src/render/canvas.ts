@@ -1,4 +1,4 @@
-import type { CrosshairPreset, RenderFrame, Renderer } from "../model/types";
+import type { CrosshairPreset, MotionFx, RenderFrame, Renderer } from "../model/types";
 import { buildCrosshair, type Segment } from "./crosshair";
 import { DEFAULT_HIT_FX, drawImpacts } from "./fx";
 
@@ -8,16 +8,60 @@ export function computeSurface(w: number, h: number, dpr: number): { pixelW: num
 }
 
 /**
- * Canvas 2D 渲染器（M10 最小版）：只做清屏、目标圆与参数化准星。
+ * Canvas 2D 渲染器：清屏、目标、动效与参数化准星。
  * 所有坐标为画布 CSS px；DPR 只通过 setTransform 作用到物理像素。
  */
 export function createCanvasRenderer(
   canvas: HTMLCanvasElement,
-  opts: { crosshair: CrosshairPreset; background?: string; reducedMotion?: boolean },
+  opts: { crosshair: CrosshairPreset; background?: string; reducedMotion?: boolean; motionFx?: MotionFx },
 ): Renderer {
   let ctx: CanvasRenderingContext2D | null = canvas.getContext("2d");
   if (!ctx) throw new Error("无法获取 Canvas 2D 上下文");
   let dpr = 1;
+  let lastX = 0;
+  let lastY = 0;
+  let lastMs: number | null = null;
+  let lastClicks: number | null = null;
+  let shotMs = -Infinity;
+  const trail = opts.reducedMotion ? undefined : opts.motionFx?.trail.enabled ? opts.motionFx.trail : undefined;
+  const cap = trail ? Math.max(4, Math.min(64, Math.floor(trail.samples))) : 0;
+  const xs = new Float64Array(cap);
+  const ys = new Float64Array(cap);
+  const times = new Float64Array(cap);
+  let head = 0;
+  let count = 0;
+
+  const drawTrail = (c: CanvasRenderingContext2D, nowMs: number): void => {
+    if (!trail || count < 2) return;
+    const oldBlend = c.globalCompositeOperation;
+    c.globalCompositeOperation = trail.blend === "additive" ? "lighter" : "source-over";
+    c.strokeStyle = opts.crosshair.color;
+    for (let i = 0; i < count - 1; i++) {
+      const a = (head + i) % cap;
+      const b = (a + 1) % cap;
+      const age = nowMs - times[a];
+      if (age < 0 || age >= trail.lengthMs || nowMs < times[b]) continue;
+      const freshness = 1 - age / trail.lengthMs;
+      c.globalAlpha = trail.opacityTo + (trail.opacityFrom - trail.opacityTo) * freshness;
+      if (c.globalAlpha <= 0) continue;
+      c.lineWidth = trail.widthToPx + (trail.widthFromPx - trail.widthToPx) * freshness;
+      c.beginPath();
+      c.moveTo(xs[a], ys[a]);
+      if (trail.spline === "catmullRom") {
+        const prev = (head + Math.max(0, i - 1)) % cap;
+        const next = (head + Math.min(count - 1, i + 2)) % cap;
+        c.bezierCurveTo(
+          xs[a] + (xs[b] - xs[prev]) / 6, ys[a] + (ys[b] - ys[prev]) / 6,
+          xs[b] - (xs[next] - xs[a]) / 6, ys[b] - (ys[next] - ys[a]) / 6,
+          xs[b], ys[b],
+        );
+      } else {
+        c.lineTo(xs[b], ys[b]);
+      }
+      c.stroke();
+    }
+    c.globalCompositeOperation = oldBlend;
+  };
 
   const stroke = (segments: readonly Segment[]): void => {
     if (!ctx) return;
@@ -36,7 +80,6 @@ export function createCanvasRenderer(
     render(frame: RenderFrame): void {
       const c = ctx;
       if (!c) return;
-      const { w, h } = frame.canvas;
       // 先按设备像素清整块表面：CSS 尺寸 × DPR 可能与表面取整后差半个像素，
       // 只清 CSS 区域会在右/下边缘留下残影。
       c.setTransform(1, 0, 0, 1, 0, 0);
@@ -62,7 +105,35 @@ export function createCanvasRenderer(
         reducedMotion: opts.reducedMotion === true,
       });
 
-      const geo = buildCrosshair(opts.crosshair, frame.crosshair);
+      const playing = frame.hud.state === "playing";
+      const advancing = playing && lastMs !== null && frame.nowMs > lastMs;
+      const speed = advancing
+        ? Math.hypot(frame.crosshair.x - lastX, frame.crosshair.y - lastY) * 1000 / (frame.nowMs - lastMs!)
+        : 0;
+      const movement = opts.crosshair.error.movement;
+      const firing = opts.crosshair.error.firing;
+      if (playing && lastClicks !== null && frame.hud.clicks > lastClicks) shotMs = frame.nowMs;
+      const recoil = playing ? Math.max(0, 1 - (frame.nowMs - shotMs) / 120) * 4 : 0;
+      const spread = (movement.enabled ? speed * movement.multiplierPxPerPx : 0)
+        + (firing.enabled ? recoil * firing.multiplierPxPerPx : 0);
+
+      if (!playing || (lastMs !== null && frame.nowMs < lastMs)) count = 0;
+      if (playing && trail && (lastMs === null || frame.nowMs >= lastMs)
+          && (!count || frame.crosshair.x !== lastX || frame.crosshair.y !== lastY)) {
+        const slot = (head + count) % cap;
+        xs[slot] = frame.crosshair.x;
+        ys[slot] = frame.crosshair.y;
+        times[slot] = frame.nowMs;
+        if (count < cap) count++;
+        else head = (head + 1) % cap;
+      }
+      drawTrail(c, frame.nowMs);
+      lastX = frame.crosshair.x;
+      lastY = frame.crosshair.y;
+      lastMs = playing ? frame.nowMs : null;
+      lastClicks = frame.hud.clicks;
+
+      const geo = buildCrosshair(opts.crosshair, frame.crosshair, spread, frame.canvas.h);
       stroke(geo.outline);
       stroke(geo.body);
       if (geo.dot) {
@@ -81,9 +152,12 @@ export function createCanvasRenderer(
       const { pixelW, pixelH } = computeSurface(w, h, dpr);
       canvas.width = pixelW;
       canvas.height = pixelH;
+      count = 0;
+      lastMs = null;
     },
 
     dispose(): void {
+      count = 0;
       ctx = null;
     },
   };

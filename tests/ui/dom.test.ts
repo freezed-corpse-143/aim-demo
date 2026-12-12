@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VNode } from "../../src/model/types";
-import { h } from "../../src/ui/dom";
+import { h, render } from "../../src/ui/dom";
 
 const looseH = h as unknown as (
   tag: string,
@@ -10,6 +10,39 @@ const looseH = h as unknown as (
 
 const textOf = (node: VNode | string): string =>
   typeof node === "string" ? node : (node.children ?? []).map(textOf).join("");
+
+describe("render", () => {
+  it("renders an SVG chart in the SVG namespace inside an HTML screen", () => {
+    const made: Array<{ tag: string; ns: string | null }> = [];
+    const element = (tag: string, ns: string | null) => ({
+      tag, ns,
+      setAttribute: () => {},
+      append: () => {},
+    });
+    vi.stubGlobal("document", {
+      createElement(tag: string) {
+        made.push({ tag, ns: null });
+        return element(tag, null);
+      },
+      createElementNS(ns: string, tag: string) {
+        made.push({ tag, ns });
+        return element(tag, ns);
+      },
+      createTextNode: (text: string) => text,
+    });
+    try {
+      render(h("section", undefined,
+        h("svg", undefined, h("polyline", { points: "0,0 1,1" }))));
+      expect(made).toEqual([
+        { tag: "section", ns: null },
+        { tag: "svg", ns: "http://www.w3.org/2000/svg" },
+        { tag: "polyline", ns: "http://www.w3.org/2000/svg" },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("h", () => {
   it("omits undefined props", () => {

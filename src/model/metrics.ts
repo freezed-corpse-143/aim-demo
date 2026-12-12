@@ -5,6 +5,11 @@ export function computeStats(round: Round): RoundStats {
   const hits = round.hits;
   const n = hits.length;
   const clicks = round.clicks;
+  const misses = round.misses === undefined
+    ? round.spawner.targets.some((target) => target.countsAsMiss && target.lifetimeMs !== null)
+      ? null
+      : 0
+    : round.misses;
 
   let sum = 0;
   let min = Infinity;
@@ -25,7 +30,7 @@ export function computeStats(round: Round): RoundStats {
     hits: n,
     clicks,
     empty: clicks - n,
-    accuracy: clicks === 0 ? 0 : n / clicks,
+    accuracy: misses === null ? null : clicks + misses === 0 ? 0 : n / (clicks + misses),
     rtAvg: n > 0 ? sum / n : null,
     rtMin: n > 0 ? min : null,
     rtMax: n > 0 ? max : null,
@@ -34,8 +39,8 @@ export function computeStats(round: Round): RoundStats {
 }
 
 /**
- * 历史汇总。accuracy 按总命中/总点击合并计算（不受各局长短构成影响），
- * rtAvg 按全部命中合并求均值；无数据时为 null。
+ * 历史汇总。accuracy 按全部命中/(总点击+总到期漏球)计算；
+ * 有旧局的到期漏球无法还原时返回 null，rtAvg 仍可计算。
  */
 export function summarize(rounds: Round[]): {
   count: number;
@@ -44,11 +49,18 @@ export function summarize(rounds: Round[]): {
 } {
   if (rounds.length === 0) return { count: 0, accuracy: null, rtAvg: null };
 
-  let clicks = 0;
+  let attempts = 0;
+  let unknownMisses = false;
   let hits = 0;
   let rtSum = 0;
   for (const r of rounds) {
-    clicks += r.clicks;
+    const misses = r.misses === undefined
+      ? r.spawner.targets.some((target) => target.countsAsMiss && target.lifetimeMs !== null)
+        ? null
+        : 0
+      : r.misses;
+    if (misses === null) unknownMisses = true;
+    else attempts += r.clicks + misses;
     for (const h of r.hits) {
       hits += 1;
       rtSum += h.rt;
@@ -57,7 +69,7 @@ export function summarize(rounds: Round[]): {
 
   return {
     count: rounds.length,
-    accuracy: clicks === 0 ? 0 : hits / clicks,
+    accuracy: unknownMisses ? null : attempts === 0 ? 0 : hits / attempts,
     rtAvg: hits === 0 ? null : rtSum / hits,
   };
 }

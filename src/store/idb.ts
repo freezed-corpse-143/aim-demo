@@ -72,6 +72,14 @@ export function openDb(
   });
 }
 
+/** 一次事务清空素材与日志；失败则由调用方保留本地元数据并提示。 */
+export async function clearBinaryData(db: IDBDatabase): Promise<void> {
+  const tx = db.transaction([STORE_ASSETS, STORE_LOGS], "readwrite");
+  tx.objectStore(STORE_ASSETS).clear();
+  tx.objectStore(STORE_LOGS).clear();
+  await done(tx);
+}
+
 export function createAssetStore(db: IDBDatabase): AssetStore {
   return {
     async put(id: string, blob: Blob) {

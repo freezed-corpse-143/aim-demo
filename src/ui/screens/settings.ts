@@ -20,11 +20,13 @@ export interface SettingsModel {
   hitSoundOptions?: Array<{ id: string; name: string }>;
   hitSoundId?: string;
   hitSoundMessage?: string | null;
+  audioNotice?: string;
   voicePackName: string | null;
   /** 0–1 */
   volume: number;
   muted: boolean;
   storedRounds?: number;
+  clearMessage?: string | null;
   storageKb?: number;
   appVersion?: string;
 }
@@ -133,6 +135,7 @@ export function settingsScreen(m: SettingsModel): VNode {
         "div",
         { class: "card" },
         h("p", { class: "card__label" }, "音效"),
+        h("p", { class: "note", "data-hud": "audio", "aria-live": "polite" }, m.audioNotice ?? ""),
         field(
           "命中音",
           m.hitSoundPackName,
@@ -204,6 +207,7 @@ export function settingsScreen(m: SettingsModel): VNode {
           "清空全部数据",
         ),
         h("p", { class: "note" }, "清空不可撤销，含设置"),
+        ...(m.clearMessage ? [h("p", { class: "note", role: "status" }, m.clearMessage)] : []),
       ),
       h(
         "div",

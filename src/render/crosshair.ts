@@ -47,7 +47,9 @@ export function buildCrosshair(
   preset: CrosshairPreset,
   center: { x: number; y: number },
   spreadPx = 0,
+  viewportH = 1080,
 ): CrosshairGeometry {
+  const k = preset.scaleWithResolution ? viewportH / 1080 : 1;
   const outline: Segment[] = [];
   const body: Segment[] = [];
 
@@ -57,8 +59,8 @@ export function buildCrosshair(
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
     // 内线才叠加 spread；外线传 0 保持固定。
-    const startOffset = group.offsetPx + spread;
-    const endOffset = startOffset + group.lengthPx;
+    const startOffset = (group.offsetPx + spread) * k;
+    const endOffset = startOffset + group.lengthPx * k;
     for (const dir of DIRECTIONS[group.segments]) {
       const dx = dir.x * cos - dir.y * sin;
       const dy = dir.x * sin + dir.y * cos;
@@ -67,7 +69,7 @@ export function buildCrosshair(
         y1: center.y + dy * startOffset,
         x2: center.x + dx * endOffset,
         y2: center.y + dy * endOffset,
-        widthPx: group.thicknessPx,
+        widthPx: group.thicknessPx * k,
         opacity: group.opacity,
         color: preset.color,
       });
@@ -77,7 +79,7 @@ export function buildCrosshair(
           y1: center.y + dy * startOffset,
           x2: center.x + dx * endOffset,
           y2: center.y + dy * endOffset,
-          widthPx: group.thicknessPx + preset.outline.thicknessPx * 2,
+          widthPx: (group.thicknessPx + preset.outline.thicknessPx * 2) * k,
           opacity: preset.outline.opacity,
           color: preset.color,
         });
@@ -89,7 +91,7 @@ export function buildCrosshair(
   addGroup(preset.outer, 0);
 
   const dot = preset.dot.visible
-    ? { x: center.x, y: center.y, sizePx: preset.dot.thicknessPx, opacity: preset.dot.opacity }
+    ? { x: center.x, y: center.y, sizePx: preset.dot.thicknessPx * k, opacity: preset.dot.opacity }
     : null;
 
   return { outline, body, dot };

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { computeSurface, createCanvasRenderer } from "../../src/render/canvas";
-import type { CrosshairPreset, RenderFrame } from "../../src/model/types";
+import type { CrosshairPreset, MotionFx, RenderFrame } from "../../src/model/types";
 
 function preset(): CrosshairPreset {
   const line = {
@@ -42,11 +42,15 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
     (...args: unknown[]): void => {
       calls.push({ op, args });
     };
+  let alpha = 1;
+  let width = 1;
   const ctx = {
-    globalAlpha: 1,
+    get globalAlpha() { return alpha; },
+    set globalAlpha(value: number) { alpha = value; },
     strokeStyle: "",
     fillStyle: "",
-    lineWidth: 1,
+    get lineWidth() { return width; },
+    set lineWidth(value: number) { width = value; },
     setTransform: record("setTransform"),
     clearRect: record("clearRect"),
     fillRect: record("fillRect"),
@@ -55,7 +59,7 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
     fill: record("fill"),
     moveTo: record("moveTo"),
     lineTo: record("lineTo"),
-    stroke: record("stroke"),
+    stroke: () => calls.push({ op: "stroke", args: [alpha, width] }),
   };
   const canvas = {
     getContext: () => ctx,
@@ -73,6 +77,21 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
     },
   } as unknown as HTMLCanvasElement;
   return { canvas, calls, size };
+}
+
+function motionFx(): MotionFx {
+  return {
+    schemaVersion: 1,
+    id: "trail",
+    trail: {
+      enabled: true, lengthMs: 500, samples: 4,
+      widthFromPx: 3, widthToPx: 1,
+      opacityFrom: 0.8, opacityTo: 0,
+      blend: "normal", spline: "linear",
+    },
+    lag: { enabled: false, follow: 1 },
+    kick: { enabled: false, pxPerHit: 0, decayMs: 0, axis: "up" },
+  };
 }
 
 function frame(over: Partial<RenderFrame> = {}): RenderFrame {
@@ -173,6 +192,62 @@ describe("createCanvasRenderer", () => {
     );
     expect(ringIdx).toBeLessThan(markerIdx);
     expect(markerIdx).toBeLessThan(crossIdx);
+  });
+
+  it("移动仅张开内线；停止后内线回到原位，外线不动", () => {
+    const { canvas, calls } = fakeCanvas();
+    const p = preset();
+    p.outer = { ...p.inner, offsetPx: 20 };
+    p.error.movement = { enabled: true, multiplierPxPerPx: 0.05 };
+    const r = createCanvasRenderer(canvas, { crosshair: p });
+    r.render(frame());
+    calls.length = 0;
+    r.render(frame({ nowMs: 100, crosshair: { x: 110, y: 200 } }));
+    expect(ops(calls, "moveTo")[0]).toEqual([110, 191]); // speed 100 px/s → spread 5
+    expect(ops(calls, "moveTo")[4]).toEqual([110, 180]); // outer offset 20
+    calls.length = 0;
+    r.render(frame({ nowMs: 200, crosshair: { x: 110, y: 200 } }));
+    expect(ops(calls, "moveTo")[0]).toEqual([110, 196]);
+    expect(ops(calls, "moveTo")[4]).toEqual([110, 180]);
+  });
+
+  it("点击数增加时开火张开内线，随后回落；空枪也触发", () => {
+    const { canvas, calls } = fakeCanvas();
+    const p = preset();
+    p.outer = { ...p.inner, offsetPx: 20 };
+    p.error.firing = { enabled: true, multiplierPxPerPx: 2 };
+    const r = createCanvasRenderer(canvas, { crosshair: p });
+    r.render(frame());
+    calls.length = 0;
+    r.render(frame({ nowMs: 100, hud: { ...frame().hud, clicks: 1 } }));
+    expect(ops(calls, "moveTo")[0]).toEqual([100, 188]); // recoil 4 px × 2
+    expect(ops(calls, "moveTo")[4]).toEqual([100, 180]);
+    calls.length = 0;
+    r.render(frame({ nowMs: 250, hud: { ...frame().hud, clicks: 1 } }));
+    expect(ops(calls, "moveTo")[0]).toEqual([100, 196]);
+  });
+
+  it("轨迹按时间淡出、容量封顶，静止超过时长后消失", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), motionFx: motionFx() });
+    for (let n = 0; n <= 4; n++) r.render(frame({ nowMs: n * 50, crosshair: { x: 100 + n * 10, y: 200 } }));
+    // 四个采样点至多三条轨迹线，最旧 x=100 已被环形缓冲覆盖。
+    expect(ops(calls, "moveTo").slice(-7, -4)).toEqual([[110, 200], [120, 200], [130, 200]]);
+    const trailStrokes = ops(calls, "stroke").slice(-7, -4);
+    expect(trailStrokes[0][0] as number).toBeLessThan(trailStrokes[2][0] as number);
+    expect(trailStrokes[0][1] as number).toBeLessThan(trailStrokes[2][1] as number);
+    calls.length = 0;
+    r.render(frame({ nowMs: 800, crosshair: { x: 140, y: 200 } }));
+    expect(ops(calls, "stroke")).toHaveLength(4);
+  });
+
+  it("减少动态效果时完全没有轨迹，即使预设开启", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), motionFx: motionFx(), reducedMotion: true });
+    r.render(frame());
+    calls.length = 0;
+    r.render(frame({ nowMs: 50, crosshair: { x: 110, y: 200 } }));
+    expect(ops(calls, "stroke")).toHaveLength(4);
   });
 
   it("dispose 后不再触达画布", () => {

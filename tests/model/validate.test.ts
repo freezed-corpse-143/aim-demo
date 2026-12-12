@@ -141,6 +141,11 @@ describe("validateRound", () => {
     ).toContain("hits[0].rt");
   });
 
+  it("拒绝负数和非整数的漏球计数", () => {
+    expect(paths(validateRound(makeRound({ misses: -1 })))).toContain("misses");
+    expect(paths(validateRound(makeRound({ misses: 0.5 })))).toContain("misses");
+  });
+
   it("命中数不能超过点击数", () => {
     const r = makeRound({ clicks: 1 });
     expect(paths(validateRound(r))).toContain("hits");

@@ -336,6 +336,15 @@ export function migrateRound(raw: unknown): Round {
   const canvas = isObj(o.canvas) ? o.canvas : {};
   const input = isObj(o.input) ? o.input : {};
   const defaults = defaultSettings();
+  const spawner = migrateSpawner(o.spawner);
+  // 旧记录若可能有到期漏球，缺失计数不可反推；不要当作 0。
+  const misses = Number.isSafeInteger(o.misses) && (o.misses as number) >= 0
+    ? o.misses as number
+    : o.misses === undefined && !spawner.targets.some(
+      (target) => target.countsAsMiss && target.lifetimeMs !== null,
+    )
+      ? 0
+      : null;
   return {
     id: str(o.id, ""),
     schemaVersion: 1,
@@ -356,11 +365,12 @@ export function migrateRound(raw: unknown): Round {
     calibration: migrateCalibration(o.calibration),
     seed: int(o.seed, 0),
     crosshairId: str(o.crosshairId, defaults.crosshairId),
-    spawner: migrateSpawner(o.spawner),
+    spawner,
     hitSoundPackId: str(o.hitSoundPackId, defaults.hitSoundPackId),
     hitFxId: str(o.hitFxId, defaults.hitFxId),
     logId: typeof o.logId === "string" ? o.logId : null,
     clicks: int(o.clicks, 0),
+    misses,
     hits: Array.isArray(o.hits) ? o.hits.map(migrateHit) : [],
   };
 }

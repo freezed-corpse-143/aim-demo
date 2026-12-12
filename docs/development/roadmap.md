@@ -10,22 +10,11 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **218 通过 / 25 文件** | `./node_modules/.bin/vitest run` |
-| 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
+| 单元/集成测试 | **247 通过 / 27 文件** | `./node_modules/.bin/vitest run`（2026-12-12） |
+| 浏览器验收 | 真人确认锁定/命中、暂停/恢复/失焦、结算/历史；回退与 4K 未验 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
-分模块测试：
-
-| 区域 | 命令 | 通过 |
-|---|---|---|
-| 计算层 | `vitest run tests/model` | 59 |
-| 存储层 | `vitest run tests/store` | 21 |
-| 时序/输入 | `vitest run tests/game` | 17 |
-| UI + 路由 | `vitest run tests/ui` | 25 |
-| 应用/会话 | `vitest run tests/app` | 56 |
-| 渲染 | `vitest run tests/render` | 25 |
-| 音频 | `vitest run tests/audio` | 15 |
-
+受影响区域可按 `tests/model`、`tests/store`、`tests/game`、`tests/app`、`tests/render`、`tests/ui`、`tests/integration`、`tests/audio` 分别运行；以上全量结果是本次快照，旧阶段的分区域计数仅作历史证据。
 ## 1. 里程碑
 
 状态：✅ 完成 · 🟡 部分（有代码未接线/未验收） · ⬜ 未开始
@@ -37,21 +26,21 @@
 | M2 | 工程骨架与共享契约 | ✅ | Vite+TS+Vitest 可跑；`src/model/types.ts` 为唯一契约 |
 | M3 | 计算层（指标/校验/映射/校准/PRNG） | ✅ | 39 测试；文档数值对拍 |
 | M4 | 存储层（localStorage / IndexedDB / 迁移） | ✅ | 21 测试；损坏 JSON 不抛错；200 局上限 |
-| M5 | 时序与输入基础件 | 🟡 | 9 测试；**尚未接入应用** |
+| M5 | 时序与输入基础件 | ✅ | `app/session.ts` 已接 `game/loop.ts`；`main.ts` 已接 `game/input.ts`；17 个 game 测试 |
 | M6 | 七屏 UI（VNode 工厂） | ✅ | 22 测试；每屏单一根节点与 `data-screen` |
 | M7 | 路由与应用外壳 | ✅ | 8 单测 + 浏览器 14 次跳转 |
 | M8 | 配置系统（文件→UI→编辑→写回→热更新） | ✅ | 10 单测 + 双标签页实测（§6） |
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
 | M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
-| M10 | Canvas 渲染与准星/命中动效 | 🟡 | 命中 marker+ring 已接（25 渲染测试）；移动误差/轨迹/burst/freeze 待做 |
-| M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 总线 + 导入管线完成；语音/连击层待做 |
+| M10 | Canvas 渲染与准星/命中动效 | 🟡 | 内线移动/开火扩散、有限轨迹和 1080p 比例缩放已接；burst/freeze、4K 真人验收待做 |
+| M11 | 音频（命中音导入 / 语音 / 总线） | 🟡 | 总线 + 导入 + 未解锁提示已接；语音/ducking/连击层待做 |
 | M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
 | M13 | 校准流程（360° 横扫） | ✅ | 三次划动 + 偏差提示 + 保存；下一局快照携带 |
-| M14 | 统计聚合与筛选 | 🟡 | 屏已渲染；无数据来源、筛选未接 |
-| M15 | 端到端门禁与异常处理 | 🟡 | 单测 + 一次路由冒烟；无 E2E 脚本 |
-| M16 | 工程规范落地 | 🟡 | 文档结构已重构；CI/lint/集成/E2E 待建，见 §10 |
+| M14 | 统计聚合与筛选 | ✅ | 7/30 天筛选、跨局聚合、真实 SVG 趋势、确认清空历史与日志已接 |
+| M15 | 端到端门禁与异常处理 | 🟡 | 固定 seed 集成 + 可重跑 E2E（暂停作废/完局落库/筛选）；真实指针命中尚无 E2E 证据 |
+| M16 | 工程规范落地 | 🟡 | 文档结构、固定 seed 集成及基础 E2E 已建；CI/lint/性能门禁待建，见 §10 |
 
-## 2. M9b 训练会话核心（当前焦点）
+## 2. M9b 训练会话核心（已完成证据）
 
 **目标**：点「开始训练」后能完整跑一局并落库。
 
@@ -107,12 +96,13 @@ S3 接线（2026-12-12）：
 3. 144 Hz 下渲染单帧 ≤ 8 ms（`performance.now()` 采样 300 帧中位数）。
 4. 减少动效开启时无轨迹/抖动。
 
-已合并的最小版只覆盖：画布/DPR、目标圆、参数化准星（描边/内线/外线/点）。
+基础版覆盖画布/DPR、目标圆、参数化准星（描边/内线/外线/点）。
 命中反馈（2026-12-12）：
 - `render/fx.ts`：`DEFAULT_HIT_FX`（cross marker + ring，320 ms）、`impactProgress`、`drawImpacts`；`RenderFrame.nowMs/impacts` 由会话提供（最后 8 次命中）。
 - 绘制顺序：目标 → ring → marker → 准星；`prefers-reduced-motion` 只画 120 ms 静态 marker。
 - 浏览器截图：三个不同 age 的命中同时可见；marker 两臂垂直，`rotateDeg=0` 为「+」、45° 为「×」。
-未做：移动/开火误差张开、轨迹、burst、freeze/shake、精灵层、4K 缩放验收、帧耗时基线。
+补充（2026-12-12）：内线移动/点击扩散、16 点/150 ms 衰减轨迹；`prefers-reduced-motion` 关闭轨迹；`scaleWithResolution` 按视口高/1080 缩放。浏览器 1707×943、DPR 1.5 截图见 §6；离屏 Canvas 1080p × 300 帧中位数测得 0 ms（浏览器计时精度约 1 ms，**仅合成单目标基线，不能据此断言 144 Hz 真机达标**）。
+离屏 Chromium 4K CSS 画布（3840×2160，DPR 1.5 → 5760×3240）已出图，截图 `%TEMP%/aim-demo-4k-canvas.png`；这是渲染输出，不等于 4K 显示器上的手感或帧耗时验收。未做：burst、freeze/shake、精灵层（无素材需求先不建）、4K 实机截图与真实负载帧耗时。
 
 ## 4. M11 音频
 
@@ -129,14 +119,14 @@ S3 接线（2026-12-12）：
 - 设置页：命中音下拉（内置 + 已导入）、`选择文件…`、导入结果提示；`config.updateSettings` 选中后热更新。
 - `AudioBus.decodeAudioData/setSample`：导入样本优先于内置 click，按 `gainDb` 缩放；解码失败自动退回内置。
 - 浏览器实测：构造 100 ms WAV 两次导入 → 仅 1 个 pack/asset（去重），`hs_e00254b728ff` 选中，下一局 `Round.hitSoundPackId` 对齐。
-- 未做：语音包、连击层、未解锁音频的 UI 明示。
+- 未做：语音包、连击层；未解锁提示见下方本次补充。
 
 状态 🟡（2026-12-12，最小闭环）：
 - `audio/limiter.ts`：retrigger + polyphony 纯逻辑（6 测试）。
 - `audio/bus.ts`：懒创建 `AudioContext`、`unlock()`、LCG 确定性 50 ms click、8 声部/30 ms retrigger（`main.ts` 传入）、抢最旧声部、muted/音量阻塞计数。
 - `main.ts`：命中（`session.click() === true`）即 `playHit()`；首次 `pointerdown` 解锁。
 - 浏览器证据：`unlock → running`；10 次间隔 40 ms 命中 → `played=10 / blocked=0 / active=0`；muted 总线 `blocked=1`。
-未做：wav/mp3/ogg 导入管线、`HitSoundPack` 预设、语音/ducking、未解锁时的 UI 明示。
+本次补充（2026-12-12）：Playing/Settings 提示未解锁、静音/不支持状态；浏览器在设置页首次点击前显示「音频未解锁」，点击后提示清空。未做：语音/ducking/连击层（没有真实语音素材与触发交互，不先造空管线）。
 
 ## 5. M12 行为日志 / M13 校准
 
@@ -171,7 +161,7 @@ S3 接线（2026-12-12）：
 | 日志开销 | 同上：7200 样本 0.7 ms，14 B/样本 |
 | 路由 | 浏览器实跑 14 次跳转（home→stats→settings→setup→playing→paused→setup→playing→paused→playing→paused→home→result） |
 | 配置热更新 | 双标签页：A 写 0.77 → B 读到 0.77；B 写 0.33 → A 无刷新变 0.33 |
-| 测试 | `vitest run` 170 通过；分区域计数见 §0 |
+| 测试 | `./node_modules/.bin/tsc --noEmit` 退出 0；`./node_modules/.bin/vitest run` 247/247 通过（27 文件）；浏览器脚本 `node --check` 退出 0 |
 | 会话核心 | `tests/app` 42 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast/结算组装 |
 | 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
 | 端到端 | 10 s 局落库 1 条（durationMs 10000，spawner sp_from_params）；失焦 3 s 后暂停且计时冻结 |
@@ -184,15 +174,23 @@ S3 接线（2026-12-12）：
 | 真实应用 | 10 s 局：canvas 挂载、计时 00:09、结算落库 1 条，无页面错误 |
 | 校准 | 三次划动 6000/6100/5900 → `pxPer360=6000`、偏差 1.4%；保存后下一局快照携带 |
 | 命中音导入 | 100 ms WAV 导入两次 → 1 pack/1 asset（SHA-256 去重）；选中 id 与下一局快照一致 |
+| 准确率一致性 | 模型测试：0 点击、空枪、到期漏球及旧局未知计数；新局 `Round.misses` 落库，旧局可能有到期漏球时准确率为 `—`；跨模块固定 seed 命中+空枪→组局→落库→历史准确率 50% |
+| 输入回退 | `tests/game/input.test.ts`：原始输入拒绝→普通锁定成功触发重新校准，保存 manual 后跳过原始输入请求以避免校准循环；双失败提示；真实鼠标回退仍待验收 |
+| 真人手感 | 用户实测反馈：检查清单 1–3 通过——真实鼠标锁定并命中/空枪、Esc 暂停恢复与失焦暂停、完成局结算及历史新增/中途退出作废；未提供设备、浏览器、逐项计数，原始输入拒绝回退及 4K 未验。 |
+| 渲染增量 | `tests/render` 覆盖扩散、轨迹与缩放；Chromium 1707×943、DPR 1.5 显示目标和准星；离屏 3840×2160 CSS 画布、DPR 1.5 得到 5760×3240 PNG；1080p 离屏合成 300 帧中位数 0 ms（计时量化，非真机性能门禁） |
+| 音频解锁提示 | 浏览器设置页首次点击前「音频未解锁：点击页面启用声音」，点击后提示清空 |
+| 筛选与趋势 | 浏览器脚本：7 天筛选 `aria-pressed=true`、SVG namespace 正确、跨局聚合显示；截图 `%TEMP%/aim-demo-stats-e2e.png` |
+| 数据清除 | `tests/store/local.test.ts` 只删应用键且保留同源其它键，拒绝写入会报错；`tests/store/idb.test.ts` 同事务清空 assets/logs；浏览器先取消/后确认分别验收统计页历史清空和设置页全数据重置，最终 `appKeys=[]`。日志库不可用时统计页拒绝假清空并提示。 |
+| 可重跑 E2E | `./node_modules/.bin/vite --port 5176 --strictPort --bypass-lock`（与 5175 真人验收服务并存）+ `ego-browser nodejs < scripts/e2e/run.mjs`：暂停计时冻结、退出不落库、10 s 完局新增 1 条、返回首页/筛选、取消/确认清空与日志清理通过；不含真实指针命中 |
 
 ## 7. 需求追溯
 
 | 需求/能力 | 模型 | 代码 | 状态 |
 |---|---|---|---|
-| 点球规则与准确率口径 | requirements §4 | `app/session.ts`（v0 无超时；misses 已建模） | ✅ |
-| 准星参数化图示 | runtime §1 | `render/crosshair.ts`（静态绘制） | 🟡 误差张开待做 |
-| 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts` | 🟡 有算法未接线 |
-| 移动轨迹动效 | runtime §3 | — | ⬜ |
+| 点球规则与准确率口径 | requirements §4 | `Round.misses` 写入/迁移；`app/session.ts` 与 `model/metrics.ts` 同用 `clicks + misses` | ✅ 旧局未知显示 — |
+| 准星参数化图示 | runtime §1 | `render/crosshair.ts` + `render/canvas.ts`（静态参数、移动/开火扩散） | 🟡 精灵层与真机验收待做 |
+| 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts`；原始输入回退进入校准 | 🟡 真人手感未验收 |
+| 移动轨迹动效 | runtime §3 | `render/canvas.ts` 有有限衰减轨迹与 reduced-motion 关闭 | 🟡 真机手感待验收 |
 | 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
 | 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）已建模；无调度器/脚本执行器 | 🟡 |
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
@@ -206,23 +204,33 @@ S3 接线（2026-12-12）：
 | 路由 | — | `ui/router.ts` | ✅ |
 | 计时循环 | — | `game/loop.ts` ← `app/session.ts` | ✅ |
 | 结算落库 | data-model §2 | `app/round.ts`、`main.ts`、`store.rounds.add` | ✅ |
-| 统计与趋势 | requirements §3 | `ui/screens/stats.ts` | 🟡 无数据/筛选 |
+| 统计与趋势 | requirements §3 | `app/history.ts` + `ui/screens/stats.ts` 筛选/聚合/趋势；统计页清空历史与日志 | ✅ |
 | 校准流程 | runtime §2 | `model/calibration.ts`、`app/calibration.ts`、`ui/screens/calibration.ts` | ✅ |
 
-## 8. 下一步（按顺序）
+## 8. 下一步（按顺序；当前焦点）
 
-1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
-2. **M10 剩余**：移动/开火误差张开、轨迹、burst、freeze/shake、帧耗时基线。
-3. **M11 剩余**：语音包、连击层、未解锁音频提示。
-4. **M14/M15**：统计聚合、历史筛选、E2E。
+本节保留执行顺序与验收条件；已完成项以 §6 的实测/测试为证，未做的真人输入步骤不得被自动化结果替代。
+
+| 顺序 | 本轮状态 | 余下验收 / 下一步 |
+|---|---|---|
+| 1 · 准确率 | ✅ 实时与历史统一用 `点击+到期漏球`；新局存数值，旧局不明时显示 `—` | 已覆盖 0 点击、空枪、到期漏球、旧局未知，见 §6；v0 默认无超时仍等于命中÷点击。 |
+| 2 · 真实输入 | 🟡 基本路径用户确认通过 | 用户确认清单 1–3 达到；原始输入拒绝后的普通锁定/校准循环、锁定双失败及设备/浏览器/计数细节仍无真人证据，不标完整验收。 |
+| 3 · M10 | 🟡 扩散/轨迹/缩放、4K 离屏出图完成 | 真机做 1080p 与 4K 截图/像素测量及真实负载帧耗时；burst/freeze/shake 待确定是否值得投入，精灵素材未提供时不造空管线。 |
+| 4 · M11 | 🟡 未解锁提示完成 | 语音包/ducking/连击层需要真实素材、触发规则与验收场景，再按 `runtime-model.md §5–6` 开切片；当前导入、限流与静音能力保留。 |
+| 5 · M14/M15 | 🟡 M14 全部完成，M15 基础集成/E2E 完成 | 统计页清空历史和设置页全数据重置均经取消/确认验收；E2E 的真实指针命中与锁定失败仍需实机可重跑证据。 |
+
+下次优先补第 2 项回退/锁定失败的真人证据与设备信息，再处理 M10 真机 4K/帧耗时及 M15 指针 E2E；清单 1–3 已由用户确认通过。
+
+执行门禁：每次行为改动按 `./node_modules/.bin/tsc --noEmit`、受影响区域的 `./node_modules/.bin/vitest run tests/<area>` 验证；UI 改动须浏览器实跑并写证据；提交前按仓库 DoD 跑全量。未执行的检查不得写作通过。
 
 ## 9. 风险与阻塞
 
 | 风险 | 状态 | 处理 |
 |---|---|---|
-| `unadjustedMovement` 在非 Chromium 被拒 | 已知 | 回退后强制校准（tech-stack §7） |
+| `unadjustedMovement` 在非 Chromium 被拒 | 自动路径已接，真人未验 | 普通锁定成功后转校准页，保存 manual 后直用普通锁定；用真实鼠标验收跨浏览器回退 |
 | 60 Hz 日志不足以刻画快速微操 | 待测 | 需要时升 120 Hz（仍受设备上限） |
 | 无真实指针输入时浏览器验证受限 | 已知 | 单测注入 + 人工手感验收 |
+| 旧局到期漏球数缺失 | 已处理显示语义 | 可疑旧局保留 null、准确率显示 —；新局存数值，勿伪造历史结果 |
 | 训练参数与历史局参数不一致 | 未处理 | M9 落库时以 `Round.params` 为准 |
 
 ## 10. 工程规范落地（M16）
@@ -233,14 +241,14 @@ S3 接线（2026-12-12）：
 |---|---|---|
 | 文档按 requirements/design/architecture/development 重组 | ✅ | 本提交；相对链接全部可解析 |
 | 应用服务层（`app/` 用例） | ⬜ | `main.ts` 只装配；会话/结算用例有独立测试 |
-| 会话状态机 | ⬜ | `idle→countdown→playing→paused→result` 集中在 `app/session.ts`，路由不表达 playing/paused |
+| 会话状态机 | 🟡 | `app/session.ts` 已管理状态；路由仍表达 playing/paused，后续解耦 |
 | lint + import 边界 | ⬜ | ESLint 规则拒绝 `ui→store/app`、`model→平台 API` |
 | CI | ⬜ | Actions 跑 `tsc` + `vitest` + `build` |
-| 集成测试 | ⬜ | `tests/integration`：固定 seed 跑完一局并断言 `rounds.add` |
-| E2E 脚本 | ⬜ | `scripts/e2e` 可重跑，替代人工冒烟 |
+| 集成测试 | ✅ | `tests/integration/training.test.ts`：固定 seed 命中/空枪 → 结算 → 落库 |
+| E2E 脚本 | 🟡 | `scripts/e2e/run.mjs` 可重跑无指针闭环；真实鼠标命中与回退仍须人工验收 |
 | 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
 | 性能基线 | ⬜ | `tests/perf` 阈值门禁 |
-| 版本单一来源 | ⬜ | 运行时读 `package.json`，移除硬编码 `0.0.1` |
+| 版本单一来源 | ⬜ | 为 `package.json` 建立版本来源并移除 `main.ts` 硬编码的 `0.1.0` |
 | Agent 协作流程 | ✅ | [`agent-workflow.md`](agent-workflow.md) + [`agent-registry.md`](agent-registry.md)：按切片派角色，绑定内置 Agent 与真实通信原语 |
 
 ## 11. 变更记录
@@ -259,3 +267,7 @@ S3 接线（2026-12-12）：
 | 2026-12-12 | 命中反馈闭环：RenderFrame impacts + ring/marker、内置合成命中音与 8 声部总线；200 测试 |
 | 2026-12-12 | M13 完成：360° 校准页 + 3 次划动状态机 + 保存校验；下一局快照携带；208 测试 |
 | 2026-12-12 | M11 导入完成：3 MB 上限、格式嗅探、SHA-256 去重、归一化、IDB 素材、设置页选择；218 测试 |
+| 2026-12-12 | 仅修订下一步计划：先统一准确率口径并真人验收输入，再推进 M10/M11/M14/M15；校正 M5/M14/M16 的过时状态，无代码或新验证证据。 |
+| 2026-12-12 | 执行 §8 可自动化部分：统一 `misses` 口径/旧局未知，原始锁定回退引导校准、准星扩散/轨迹/缩放、音频解锁提示、历史筛选/聚合/SVG 趋势、确认清空历史与全数据重置、固定 seed 集成与可重跑 E2E；复核修正不可用存储下误报清空、校准重复跳转及筛选空态；247 测试通过，真人鼠标与 4K 真机验收留在下一步。 |
+| 2026-12-12 | 补 M10 离屏 4K 输出证据：3840×2160 CSS @DPR 1.5 生成 5760×3240 PNG；仍不宣称真机 4K 帧耗时达标。 |
+| 2026-12-12 | 用户真人实测确认清单 1–3 达到：锁定/命中、暂停/失焦、结算/历史；回退、音画手感与 4K 未报告，保留未验状态。 |

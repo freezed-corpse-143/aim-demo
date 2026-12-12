@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CrosshairPreset, Round, StorageLike } from "../../src/model/types";
-import { createLocalStore, STORAGE_KEYS } from "../../src/store/local";
+import { clearLocalData, createLocalStore, STORAGE_KEYS } from "../../src/store/local";
 import { defaultTarget } from "../../src/store/migrations";
 
 function mem(): { storage: StorageLike; data: Map<string, string> } {
@@ -90,6 +90,16 @@ function makeCrosshair(id: string): CrosshairPreset {
   };
 }
 
+describe("local store · full reset", () => {
+  it("removes only this app's keys, preserving other origin data", () => {
+    const { storage, data } = mem();
+    for (const key of Object.values(STORAGE_KEYS)) data.set(key, "saved");
+    data.set("other-app", "keep");
+    clearLocalData(storage);
+    expect([...data.keys()]).toEqual(["other-app"]);
+  });
+});
+
 describe("local store · settings", () => {
   it("returns documented defaults when nothing is stored", async () => {
     const { storage } = mem();
@@ -122,6 +132,25 @@ describe("local store · settings", () => {
 });
 
 describe("local store · rounds", () => {
+  it("旧局的到期漏球缺失时保留未知，普通旧局补 0", async () => {
+    const { storage, data } = mem();
+    const old = makeRound("old");
+    const unknown = {
+      ...makeRound("unknown"),
+      spawner: { ...old.spawner, targets: [{ ...defaultTarget(), lifetimeMs: 100, countsAsMiss: true }] },
+    };
+    data.set(STORAGE_KEYS.rounds, JSON.stringify([unknown, old]));
+    const listed = await createLocalStore(storage).rounds.list();
+    expect(listed.map((r) => r.misses)).toEqual([null, 0]);
+  });
+
+  it("新局的漏球数跨加载仍保留", async () => {
+    const { storage } = mem();
+    const rounds = createLocalStore(storage).rounds;
+    await rounds.add({ ...makeRound("new"), misses: 3 });
+    expect((await rounds.list())[0].misses).toBe(3);
+  });
+
   it("lists newest first", async () => {
     const { storage } = mem();
     const rounds = createLocalStore(storage).rounds;
@@ -158,6 +187,26 @@ describe("local store · rounds", () => {
     );
     const list = await createLocalStore(storage).rounds.list();
     expect(list.map((r) => r.id)).toEqual(["r1"]);
+  });
+
+  it("surfaces a denied history write instead of pretending deletion succeeded", async () => {
+    const { storage, data } = mem();
+    const original = JSON.stringify([makeRound("r1")]);
+    data.set(STORAGE_KEYS.rounds, original);
+    const denied: StorageLike = {
+      ...storage,
+      setItem: () => { throw new Error("storage denied"); },
+    };
+    await expect(createLocalStore(denied).rounds.clear()).rejects.toThrow("storage denied");
+    expect(data.get(STORAGE_KEYS.rounds)).toBe(original);
+  });
+
+  it("rejects unsafe legacy miss counts instead of reporting fabricated accuracy", async () => {
+    const { storage, data } = mem();
+    const legacy = makeRound("old");
+    legacy.spawner.targets = [{ ...defaultTarget(), lifetimeMs: 100, countsAsMiss: true }];
+    data.set(STORAGE_KEYS.rounds, JSON.stringify([{ ...legacy, misses: Number.MAX_SAFE_INTEGER + 1 }]));
+    expect((await createLocalStore(storage).rounds.list())[0].misses).toBeNull();
   });
 
   it("clears history", async () => {

@@ -13,6 +13,10 @@ export interface PointerTargets {
    * 供 360° 校准累计 movementX；普通训练不要用它改准星。
    */
   rawMove?: (dx: number, dy: number) => void;
+  /** 原始输入被拒但普通锁定成功，成绩需重新校准。 */
+  rawUnavailable?: () => void;
+  /** 已按普通锁定校准后跳过原始输入请求，避免反复跳转校准页。 */
+  preferRaw?: boolean;
   /** 原始输入与普通锁定都失败时通知 UI，让用户重试。 */
   lockFailed?: () => void;
 }
@@ -44,17 +48,23 @@ export function createPointerInput(
   let pressed = false;
 
   const request = (): void => {
+    if (targets.preferRaw === false) {
+      void lockable.requestPointerLock().catch(() => targets.lockFailed?.());
+      return;
+    }
     try {
       void lockable.requestPointerLock({ unadjustedMovement: true }).catch(() => {
         // 系统拒绝原始输入时退回普通锁定；失败则保持未锁定，等待下一次手势。
-        void lockable.requestPointerLock().catch(() => {
-          targets.lockFailed?.();
-        });
+        void lockable.requestPointerLock().then(
+          () => targets.rawUnavailable?.(),
+          () => targets.lockFailed?.(),
+        );
       });
     } catch {
-      void lockable.requestPointerLock().catch(() => {
-        targets.lockFailed?.();
-      });
+      void lockable.requestPointerLock().then(
+        () => targets.rawUnavailable?.(),
+        () => targets.lockFailed?.(),
+      );
     }
   };
 

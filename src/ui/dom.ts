@@ -26,9 +26,10 @@ export function h(
   return node;
 }
 
-/** 仅在浏览器运行时使用；测试不触碰 document。 */
-export function render(node: VNode): HTMLElement {
-  const el = document.createElement(node.tag);
+/** 把 VNode 渲染成 DOM；SVG 后代须沿用其命名空间。 */
+export function render(node: VNode, namespace?: string): Element {
+  const ns = node.tag === "svg" ? "http://www.w3.org/2000/svg" : namespace;
+  const el = ns ? document.createElementNS(ns, node.tag) : document.createElement(node.tag);
   if (node.props) {
     for (const [key, value] of Object.entries(node.props)) {
       if (value === false) continue;
@@ -37,7 +38,7 @@ export function render(node: VNode): HTMLElement {
   }
   if (node.children) {
     for (const child of node.children) {
-      el.append(typeof child === "string" ? document.createTextNode(child) : render(child));
+      el.append(typeof child === "string" ? document.createTextNode(child) : render(child, ns));
     }
   }
   return el;

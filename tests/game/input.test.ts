@@ -58,14 +58,16 @@ function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
   };
 }
 
-function makeInput(behaviour: "grant" | "reject" | "deny" = "grant") {
+function makeInput(behaviour: "grant" | "reject" | "deny" = "grant", preferRaw = true) {
   const env = fakeEnvironment(behaviour);
   const targets = {
     moveBy: vi.fn(),
     click: vi.fn(),
     pause: vi.fn(),
     lockFailed: vi.fn(),
+    rawUnavailable: vi.fn(),
     rawMove: vi.fn(),
+    preferRaw,
   };
   const input = createPointerInput(
     env.surface as unknown as HTMLElement,
@@ -85,6 +87,29 @@ describe("createPointerInput", () => {
     await Promise.resolve();
     expect(env.lockCalls[0]).toEqual({ unadjustedMovement: true });
     expect(env.lockCalls[1]).toBeUndefined();
+  });
+
+  it("普通锁定回退成功时要求重新校准，原始输入成功时不要求", async () => {
+    const rejected = makeInput("reject");
+    rejected.input.lock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejected.targets.rawUnavailable).toHaveBeenCalledTimes(1);
+    expect(rejected.targets.lockFailed).not.toHaveBeenCalled();
+
+    const granted = makeInput("grant");
+    granted.input.lock();
+    await Promise.resolve();
+    expect(granted.targets.rawUnavailable).not.toHaveBeenCalled();
+  });
+
+  it("回退校准后直接请求普通锁定，避免重新进入校准循环", async () => {
+    const { env, targets, input } = makeInput("reject", false);
+    input.lock();
+    await Promise.resolve();
+    expect(env.lockCalls).toEqual([undefined]);
+    expect(targets.rawUnavailable).not.toHaveBeenCalled();
+    expect(targets.lockFailed).not.toHaveBeenCalled();
   });
 
   it("原始输入与普通锁定都失败时通知 UI", async () => {

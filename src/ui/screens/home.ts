@@ -11,7 +11,7 @@ export interface HomeLastParams {
 
 export interface HomeRun {
   startedAtLabel: string;
-  accuracy: number;
+  accuracy: number | null;
   rtAvg: number | null;
 }
 
@@ -21,7 +21,8 @@ export interface HomeModel {
   storedRounds?: number;
 }
 
-const pct = (value: number): string => {
+const pct = (value: number | null): string => {
+  if (value === null) return "—";
   const n = value * 100;
   return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
 };

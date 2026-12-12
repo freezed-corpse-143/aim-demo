@@ -174,9 +174,45 @@ describe("screens", () => {
     ]);
   });
 
-  it("stats shows filter chips, chart placeholder and rounds table", () => {
+  it("legacy result with unknown expiry does not display a fabricated percentage", () => {
+    const root = resultScreen({
+      stats: { ...stats, accuracy: null },
+      durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+    });
+    expectText(root, ["准确率", "—", "旧局未记录到期漏球数"]);
+    expect(textOf(root)).not.toContain("0%");
+  });
+
+  it("playing explains why sound is silent before unlock", () => {
+    const root = playingScreen({
+      hits: 0, clicks: 0, accuracy: 0, timeLabel: "00:10", countdown: null,
+      audioNotice: "音频未解锁：点击页面启用声音",
+    });
+    expectText(root, ["音频未解锁：点击页面启用声音"]);
+    const footer = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.tag === "footer",
+    );
+    expect(footer?.children?.some(
+      (node) => typeof node !== "string" && node.props?.["data-hud"] === "audio"
+        && node.props?.["aria-live"] === "polite",
+    )).toBe(true);
+  });
+
+  it("stats shows aggregate accuracy and reaction for the selected range", () => {
     const root = statsScreen({
-      range: "all",
+      range: "30d",
+      rounds: [{
+        startedAtLabel: "12-11", durationSec: 60, radiusPx: 16,
+        hits: 1, clicks: 2, accuracy: 0.5, rtAvg: 250,
+      }],
+      summary: { accuracy: 0.5, rtAvg: 250 },
+    });
+    expectText(root, ["总体准确率 50%", "命中平均反应 250 ms"]);
+  });
+
+  it("stats shows filter chips, accessible trend values and rounds table", () => {
+    const root = statsScreen({
+      range: "7d",
       totalRounds: 12,
       earliestLabel: "12-01",
       rounds: [
@@ -209,7 +245,6 @@ describe("screens", () => {
       "全部",
       "7 天",
       "30 天",
-      "趋势图占位",
       "准确率（%）与平均反应时间（ms）",
       "时间",
       "模式",
@@ -229,10 +264,83 @@ describe("screens", () => {
       "86.6%",
       "342 ms",
       "+2.1%",
-      "共 12 局",
+      "共 2 局",
       "最早 12-01",
       "清空历史",
     ]);
+    const svg = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.tag === "div" && node.props?.class === "card stats-chart",
+    )?.children?.find((node): node is VNode => typeof node !== "string" && node.tag === "svg");
+    expect(svg?.props?.role).toBe("img");
+    expect(textOf(svg!)).toContain("12-11 20:31：准确率 86.6%，平均反应 342 ms");
+    const accuracy = svg?.children?.filter(
+      (node): node is VNode => typeof node !== "string" && node.props?.["data-series"] === "accuracy",
+    );
+    const reaction = svg?.children?.filter(
+      (node): node is VNode => typeof node !== "string" && node.props?.["data-series"] === "reaction",
+    );
+    expect(accuracy?.find((node) => node.tag === "line")?.props).toMatchObject({
+      x1: 20, y1: 21.68, x2: 300, y2: 20.72,
+    });
+    expect(reaction?.find((node) => node.tag === "line")?.props).toMatchObject({
+      x1: 20, y1: 10, x2: 300, y2: 12.05,
+    });
+  });
+
+  it("stats single sample plots a point without a line and skips missing reaction data", () => {
+    const root = statsScreen({
+      range: "7d",
+      rounds: [{
+        startedAtLabel: "12-12 12:00",
+        durationSec: 60,
+        radiusPx: 16,
+        hits: 0,
+        clicks: 2,
+        accuracy: 0,
+        rtAvg: null,
+      }],
+    });
+    const chart = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "card stats-chart",
+    );
+    const svg = chart?.children?.find((node): node is VNode => typeof node !== "string" && node.tag === "svg");
+    expect(svg?.children?.filter((node) => typeof node !== "string" && node.tag === "line" && node.props?.["data-series"])).toHaveLength(0);
+    expect(svg?.children?.filter((node) => typeof node !== "string" && node.tag === "circle" && node.props?.["data-series"] === "accuracy")).toHaveLength(1);
+    expect(textOf(chart!)).toContain("无反应时间数据");
+    expect(textOf(root)).toContain("0%");
+    expect(textOf(root)).not.toContain("趋势图占位");
+  });
+
+  it("stats unknown legacy accuracy shows a gap instead of a zero", () => {
+    const row = (label: string, accuracy: number | null) => ({
+      startedAtLabel: label, durationSec: 60, radiusPx: 16, hits: 0,
+      clicks: 0, accuracy, rtAvg: null,
+    });
+    const root = statsScreen({
+      range: "all",
+      rounds: [row("12-12", 0.75), row("12-11", null), row("12-10", 0.5)],
+    });
+    const chart = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "card stats-chart",
+    );
+    const svg = chart?.children?.find((node): node is VNode => typeof node !== "string" && node.tag === "svg");
+    expect(svg?.children?.filter((node) => typeof node !== "string" && node.tag === "line" && node.props?.["data-series"] === "accuracy")).toHaveLength(0);
+    expect(svg?.children?.filter((node) => typeof node !== "string" && node.tag === "circle" && node.props?.["data-series"] === "accuracy")).toHaveLength(2);
+    expect(textOf(root)).toContain("12-11");
+    expect(textOf(root)).toContain("—");
+    expect(textOf(svg!)).toContain("12-11：准确率 —");
+  });
+
+  it("stats distinguishes an empty range from no history", () => {
+    const root = statsScreen({ range: "7d", rounds: [], totalRounds: 3 });
+    expectText(root, ["该时间范围内没有训练记录", "查看全部"]);
+    const empty = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "empty",
+    );
+    expect(empty?.children?.some(
+      (node) => typeof node !== "string" && node.props?.["data-action"] === "filter-all",
+    )).toBe(true);
+    expect(root.children?.some((node) => typeof node !== "string" && node.props?.class === "card stats-chart")).toBe(false);
   });
 
   it("stats empty state guides without an empty chart", () => {

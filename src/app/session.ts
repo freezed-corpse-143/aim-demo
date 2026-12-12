@@ -344,10 +344,10 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     hits.push({
       x: crosshair.x / canvas.w,
       y: crosshair.y / canvas.h,
-      rt: age,
+      rt: Math.max(1, Math.round(age)),
       targetId: view.id,
       targetSpecId: view.specId,
-      tMs: elapsedMs,
+      tMs: Math.round(elapsedMs),
     });
     recorder?.event({
       t: elapsedMs,

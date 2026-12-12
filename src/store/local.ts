@@ -35,6 +35,11 @@ export const STORAGE_KEYS = {
 /** 对局历史封顶，超出时丢弃最旧（数组尾部）。 */
 export const ROUND_CAP = 200;
 
+/** 清除本应用元数据，不碰同源其它应用的键。 */
+export function clearLocalData(storage: StorageLike): void {
+  for (const key of Object.values(STORAGE_KEYS)) storage.removeItem(key);
+}
+
 function createValueStore<T>(
   storage: StorageLike,
   key: string,
@@ -99,7 +104,8 @@ function createRoundStore(storage: StorageLike): RoundStore {
       writeJson(storage, STORAGE_KEYS.rounds, rounds.slice(0, ROUND_CAP));
     },
     async clear() {
-      writeJson(storage, STORAGE_KEYS.rounds, []);
+      // 删除是用户明确请求的操作，写失败必须可见；普通对局写入仍保持容错。
+      storage.setItem(STORAGE_KEYS.rounds, "[]");
     },
   };
 }

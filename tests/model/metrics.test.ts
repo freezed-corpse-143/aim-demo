@@ -74,6 +74,26 @@ describe("computeStats", () => {
     expect(s.rtP90).toBeNull();
   });
 
+  it("到期漏球进入分母，且空枪仍只由点击计算", () => {
+    const s = computeStats(makeRound({
+      clicks: 2,
+      misses: 2,
+      hits: [{ x: 0.5, y: 0.5, rt: 200 }],
+    }));
+    expect(s.accuracy).toBe(0.25);
+    expect(s.empty).toBe(1);
+  });
+
+  it("旧局可能有到期漏球但未记录数量时不伪造准确率", () => {
+    const old = makeRound({
+      spawner: { ...spawner, targets: [{ ...defaultTarget(), lifetimeMs: 100, countsAsMiss: true }] },
+      clicks: 2,
+      hits: [{ x: 0.5, y: 0.5, rt: 200 }],
+    });
+    expect(computeStats(old).accuracy).toBeNull();
+    expect(summarize([old]).accuracy).toBeNull();
+  });
+
   it("常规统计：accuracy、avg/min/max、empty", () => {
     const s = computeStats(
       makeRound({
@@ -108,6 +128,12 @@ describe("computeStats", () => {
 });
 
 describe("summarize", () => {
+  it("跨局准确率合计点击和到期漏球", () => {
+    const a = makeRound({ clicks: 2, misses: 1, hits: [{ x: 0.5, y: 0.5, rt: 100 }] });
+    const b = makeRound({ clicks: 1, misses: 0, hits: [{ x: 0.5, y: 0.5, rt: 200 }] });
+    expect(summarize([a, b]).accuracy).toBe(0.5);
+  });
+
   it("空数组返回 count 0 与 null", () => {
     expect(summarize([])).toEqual({ count: 0, accuracy: null, rtAvg: null });
   });

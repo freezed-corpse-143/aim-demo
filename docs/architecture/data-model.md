@@ -81,6 +81,7 @@ interface Round {
   hitFxId: string;
   logId: string | null;  // IndexedDB.logs 的键；null = 未采样或写入失败
   clicks: number;        // 总点击数（含空枪）
+  misses?: number | null;// 到期漏球；旧局缺失时可能无法还原，null = 未知
   hits: Hit[];           // 按时间顺序
 }
 
@@ -153,7 +154,7 @@ interface Meta {
 |---|---|
 | 命中数 | `hits.length` |
 | 空枪数 | `clicks - hits.length` |
-| 准确率 | `clicks === 0 ? 0 : hits.length / clicks` |
+| 准确率 | `hits.length / (clicks + misses)`；分母 0 → 0，旧局可能有到期漏球但计数未知 → `null`（UI 为 `—`） |
 | 平均反应 | `mean(hits[].rt)`，0 样本 → `null` |
 | 最快 / 最慢 | `min/max(hits[].rt)`，0 样本 → `null` |
 | P90 反应 | 排序后第 `ceil(0.9·n)-1` 个 |
@@ -166,11 +167,11 @@ interface Meta {
 
 1. `0 ≤ hits[i].x ≤ 1`，`0 ≤ hits[i].y ≤ 1`
 2. `hits[i].rt` 为整数且 `0 < rt ≤ 60000`
-3. `0 ≤ hits.length ≤ clicks`
+3. `0 ≤ hits.length ≤ clicks`；`misses` 有值时为非负整数
 4. `durationMs > 0` 且 `durationMs ≤ (params.durationSec + 5) * 1000`
 5. `startedAt` 可被 `Date.parse` 解析；`id` 以 `startedAt` 的毫秒数开头
 6. `params` 各字段落在第 2 节区间内
-7. `hits[]` 按 `rt` 的累计时间单调递增——不强存时间戳，靠数组顺序表达
+7. `hits[]` 保持发生顺序；有 `tMs` 时按局内时间戳非递减，`rt` 是每个目标独立计算的反应时间，不要求单调
 8. 同一 `id` 在 `rounds[]` 中唯一
 9. `spawner.targets` 非空、`id` 两两不同、`weight > 0`、`lifetimeMs >= armedMs`
 10. `hits[i].targetSpecId` 若存在，必须能在 `spawner.targets[].id` 中找到
@@ -236,6 +237,7 @@ interface Meta {
   "hitFxId": "fx_standard",
   "logId": "1797021060000-1a2b",
   "clicks": 97,
+  "misses": 0,
   "hits": [
     { "x": 0.426, "y": 0.338, "rt": 312 },
     { "x": 0.611, "y": 0.502, "rt": 288 },
@@ -259,6 +261,7 @@ stateDiagram-v2
 
 ## 8. 迁移
 
+- 对现有 schemaVersion 1 记录补充可选 `misses`：有有效数字则保留；旧局不可能产生到期漏球则补 0；旧局靶点配置可能产生到期漏球但未记录数量则保留 `null`，历史准确率显示 `—`。不捏造漏球值。
 - `schemaVersion` 整数，逐版本递增。
 - 读取时若版本低于当前：就地迁移对象后写回；高于当前：只读展示并标记「需更新应用」，不覆盖。
 - 迁移函数集中在 `migrations.ts`，每个版本一个纯函数 `(old) => new`，不依赖 DOM。

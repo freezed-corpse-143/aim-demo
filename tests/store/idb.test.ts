@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createAssetStore,
   createLogStore,
+  clearBinaryData,
   openDb,
   STORE_ASSETS,
   STORE_LOGS,
@@ -21,6 +22,19 @@ describe("idb · openDb", () => {
     const tx = db.transaction(STORE_LOGS, "readonly");
     expect(tx.objectStore(STORE_LOGS).keyPath).toBe("roundId");
     expect(Array.from(tx.objectStore(STORE_LOGS).indexNames)).toContain("seq");
+  });
+});
+
+describe("idb · full reset", () => {
+  it("deletes assets and logs in one transaction", async () => {
+    const db = await freshDb();
+    const assets = createAssetStore(db);
+    const logs = createLogStore(db);
+    await assets.put("sound", new Blob(["sound"], { type: "audio/wav" }));
+    await logs.put("round", new Uint8Array([1]).buffer);
+    await clearBinaryData(db);
+    expect(await assets.get("sound")).toBeNull();
+    expect(await logs.get("round")).toBeNull();
   });
 });
 

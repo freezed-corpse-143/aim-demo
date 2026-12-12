@@ -92,6 +92,7 @@ export function buildRound(input: RoundBuildInput): RoundBuild {
     hitFxId: input.settings.hitFxId,
     logId: null,
     clicks: input.result.clicks,
+    misses: input.result.misses,
     hits: input.result.hits,
   };
 

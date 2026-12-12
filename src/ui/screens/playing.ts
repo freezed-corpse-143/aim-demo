@@ -9,6 +9,8 @@ export interface PlayingModel {
   timeLabel: string;
   /** 3-2-1 倒数；null 表示已开始计时 */
   countdown: number | null;
+  /** 音频未解锁时给用户明确的静音原因。 */
+  audioNotice?: string;
 }
 
 const pct = (value: number): string => {
@@ -50,6 +52,7 @@ export function playingScreen(m: PlayingModel): VNode {
       "footer",
       { class: "playfield__foot" },
       h("span", { class: "note" }, "点击画面锁定指针"),
+      h("span", { class: "note", "data-hud": "audio", "aria-live": "polite" }, m.audioNotice ?? ""),
       h("span", { class: "note" }, "Esc 暂停"),
     ),
   );

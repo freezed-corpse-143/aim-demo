@@ -74,6 +74,8 @@ export interface Round {
   hitFxId: string;
   logId: string | null;
   clicks: number;
+  /** 到期漏球数；旧记录可缺失，null 表示无法由旧记录还原。 */
+  misses?: number | null;
   hits: Hit[];
 }
 
@@ -381,12 +383,15 @@ export interface BehaviorStats {
   avgDistanceToTargetPx: number | null;
 }
 
+/** 历史视图的时间范围。 */
+export type StatsRange = "all" | "7d" | "30d";
+
 export interface RoundStats {
   hits: number;
   clicks: number;
   empty: number;
-  /** 0–1；clicks 为 0 时按 0 计 */
-  accuracy: number;
+  /** 0–1；缺失旧局漏球数时为 null，不伪造历史准确率。 */
+  accuracy: number | null;
   rtAvg: number | null;
   rtMin: number | null;
   rtMax: number | null;
