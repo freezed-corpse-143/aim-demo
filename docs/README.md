@@ -12,6 +12,7 @@
 | | [`tech-stack.md`](architecture/tech-stack.md) | 选型决策、目录、性能预算、spike 结果 | 引入依赖/排性能 |
 | `development/` | [`roadmap.md`](development/roadmap.md) | 里程碑、当前焦点、证据、下一步 | **每次开工先读** |
 | | [`agent-workflow.md`](development/agent-workflow.md) | 角色、通信拓扑、切片所有权、门禁 | 派活/并行前 |
+| | [`agent-registry.md`](development/agent-registry.md) | 内置 Agent 的真实定义、角色映射、通信原语 | 派活/写简报前 |
 
 ## 事实来源
 

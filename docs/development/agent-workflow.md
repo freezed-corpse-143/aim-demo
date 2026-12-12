@@ -1,18 +1,20 @@
 # Agent 工作流
 
 > 适用：本仓库的功能切片推进。目标、进度仍在 [`roadmap.md`](roadmap.md)；分层与门禁见 [`../工程规范.md`](../工程规范.md)。
+> Agent 的真实定义（工具、模型、阻塞性）与通信原语见 [`agent-registry.md`](agent-registry.md)。
 
 ## 1. 结论：不要固定「开发 / 测试 / 审计」三班人
 
 按角色常驻三个 Agent，在当前规模（<1k 行、单人维护）会带来三份重复上下文、三次读仓库、以及"测试 Agent 等实现 Agent"的空转。**按切片分配角色**更合适：
 
-| 角色 | 何时存在 | 写权限 | 核心职责 |
-|---|---|---|---|
-| Orchestrator（我） | 始终 | 只做集成提交 | 拆切片、写简报、合并、更新 roadmap、最终验收 |
-| Implementer | 每个切片一个 | 独立 checkout 内可写 | 实现 + 同步单测 + 自检 |
-| Verifier | 每个切片一个（新上下文） | 只读 + 可加验收测试 | 独立复跑、边界/反向用例、给 PASS/FAIL |
-| Auditor | 里程碑边界 | 只读 | 全仓一致性：文档/代码/规范/安全 |
-| Scout | 按需 | 只读 | 陌生区域调研，产出压缩上下文 |
+| 角色 | Agent | 何时存在 | 写权限 | 核心职责 |
+|---|---|---|---|---|
+| Orchestrator | 主会话 | 始终 | 只做集成提交 | 拆切片、写简报、合并、更新 roadmap、最终验收 |
+| Implementer | `task` | 每个切片一个 | 自有文件可写 | 实现 + 同步单测 + 自检 |
+| Verifier（验收测试） | `task`（新上下文） | 每个切片一个 | 只写 `tests/acceptance/**` | 按简报写独立验收用例，不改 `src` |
+| Verifier（复核） | `reviewer` | 每个切片一个 | 只读 | 复跑、边界检查、PASS/FAIL + 证据 |
+| Auditor | `reviewer`（+`security-reviewer`） | 里程碑边界 | 只读 | 文档/代码/规范/安全一致性 |
+| Scout | `scout` | 按需 | 只读 | 陌生区域调研，压缩上下文 |
 
 **测试不是独立 Agent 的默认职责**：实现者写自己模块的单测；Verifier 写的是**独立验收测试**，只依据简报与契约，不看实现者的推理过程。两者都缺，才算真验证。
 
@@ -42,7 +44,8 @@ flowchart TD
 
 - **只有 Orchestrator 能合并**；worker 之间不直接改对方文件。
 - Worker 不互相聊天。需要对方信息时，由 Orchestrator 转述或补进简报；确需直连时用一次阻塞 `ask`，并把结论回传 Orchestrator。
-- 共享黑板只有三样：`git` 提交、`roadmap.md`、任务简报（`local://` 或 `agent://`）。不靠聊天记录传递状态。
+- 共享黑板只有三样：`git` 提交、`roadmap.md`、任务简报（`local://brief-<slice>.md`）。不靠聊天记录传递状态。
+- 通信走真实原语：`task` 批量派活（`context` 放共享契约、`task` 放切片细节）→ `wait`/自动投递 → `agent://<name>` 读回执或发追问 → `history://<id>` 复盘。广播 `agent://all` 默认禁用。
 - 并行上限 2 个 Implementer：本仓库的文件边界足够清楚（`game/`、`render/`、`audio/`、`app/`），再多就会在 `types.ts` 与 `main.ts` 上撞车。
 
 ## 3. 切片与文件所有权
@@ -88,7 +91,7 @@ Auditor 输出：按严重度排序的发现，每条带 `file:line` 与规范�
 |---|---|---|
 | G0 | Orchestrator | 简报含验收条件与文件边界；契约已存在 |
 | G1 | Implementer | `tsc` 0 错；本区域测试通过；自检清单完成 |
-| G2 | Verifier | 独立复跑通过；简报中点名的边界逐条执行；无"测试只回声实现" |
+| G2 | Verifier（`task` 写用例 + `reviewer` 复核） | 独立复跑通过；简报中点名的边界逐条执行；无"测试只回声实现" |
 | G3 | Orchestrator | 全量 `vitest` + 受影响区域浏览器实跑（UI）+ 合并 |
 | G4 | Auditor | 里程碑处：文档↔代码一致、无越界依赖、无未声明的不变量 |
 
@@ -96,15 +99,17 @@ G2 失败 → 回 Implementer 同一切片修正，重新交 G2；连续两次�
 
 ## 6. 角色分配（本仓库）
 
-| 工作 | 分配 |
-|---|---|
-| 拆切片、写简报、合并、roadmap | Orchestrator |
-| 实现 + 单测 | `task` 子代理（全工具，独立 checkout） |
-| 独立验收 | `reviewer`（只读 + bash 复跑），必要时 `security-reviewer` |
-| 陌生区域调研 | `scout` |
-| 里程碑审计 | `reviewer` 或 `auditor` 只读，在 tag/HEAD 上跑 |
+| 工作 | 分配 | 备注 |
+|---|---|---|
+| 拆切片、写简报、合并、roadmap | 主会话 | 唯一写 roadmap 的人 |
+| 实现 + 单测 | `task` | 每个切片一个新上下文；只改拥有文件 |
+| 独立验收测试 | `task`（Verifier） | 只写 `tests/acceptance/**`，不看实现过程 |
+| 复核与裁决 | `reviewer` | 只读；可跑 `tsc`/`vitest`；不改代码 |
+| 安全抽查 | `security-reviewer` | 存储、导入、脚本沙箱相关切片追加 |
+| 陌生区域调研 | `scout` | 已知文件直接读，不派 scout |
+| 里程碑审计 | `reviewer`（+`security-reviewer`） | 在 HEAD/tag 上只读 |
 
-不引入"测试 Agent 常驻"。Verifier 与 Implementer 使用**不同上下文**，且 Verifier 只拿到简报 + commit，不拿实现过程。
+不引入「测试 Agent 常驻」。Verifier 与 Implementer 使用**不同上下文**，且 Verifier 只拿到简报 + commit，不拿实现过程。
 
 ## 7. 失败模式与对策
 
