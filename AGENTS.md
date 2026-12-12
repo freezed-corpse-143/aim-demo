@@ -4,6 +4,7 @@
 
 - [`docs/development/roadmap.md`](docs/development/roadmap.md) 是目标、状态与证据的**唯一事实来源**。开工前先读它的「当前焦点」和「下一步」。
 - 流程、分层、测试与门禁规则见 [`docs/工程规范.md`](docs/工程规范.md)；文档目录见 [`docs/README.md`](docs/README.md)。
+- 多 Agent 协作按 [`docs/development/agent-workflow.md`](docs/development/agent-workflow.md)：按切片配角色，不常驻开发/测试/审计三班人；只有 Orchestrator 合并与写 roadmap。
 - 每次改动完成、每次提交前，更新 roadmap 的：里程碑状态、证据、下一步。
 - 不要新建 `TODO.md`、`progress.md`、`plan.md`；需要记录就改 roadmap 的变更记录。
 

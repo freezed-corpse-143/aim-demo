@@ -172,6 +172,7 @@
 | 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
 | 性能基线 | ⬜ | `tests/perf` 阈值门禁 |
 | 版本单一来源 | ⬜ | 运行时读 `package.json`，移除硬编码 `0.0.1` |
+| Agent 协作流程 | ✅ | [`agent-workflow.md`](agent-workflow.md)：按切片派角色，星型拓扑，G0–G4 门禁 |
 
 ## 11. 变更记录
 
@@ -180,3 +181,4 @@
 | 2026-12-11 | 建立本文件；汇总 M0–M15 状态与证据；标记 M9 为当前焦点 |
 | 2026-12-11 | M9 拆为 M9a（靶点属性模型，完成）与 M9b（会话核心）；Hit 增加 targetId/targetSpecId/tMs |
 | 2026-12-12 | 新增 `docs/工程规范.md`；文档重组为 requirements/design/architecture/development；新增 M16 与设计文档；根 README |
+| 2026-12-12 | 新增 `docs/development/agent-workflow.md`：按切片配角色，定义通信拓扑与门禁 |
