@@ -6,6 +6,7 @@
 
 import type {
   Calibration,
+  CrosshairPreset,
   Hit,
   Round,
   RoundParams,
@@ -40,6 +41,25 @@ const oneOf = <T extends string | number>(
   allowed: readonly T[],
   def: T,
 ): T => (allowed.includes(v as T) ? (v as T) : def);
+
+/** 默认准星：4 段内线 + 外框 + 中心点，青色的 Valorant 风格。 */
+export function defaultCrosshair(): CrosshairPreset {
+  return {
+    schemaVersion: 1,
+    id: "ch_standard_cyan",
+    name: "标准 · 青色",
+    color: "#22d3ee",
+    scaleWithResolution: true,
+    outline: { enabled: true, thicknessPx: 1, opacity: 0.9 },
+    dot: { visible: true, thicknessPx: 2, opacity: 1 },
+    inner: { visible: true, segments: 4, lengthPx: 6, thicknessPx: 2, offsetPx: 4, opacity: 1, rotationDeg: 0 },
+    outer: { visible: true, segments: 4, lengthPx: 4, thicknessPx: 2, offsetPx: 12, opacity: 0.8, rotationDeg: 0 },
+    error: {
+      movement: { enabled: false, multiplierPxPerPx: 0 },
+      firing: { enabled: false, multiplierPxPerPx: 0 },
+    },
+  };
+}
 
 /** 训练参数默认值；与 Setup 屏的「恢复默认参数」一致。 */
 export function defaultTraining(): RoundParams {

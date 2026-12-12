@@ -1,7 +1,25 @@
-import type { Round, RoundParams, RoundStats, VNode } from "./model/types";
+import type {
+  Clock,
+  RenderFrame,
+  RenderHud,
+  Renderer,
+  Round,
+  RoundParams,
+  RoundStats,
+  SessionConfig,
+  SessionController,
+  SessionResult,
+  VNode,
+} from "./model/types";
 import { computeStats } from "./model/metrics";
+import { mulberry32 } from "./model/prng";
 import { createLocalStore, STORAGE_KEYS } from "./store/local";
+import { defaultCrosshair } from "./store/migrations";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
+import { buildRound, spawnerFromParams } from "./app/round";
+import { createSession } from "./app/session";
+import { createCanvasRenderer } from "./render/canvas";
+import { createPointerInput, type PointerInput } from "./game/input";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
@@ -20,8 +38,18 @@ const store = createLocalStore(window.localStorage);
 let config: ConfigStore;
 let rounds: Round[] = [];
 
-/** 训练会话尚未接入生成器与命中判定，先保留最小状态给 HUD/暂停使用。 */
-const session = { hits: 0, clicks: 0, totalMs: 60_000 };
+const rafClock: Clock = {
+  now: () => performance.now(),
+  requestFrame: (cb) => requestAnimationFrame(cb),
+  cancelFrame: (handle) => cancelAnimationFrame(handle),
+};
+
+let activeSession: SessionController | null = null;
+let activeConfig: SessionConfig | null = null;
+let activeInput: PointerInput | null = null;
+let activeRenderer: Renderer | null = null;
+let lastFrame: RenderFrame | null = null;
+let lastPainted: RouteId | null = null;
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -34,6 +62,11 @@ function formatWhen(iso: string): string {
 function formatClock(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
   return `${two(Math.floor(total / 60))}:${two(total % 60)}`;
+}
+
+function formatPct(value: number): string {
+  const n = value * 100;
+  return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
 }
 
 const PRESET_LABEL: Record<string, string> = {
@@ -60,10 +93,25 @@ const EMPTY_STATS: RoundStats = {
   rtP90: null,
 };
 
+function hudNow(): RenderHud {
+  const snapshot = activeSession?.snapshot();
+  if (snapshot) return snapshot.frame.hud;
+  const training = config.snapshot().training;
+  return {
+    state: "idle",
+    remainingMs: training.durationSec * 1000,
+    countdown: 3,
+    hits: 0,
+    clicks: 0,
+    accuracy: 0,
+  };
+}
+
 function view(route: RouteId): VNode {
   const { settings: s, training: t } = config.snapshot();
   const last = rounds[0] ?? null;
   const p = last?.params;
+  const hud = hudNow();
 
   switch (route) {
     case "home":
@@ -96,18 +144,18 @@ function view(route: RouteId): VNode {
 
     case "playing":
       return playingScreen({
-        hits: session.hits,
-        clicks: session.clicks,
-        accuracy: session.clicks === 0 ? 0 : session.hits / session.clicks,
-        timeLabel: formatClock(session.totalMs),
-        countdown: 3,
+        hits: hud.hits,
+        clicks: hud.clicks,
+        accuracy: hud.accuracy,
+        timeLabel: formatClock(hud.remainingMs),
+        countdown: hud.countdown,
       });
 
     case "paused":
       return pausedScreen({
-        timeLabel: formatClock(session.totalMs),
-        hits: session.hits,
-        clicks: session.clicks,
+        timeLabel: formatClock(hud.remainingMs),
+        hits: hud.hits,
+        clicks: hud.clicks,
       });
 
     case "result":
@@ -138,7 +186,8 @@ function view(route: RouteId): VNode {
           };
         }),
         totalRounds: rounds.length,
-        earliestLabel: rounds.length > 0 ? formatWhen(rounds[rounds.length - 1]!.startedAt) : undefined,
+        earliestLabel:
+          rounds.length > 0 ? formatWhen(rounds[rounds.length - 1]!.startedAt) : undefined,
       });
 
     case "settings":
@@ -159,7 +208,7 @@ function view(route: RouteId): VNode {
         volume: s.audio.masterVolume,
         muted: s.audio.muted,
         storedRounds: rounds.length,
-        appVersion: "0.0.1",
+        appVersion: "0.1.0",
       });
   }
 }
@@ -176,24 +225,151 @@ const router = createRouter({
   },
 });
 
+function setHud(key: string, text: string): void {
+  const el = root.querySelector<HTMLElement>(`[data-hud="${key}"]`);
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function updateHud(hud: RenderHud): void {
+  setHud("hits", `命中 ${hud.hits}`);
+  setHud("clicks", `点击 ${hud.clicks}`);
+  setHud("timer", formatClock(hud.remainingMs));
+  setHud("accuracy", `准确率 ${formatPct(hud.accuracy)}`);
+  setHud("countdown", hud.countdown == null ? "" : String(hud.countdown));
+}
+
+function detachView(): void {
+  activeInput?.dispose();
+  activeInput = null;
+  if (document.pointerLockElement) document.exitPointerLock();
+  activeRenderer?.dispose();
+  activeRenderer = null;
+}
+
+function attachView(canvas: HTMLCanvasElement): void {
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(320, Math.round(rect.width) || 1440);
+  const h = Math.max(240, Math.round(rect.height) || 900);
+  activeRenderer = createCanvasRenderer(canvas, {
+    crosshair: defaultCrosshair(),
+    background: "#111111",
+  });
+  activeRenderer.resize(w, h);
+  activeInput = createPointerInput(canvas, {
+    moveBy: (dx, dy) => activeSession?.moveBy(dx, dy),
+    click: () => {
+      activeSession?.click();
+    },
+    pause: () => pauseFromLock(),
+    lockFailed: () => {
+      const note = root.querySelector<HTMLElement>(".playfield__foot .note");
+      if (note) note.textContent = "指针锁定失败：点击画面重试";
+    },
+  });
+  if (lastFrame) activeRenderer.render(lastFrame);
+}
+
+function pauseFromLock(): void {
+  if (router.current() !== "playing") return;
+  activeSession?.pause();
+  router.navigate("paused");
+}
+
+function disposeSession(): void {
+  detachView();
+  activeSession?.dispose();
+  activeSession = null;
+  activeConfig = null;
+  lastFrame = null;
+}
+
+async function finishRound(result: SessionResult): Promise<void> {
+  const session = activeConfig;
+  if (!session) return;
+  const { settings } = config.snapshot();
+  const canvas = {
+    w: session.canvas.w,
+    h: session.canvas.h,
+    dpr: window.devicePixelRatio || 1,
+  };
+  const { round, issues } = buildRound({ result, session, settings, canvas });
+  if (issues.length === 0) await store.rounds.add(round);
+  rounds = await store.rounds.list();
+  disposeSession();
+  router.navigate("result");
+}
+
+function mountSession(): void {
+  const canvas = root.querySelector<HTMLCanvasElement>("canvas.play-canvas");
+  if (!canvas) return;
+
+  if (activeSession) {
+    if (activeSession.snapshot().state === "paused") activeSession.resume();
+    attachView(canvas);
+    return;
+  }
+
+  const { training } = config.snapshot();
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+  const rect = canvas.getBoundingClientRect();
+  const sessionConfig: SessionConfig = {
+    durationMs: training.durationSec * 1000,
+    countdownMs: 3000,
+    canvas: {
+      w: Math.max(320, Math.round(rect.width) || 1440),
+      h: Math.max(240, Math.round(rect.height) || 900),
+    },
+    params: training,
+    spawner: spawnerFromParams(training, seed),
+    seed,
+  };
+
+  activeConfig = sessionConfig;
+  activeSession = createSession(
+    {
+      clock: rafClock,
+      rng: mulberry32(seed),
+      onFrame: (frame) => {
+        lastFrame = frame;
+        activeRenderer?.render(frame);
+        updateHud(frame.hud);
+      },
+    },
+    sessionConfig,
+  );
+  activeSession.onEnd((result) => {
+    void finishRound(result);
+  });
+  attachView(canvas);
+  activeSession.start();
+}
+
 function paint(route: RouteId): void {
+  if (route === "playing" && lastPainted === "playing") return;
+  lastPainted = route;
+  detachView();
+  document.body.dataset.route = route;
   root.replaceChildren(render(view(route)));
+  if (route === "playing") mountSession();
+  else if (route !== "paused") disposeSession();
 }
 
 function applyAction(action: string): void {
   switch (action) {
     case "start":
-    case "resume":
     case "restart":
     case "replay":
-      session.hits = 0;
-      session.clicks = 0;
+      disposeSession();
+      router.navigate("playing");
+      return;
+    case "resume":
       router.navigate("playing");
       return;
     case "setup":
       router.navigate("setup");
       return;
     case "quit":
+      disposeSession();
       router.navigate("home");
       return;
     case "reset":
@@ -268,15 +444,38 @@ async function boot(): Promise<void> {
   });
 
   root.addEventListener("change", (event) => {
-    const el = (event.target as HTMLElement | null)?.closest<HTMLInputElement>("[data-setting],[data-training]");
+    const el = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
+      "[data-setting],[data-training]",
+    );
     if (el) applyControl(el);
+  });
+
+  let blurTimer: number | null = null;
+  window.addEventListener("blur", () => {
+    if (router.current() !== "playing") return;
+    blurTimer = window.setTimeout(() => {
+      blurTimer = null;
+      if (router.current() !== "playing") return;
+      activeSession?.pause();
+      router.navigate("paused");
+    }, 3000);
+  });
+  window.addEventListener("focus", () => {
+    if (blurTimer !== null) {
+      window.clearTimeout(blurTimer);
+      blurTimer = null;
+    }
   });
 
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     const current = router.current();
-    if (current === "playing") router.navigate("paused");
-    else if (current === "paused") router.navigate("playing");
+    if (current === "playing") {
+      activeSession?.pause();
+      router.navigate("paused");
+    } else if (current === "paused") {
+      router.navigate("playing");
+    }
   });
 
   const fileInput = document.getElementById("config-file") as HTMLInputElement | null;

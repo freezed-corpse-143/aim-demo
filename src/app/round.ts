@@ -1,0 +1,96 @@
+import type {
+  Round,
+  RoundParams,
+  SessionConfig,
+  SessionResult,
+  Settings,
+  SpawnerConfig,
+  TargetSpec,
+  ValidationIssue,
+} from "../model/types";
+import { validateRound } from "../model/validate";
+import { defaultTarget } from "../store/migrations";
+
+const SPAWNER_ID = "sp_from_params";
+
+/** 把 UI 的训练参数翻译成一份单靶点生成器快照。 */
+export function spawnerFromParams(params: RoundParams, seed: number): SpawnerConfig {
+  const target: TargetSpec = { ...defaultTarget(), radiusPx: params.radiusPx };
+  return {
+    schemaVersion: 1,
+    id: SPAWNER_ID,
+    name: "由训练参数生成",
+    timing: {
+      mode: "afterHit",
+      delayMs: params.refreshDelayMs,
+      jitterMs: 0,
+      intervalMs: 0,
+      maxAlive: 1,
+    },
+    lifetime: { ms: null, countsAsMiss: false },
+    placement: {
+      strategy: "uniform",
+      region: { cx: 0.5, cy: 0.5, w: params.areaW, h: params.areaH },
+      minDistancePx: 0,
+    },
+    size: { radiusPx: params.radiusPx },
+    targetPick: "weighted",
+    targets: [target],
+    seed,
+  };
+}
+
+export interface RoundBuildInput {
+  result: SessionResult;
+  /** 开局时冻结的会话配置（含 spawner 快照与 seed）。 */
+  session: SessionConfig;
+  settings: Settings;
+  canvas: { w: number; h: number; dpr: number };
+  /** 便于测试固定时间；默认当前时间。 */
+  startedAt?: string;
+  /** id 后缀，4 位 base36；默认取 seed。 */
+  suffix?: string;
+}
+
+export interface RoundBuild {
+  round: Round;
+  issues: ValidationIssue[];
+}
+
+/**
+ * 把一局结果组装成持久化记录并校验。
+ * 校验失败不抛错：调用方决定是否落库（当前实现拒绝写入并保留问题）。
+ */
+export function buildRound(input: RoundBuildInput): RoundBuild {
+  const startedAt = input.startedAt ?? new Date().toISOString();
+  const startedMs = Date.parse(startedAt);
+  const suffix =
+    input.suffix ??
+    (input.result.seed >>> 0).toString(36).padStart(4, "0").slice(-4);
+
+  const round: Round = {
+    id: `${startedMs}-${suffix}`,
+    schemaVersion: 1,
+    mode: "balls",
+    startedAt,
+    durationMs: input.result.durationMs,
+    params: input.session.params,
+    canvas: input.canvas,
+    input: {
+      sensitivity: input.settings.sensitivity,
+      dpi: input.settings.dpi,
+      yawPerCountDeg: input.settings.yawPerCountDeg,
+    },
+    calibration: input.settings.calibration,
+    seed: input.session.seed,
+    crosshairId: input.settings.crosshairId,
+    spawner: input.session.spawner,
+    hitSoundPackId: input.settings.hitSoundPackId,
+    hitFxId: input.settings.hitFxId,
+    logId: null,
+    clicks: input.result.clicks,
+    hits: input.result.hits,
+  };
+
+  return { round, issues: validateRound(round) };
+}

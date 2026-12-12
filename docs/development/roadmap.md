@@ -10,7 +10,7 @@
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元测试 | **159 通过 / 17 文件** | `./node_modules/.bin/vitest run` |
+| 单元测试 | **170 通过 / 19 文件** | `./node_modules/.bin/vitest run` |
 | 浏览器冒烟 | 14 次路由跳转全通过；配置跨标签页热更新通过 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -20,9 +20,9 @@
 |---|---|---|
 | 计算层 | `vitest run tests/model` | 54 |
 | 存储层 | `vitest run tests/store` | 21 |
-| 时序/输入 | `vitest run tests/game` | 9 |
+| 时序/输入 | `vitest run tests/game` | 16 |
 | UI + 路由 | `vitest run tests/ui` | 22 |
-| 应用/会话 | `vitest run tests/app` | 38 |
+| 应用/会话 | `vitest run tests/app` | 42 |
 | 渲染 | `vitest run tests/render` | 15 |
 
 ## 1. 里程碑
@@ -41,7 +41,7 @@
 | M7 | 路由与应用外壳 | ✅ | 8 单测 + 浏览器 14 次跳转 |
 | M8 | 配置系统（文件→UI→编辑→写回→热更新） | ✅ | 10 单测 + 双标签页实测（§6） |
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
-| M9b | 训练会话核心 | 🟡 | S1 已合并（38 应用测试）；待 main 接线与落库；见 §2 |
+| M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
 | M10 | Canvas 渲染与准星/命中动效 | 🟡 | 最小渲染器已合并（15 测试 + 浏览器截图）；动效待做；见 §3 |
 | M11 | 音频（命中音导入 / 语音 / 总线） | ⬜ | 见 §4 |
 | M12 | 行为日志采样与持久化 | ⬜ | 见 §5 |
@@ -81,9 +81,15 @@ G1–G3 证据（2026-12-12）：
 - 浏览器证据：Vite + 真实 Chromium 渲染 800×600（DPR 1.5 → 1200×900），准星描边/内线/外线/点与目标圆位置正确。
 - 新增口径：`SessionResult.misses`；HUD 准确率分母 = `clicks + misses`。
 
-仍缺（M9b 未完成）：`main.ts` 未接 `createSession`/`createRenderer`；`rounds.add` 仍为 0 处调用；Pointer Lock 输入未接。
+S3 接线（2026-12-12）：
+- `main.ts`：`playing` 路由挂载 `createSession` + `createCanvasRenderer` + `createPointerInput`；每帧只改 HUD 文本，不重建 DOM；`onEnd` → `buildRound` → 校验 → `rounds.add` → 结算页。
+- `app/round.ts`：参数 → `SpawnerConfig` 快照；结果 → `Round`（含 seed/input/calibration/spawner），校验失败不落库。
+- `game/input.ts`：Pointer Lock（`unadjustedMovement` 失败回退）、未锁定时点击请求锁定、锁定后相对位移与点击、失锁暂停、双失败提示。
+- 失焦 3 秒自动暂停；`Esc` 暂停；`Result`/`Home` 出口销毁会话，未完成局不落库。
+- 浏览器证据：10 秒局（配置 10 s，倒计时 3 s）跑完，`aim:v0:rounds` 新增 1 条（`durationMs=10000`、`clicks=0`、`hits=0`、`spawner=sp_from_params`），结算页显示真实用户数据；失焦 3.2 s 后进入暂停，计时冻结在 `00:07` 不再变化。
+- 限制：自动化环境未授予 Pointer Lock（`document.pointerLockElement=null`），因此“真实鼠标命中”仍由单元测试覆盖；需真人手感验收。
 
-缺口证据：`rounds.add` 在 `src/` 中 0 处调用；`main.ts` 未 import `createSession`/`createCanvasRenderer`；`game/pointer.ts` 未接 Pointer Lock。
+旧缺口（S3 已关闭）：`rounds.add` 0 处调用、`main.ts` 未接会话、Pointer Lock 未接。
 
 ## 3. M10 渲染
 
@@ -128,15 +134,17 @@ G1–G3 证据（2026-12-12）：
 | 日志开销 | 同上：7200 样本 0.7 ms，14 B/样本 |
 | 路由 | 浏览器实跑 14 次跳转（home→stats→settings→setup→playing→paused→setup→playing→paused→playing→paused→home→result） |
 | 配置热更新 | 双标签页：A 写 0.77 → B 读到 0.77；B 写 0.33 → A 无刷新变 0.33 |
-| 测试 | `vitest run` 159 通过；分区域计数见 §0 |
-| 会话核心 | `tests/app` 38 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast |
+| 测试 | `vitest run` 170 通过；分区域计数见 §0 |
+| 会话核心 | `tests/app` 42 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast/结算组装 |
 | 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
+| 端到端 | 10 s 局落库 1 条（durationMs 10000，spawner sp_from_params）；失焦 3 s 后暂停且计时冻结 |
+| 输入 | `tests/game` 16 通过：原始增量回退、锁定判定、点击/暂停、锁失败提示 |
 
 ## 7. 需求追溯
 
 | 需求/能力 | 模型 | 代码 | 状态 |
 |---|---|---|---|
-| 点球规则与准确率口径 | requirements §4 | `app/session.ts`（v0 无超时；misses 已建模） | 🟡 待接线 |
+| 点球规则与准确率口径 | requirements §4 | `app/session.ts`（v0 无超时；misses 已建模） | ✅ |
 | 准星参数化图示 | runtime §1 | `render/crosshair.ts`（静态绘制） | 🟡 误差张开待做 |
 | 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts` | 🟡 有算法未接线 |
 | 移动轨迹动效 | runtime §3 | — | ⬜ |
@@ -150,14 +158,14 @@ G1–G3 证据（2026-12-12）：
 | 配置系统 | tech-stack §9 | `app/config.ts`、`main.ts` | ✅ |
 | 七屏 UI | requirements §3 | `ui/screens/*` | ✅ |
 | 路由 | — | `ui/router.ts` | ✅ |
-| 计时循环 | — | `game/loop.ts` | 🟡 未接线 |
-| 结算落库 | data-model §2 | — | ⬜ |
+| 计时循环 | — | `game/loop.ts` ← `app/session.ts` | ✅ |
+| 结算落库 | data-model §2 | `app/round.ts`、`main.ts`、`store.rounds.add` | ✅ |
 | 统计与趋势 | requirements §3 | `ui/screens/stats.ts` | 🟡 无数据/筛选 |
 | 校准流程 | runtime §2 | `model/calibration.ts` | 🟡 无 UI 流程 |
 
 ## 8. 下一步（按顺序）
 
-1. **S3 接线**：`main.ts` 用 `createSession` + `createCanvasRenderer` 驱动 `playing` 屏；结果组装 `Round` 并 `rounds.add`；Pointer Lock + `moveBy` + `click`。
+1. **真人手感验收**：Pointer Lock 下真实鼠标命中、`unadjustedMovement` 回退路径。
 2. **M10 动效**：误差张开、轨迹、命中动效、`prefers-reduced-motion`。
 3. **M12 日志采样**：`createSampler` → `RoundLog` → IndexedDB，`Round.logId` 落库。
 4. **M11 命中音**：最小音频总线 + 导入一个 wav。
@@ -201,3 +209,4 @@ G1–G3 证据（2026-12-12）：
 | 2026-12-12 | 新增 `docs/development/agent-workflow.md`：按切片配角色，定义通信拓扑与门禁 |
 | 2026-12-12 | 新增 `docs/development/agent-registry.md`：持久化 oh-my-pi 内置 Agent 定义、角色映射与通信原语；工作流改绑真实 Agent |
 | 2026-12-12 | 按 agent-workflow 派 S1/S2：合并会话核心与最小渲染器；复核 PASS 并修复 3 处缺陷；159 测试 |
+| 2026-12-12 | S3 接线完成：会话驱动 playing 屏、结算落库、失焦 3 s 暂停、锁失败提示；M9b 完成；170 测试 |

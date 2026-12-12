@@ -102,7 +102,7 @@ describe("screens", () => {
     });
 
     expectScreen(root, "playing");
-    expectText(root, ["命中 84", "点击 97", "准确率 86.6%", "00:37", "指针已锁定", "Esc 暂停"]);
+    expectText(root, ["命中 84", "点击 97", "准确率 86.6%", "00:37", "点击画面锁定指针", "Esc 暂停"]);
   });
 
   it("paused offers continue, restart, setup and quit", () => {

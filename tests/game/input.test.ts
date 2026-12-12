@@ -1,0 +1,136 @@
+import { describe, expect, it, vi } from "vitest";
+import { createPointerInput } from "../../src/game/input";
+
+/** 最小 DOM 替身：只实现 input.ts 用到的事件与指针锁定接口。 */
+function fakeEnvironment(lockBehaviour: "grant" | "reject" | "deny" = "grant") {
+  const surfaceListeners = new Map<string, Array<(event: unknown) => void>>();
+  const docListeners = new Map<string, Array<() => void>>();
+  const lockCalls: Array<{ unadjustedMovement?: boolean } | undefined> = [];
+
+  const surface = {
+    requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> {
+      lockCalls.push(options);
+      if (lockBehaviour === "deny") return Promise.reject(new Error("lock denied"));
+      if (lockBehaviour === "grant" || options === undefined) return Promise.resolve();
+      return Promise.reject(new Error("unadjusted rejected"));
+    },
+    addEventListener(type: string, fn: (event: unknown) => void): void {
+      const list = surfaceListeners.get(type) ?? [];
+      list.push(fn);
+      surfaceListeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: (event: unknown) => void): void {
+      surfaceListeners.set(type, (surfaceListeners.get(type) ?? []).filter((x) => x !== fn));
+    },
+  };
+
+  const doc = {
+    pointerLockElement: null as unknown,
+    addEventListener(type: string, fn: () => void): void {
+      const list = docListeners.get(type) ?? [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: () => void): void {
+      docListeners.set(type, (docListeners.get(type) ?? []).filter((x) => x !== fn));
+    },
+    exitPointerLock(): void {
+      doc.pointerLockElement = null;
+    },
+  };
+
+  const fireSurface = (type: string, event: unknown): void => {
+    for (const fn of surfaceListeners.get(type) ?? []) fn(event);
+  };
+  const fireDoc = (type: string): void => {
+    for (const fn of docListeners.get(type) ?? []) fn();
+  };
+
+  return {
+    surface,
+    doc,
+    lockCalls,
+    fireSurface,
+    fireDoc,
+    listenerCount: () =>
+      [...surfaceListeners.values()].reduce((n, l) => n + l.length, 0) +
+      [...docListeners.values()].reduce((n, l) => n + l.length, 0),
+  };
+}
+
+function makeInput(behaviour: "grant" | "reject" | "deny" = "grant") {
+  const env = fakeEnvironment(behaviour);
+  const targets = { moveBy: vi.fn(), click: vi.fn(), pause: vi.fn(), lockFailed: vi.fn() };
+  const input = createPointerInput(
+    env.surface as unknown as HTMLElement,
+    targets,
+    env.doc as unknown as Document,
+  );
+  return { env, targets, input };
+}
+
+const mouse = (over: Partial<MouseEvent>): MouseEvent => over as MouseEvent;
+
+describe("createPointerInput", () => {
+  it("先请求原始增量，被拒后回退普通锁定", async () => {
+    const { env, input } = makeInput("reject");
+    input.lock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(env.lockCalls[0]).toEqual({ unadjustedMovement: true });
+    expect(env.lockCalls[1]).toBeUndefined();
+  });
+
+  it("原始输入与普通锁定都失败时通知 UI", async () => {
+    const { targets, input } = makeInput("deny");
+    input.lock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(targets.lockFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("未锁定时移动不生效，锁定时按 movementX/Y 转发", () => {
+    const { env, targets } = makeInput();
+    env.fireSurface("mousemove", mouse({ movementX: 5, movementY: -3 }));
+    expect(targets.moveBy).not.toHaveBeenCalled();
+
+    env.doc.pointerLockElement = env.surface;
+    env.fireSurface("mousemove", mouse({ movementX: 5, movementY: -3 }));
+    expect(targets.moveBy).toHaveBeenCalledWith(5, -3);
+  });
+
+  it("未锁定时左键请求锁定不计点击；锁定后左键计点击", () => {
+    const { env, targets } = makeInput();
+    env.fireSurface("mousedown", mouse({ button: 0 }));
+    expect(targets.click).not.toHaveBeenCalled();
+    expect(env.lockCalls.length).toBe(1);
+
+    env.doc.pointerLockElement = env.surface;
+    env.fireSurface("mousedown", mouse({ button: 0 }));
+    expect(targets.click).toHaveBeenCalledTimes(1);
+  });
+
+  it("右键不触发点击", () => {
+    const { env, targets } = makeInput();
+    env.doc.pointerLockElement = env.surface;
+    env.fireSurface("mousedown", mouse({ button: 2 }));
+    expect(targets.click).not.toHaveBeenCalled();
+  });
+
+  it("指针锁丢失时触发暂停", () => {
+    const { env, targets } = makeInput();
+    env.doc.pointerLockElement = env.surface;
+    env.doc.pointerLockElement = null;
+    env.fireDoc("pointerlockchange");
+    expect(targets.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispose 移除全部监听", () => {
+    const { env, targets, input } = makeInput();
+    input.dispose();
+    expect(env.listenerCount()).toBe(0);
+    env.doc.pointerLockElement = env.surface;
+    env.fireSurface("mousedown", mouse({ button: 0 }));
+    expect(targets.click).not.toHaveBeenCalled();
+  });
+});

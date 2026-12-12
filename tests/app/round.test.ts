@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import { buildRound, spawnerFromParams } from "../../src/app/round";
+import type { SessionConfig, SessionResult, Settings } from "../../src/model/types";
+import { defaultSettings, defaultTraining } from "../../src/store/migrations";
+
+const STARTED_AT = "2026-12-12T10:00:00.000Z";
+const STARTED_MS = Date.parse(STARTED_AT);
+
+function settings(over: Partial<Settings> = {}): Settings {
+  return { ...defaultSettings(), ...over };
+}
+
+function sessionConfig(over: Partial<SessionConfig> = {}): SessionConfig {
+  const params = defaultTraining();
+  return {
+    durationMs: 60_000,
+    countdownMs: 3_000,
+    canvas: { w: 800, h: 600 },
+    params,
+    spawner: spawnerFromParams(params, 42),
+    seed: 42,
+    ...over,
+  };
+}
+
+const result: SessionResult = {
+  durationMs: 60_007,
+  hits: [{ x: 0.5, y: 0.25, rt: 200, targetId: "t1", targetSpecId: "t_standard", tMs: 200 }],
+  clicks: 3,
+  seed: 42,
+  targetsSeen: 2,
+  misses: 0,
+};
+
+describe("spawnerFromParams", () => {
+  it("把半径、区域、刷新延迟映射进生成器快照", () => {
+    const params = { ...defaultTraining(), radiusPx: 22, areaW: 0.5, areaH: 0.4, refreshDelayMs: 120 };
+    const spawner = spawnerFromParams(params, 7);
+    expect(spawner.timing.delayMs).toBe(120);
+    expect(spawner.placement.region).toEqual({ cx: 0.5, cy: 0.5, w: 0.5, h: 0.4 });
+    expect(spawner.targets[0]?.radiusPx).toBe(22);
+    expect(spawner.seed).toBe(7);
+  });
+});
+
+describe("buildRound", () => {
+  it("组装并通过校验", () => {
+    const { round, issues } = buildRound({
+      result,
+      session: sessionConfig(),
+      settings: settings({
+        sensitivity: 0.42,
+        dpi: 800,
+        yawPerCountDeg: 0.07,
+        crosshairId: "ch_standard_cyan",
+        hitSoundPackId: "hs_click",
+        hitFxId: "fx_standard",
+      }),
+      canvas: { w: 1440, h: 900, dpr: 1.5 },
+      startedAt: STARTED_AT,
+      suffix: "abcd",
+    });
+
+    expect(issues).toEqual([]);
+    expect(round.id).toBe(`${STARTED_MS}-abcd`);
+    expect(round.mode).toBe("balls");
+    expect(round.durationMs).toBe(60_007);
+    expect(round.seed).toBe(42);
+    expect(round.clicks).toBe(3);
+    expect(round.hits).toHaveLength(1);
+    expect(round.input).toEqual({ sensitivity: 0.42, dpi: 800, yawPerCountDeg: 0.07 });
+    expect(round.canvas).toEqual({ w: 1440, h: 900, dpr: 1.5 });
+    expect(round.spawner.id).toBe("sp_from_params");
+    expect(round.logId).toBeNull();
+  });
+
+  it("hits 多于 clicks 时返回校验问题而不是抛错", () => {
+    const { issues } = buildRound({
+      result: { ...result, clicks: 0, hits: result.hits },
+      session: sessionConfig(),
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(issues.length).toBeGreaterThan(0);
+  });
+
+  it("校准结果随局快照", () => {
+    const calibration = {
+      schemaVersion: 1 as const,
+      method: "swipe360" as const,
+      pxPer360: 12_252,
+      dpiDeclared: 800,
+      pxPerCountEstimate: 1,
+      cmPer360Estimate: 38.9,
+      measuredAt: STARTED_AT,
+      quality: { samples: 3, spreadPct: 1.8 },
+    };
+    const { round, issues } = buildRound({
+      result,
+      session: sessionConfig(),
+      settings: settings({ calibration }),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(issues).toEqual([]);
+    expect(round.calibration).toEqual(calibration);
+  });
+});
