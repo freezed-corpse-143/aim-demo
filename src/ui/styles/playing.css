@@ -1,0 +1,240 @@
+/* 03 训练 / 04 暂停：全屏画布、HUD 与暂停对话框。 */
+body[data-route="playing"],
+body[data-route="paused"] {
+  background: var(--preview);
+  color: var(--preview-ink);
+}
+
+body[data-route="playing"] #app,
+body[data-route="paused"] #app {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+body[data-route="playing"] .app-nav,
+body[data-route="paused"] .app-nav {
+  display: none;
+}
+
+.screen--playing,
+.screen--paused {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--preview);
+  color: var(--preview-ink);
+}
+
+.play-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: none;
+}
+
+.screen--playing .hud {
+  position: absolute;
+  top: 40px;
+  right: 64px;
+  left: 64px;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.hud__left {
+  display: grid;
+  gap: 6px;
+}
+
+.hud__primary {
+  margin: 0;
+  color: var(--preview-ink);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.hud__secondary {
+  margin: 0;
+  color: var(--preview-muted);
+  font-size: var(--font-xs);
+}
+
+.hud__timer {
+  margin: 0;
+  color: var(--preview-ink);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1;
+  text-align: center;
+}
+
+.hud__right {
+  text-align: right;
+}
+
+.countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  color: var(--preview-ink);
+  font-size: clamp(72px, 12vw, 120px);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.countdown:empty {
+  display: none;
+}
+
+.playfield__foot {
+  position: absolute;
+  right: 64px;
+  bottom: 32px;
+  left: 64px;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--preview-faint);
+  font-size: var(--font-xs);
+  pointer-events: none;
+}
+
+.playfield__foot .note {
+  color: var(--preview-muted);
+}
+
+.playfield__foot > :last-child {
+  text-align: right;
+}
+
+/* 暂停时 main.ts 把上一帧 canvas 挂回 .scrim 之前；只作冻结背景。 */
+.screen--paused > canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: default;
+  pointer-events: none;
+}
+
+.screen--paused .scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--scrim);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.pause-card {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  width: min(600px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  height: fit-content;
+  margin: auto;
+  padding: 36px 40px 40px;
+  overflow: auto;
+  border: 0;
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+
+.pause-card .screen__title {
+  font-size: var(--font-xl);
+}
+
+.pause-card .note {
+  color: var(--muted);
+  font-size: var(--font-base);
+}
+
+.pause-card .btn {
+  width: 100%;
+  min-height: 48px;
+  font-size: var(--font-md);
+}
+
+.pause-card .btn--ghost {
+  width: auto;
+  min-height: 40px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 500;
+  justify-self: center;
+}
+
+.pause-card > .note:last-child {
+  color: var(--faint);
+  font-size: var(--font-xs);
+  text-align: center;
+}
+
+@media (max-width: 700px) {
+  .screen--playing .hud {
+    top: 24px;
+    right: 20px;
+    left: 20px;
+  }
+
+  .hud__primary {
+    font-size: 17px;
+  }
+
+  .hud__timer {
+    font-size: 24px;
+  }
+
+  /* 音频提示保留：独占一行换行，不遮挡左右按键提示。 */
+  .playfield__foot {
+    right: 20px;
+    bottom: 18px;
+    left: 20px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--space-1);
+    font-size: 11px;
+  }
+
+  .playfield__foot > :first-child {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .playfield__foot > :nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    overflow-wrap: anywhere;
+  }
+
+  .playfield__foot > :last-child {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .pause-card {
+    padding: 24px;
+  }
+}

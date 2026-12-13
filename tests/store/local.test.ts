@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CrosshairPreset, Round, StorageLike } from "../../src/model/types";
 import { clearLocalData, createLocalStore, STORAGE_KEYS } from "../../src/store/local";
-import { defaultTarget } from "../../src/store/migrations";
+import { defaultSettings, defaultTarget } from "../../src/store/migrations";
 
 function mem(): { storage: StorageLike; data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -116,6 +116,20 @@ describe("local store · settings", () => {
     data.set(STORAGE_KEYS.settings, "{ not json");
     const settings = await createLocalStore(storage).settings.load();
     expect(settings.sensitivity).toBe(0.42);
+  });
+
+  it("旧设置缺少轨迹字段时补默认值并保留已有字段", async () => {
+    const { storage, data } = mem();
+    const preferences = { ...defaultSettings().preferences! } as Record<string, unknown>;
+    delete preferences.trailMode;
+    delete preferences.trailLengthPx;
+    delete preferences.trailLengthMs;
+    preferences.trail = true;
+    data.set(STORAGE_KEYS.settings, JSON.stringify({ ...defaultSettings(), preferences }));
+    const settings = await createLocalStore(storage).settings.load();
+    expect(settings.preferences).toMatchObject({
+      trail: true, trailMode: "hit", trailLengthPx: 300, trailLengthMs: 150,
+    });
   });
 
   it("round-trips saved settings", async () => {

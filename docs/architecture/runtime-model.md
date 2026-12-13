@@ -140,8 +140,9 @@ interface MotionFx {
   id: string;
   trail: {
     enabled: boolean;
-    lengthMs: number;             // 40 – 500
-    samples: number;              // 4 – 64，环形缓冲
+    mode: "hit" | "length" | "time"; // 存活策略，来自 Preferences.trailMode
+    lengthPx: number;             // 1 – 10000，固定路径长度的累计上限（CSS px）
+    lengthMs: number;             // 50 – 5000，固定时间的衰减窗口
     widthFromPx: number;
     widthToPx: number;            // 收窄（0 = 尖尾）
     opacityFrom: number;
@@ -157,8 +158,8 @@ interface MotionFx {
 不变量：
 
 - **视觉效果永不回写判定**。`lag` 只影响绘制位置；命中判定用真实指针坐标，否则日志与手感对不上。
-- 轨迹用环形缓冲，当前实现以 x/y/time 三列 Float64Array 预分配，内存固定 `samples × 24B`，不按帧扩容。
-- 采样点按 `age / lengthMs` 衰减透明度，线性或 `easeOut`；`samples` 超上限截断。
+- 轨迹只描述准星经过的路径，跟随指针绘制位置；它不参与命中判定，也不改变采样日志。
+- 存活由 `mode` 决定：`hit` 从开局位置起画，命中后从命中点重新开始，空点或漏球不会清除轨迹；`length` 保留最近一段移动路径，停下后不会消失；`time` 只保留最近一段时间的轨迹，停下后逐渐消失。设置值落在 `Preferences.trailMode`、`trailLengthPx`、`trailLengthMs`。
 - `prefers-reduced-motion` 时强制 `trail.enabled=false, kick.enabled=false`（系统级覆盖，不可被预设绕过）。
 
 ## 4. 目标生成策略（可外置脚本）
@@ -342,7 +343,7 @@ interface HitSoundPack {
   hit: { assetId: string; gainDb: number; pitchJitterSemitones: number };
   sequence?: Array<{ assetId: string; gainDb: number }>; // 可选的五段成功命中循环
   streak?: { assetId: string; everyN: number };   // 另行叠加的连击层
-  polyphony: number;              // 1 – 8，同时最大声部
+  polyphony: number;              // 持久化兼容字段；运行时命中总线单声部接管，见混音规则
   retriggerMs: number;            // 最小重触发间隔，防糊
 }
 ```
@@ -359,7 +360,11 @@ interface HitSoundPack {
 
 五段样板：用户本地选取文件名含 `Kill 1` … `Kill 5` 的五段 wav/mp3/ogg；逐段按上述导入规则校验、排序和去重，五段全部成功后才保存/选中。仅成功命中推进序号：第 `hits` 次取 `sequence[(hits - 1) % 5]`；空枪、到期漏球不推进，重开/新局从 Kill 1 开始，暂停恢复沿用本局序号。默认 `hs_gaia` 使用用户提供的 `public/audio/gaia/1.wav` 至 `5.wav`，保留已有选择，加载失败回退合成 click；发布前需确认素材再分发授权。该五段循环属于命中 SFX，不是语音/ducking/另行叠加的连击层。
 
-`polyphony` + `retriggerMs` 是防「一局 90 次命中糊成噪音」的关键参数，模型里必须有，不能靠渲染层临时判断。
+素材已离线处理：五段由盖亚原始录音滤波降噪并裁到 0.17–0.18 s，峰值 −5.7…−8.1 dBFS。原始录音与处理配方只留在仓库外 `%USERPROFILE%/AudioWork/aim-demo-gaia-hit-2026-12-13`，不是仓库内容，运行时不要求存在；应用只读仓库内成品 WAV，不做运行时 DSP，也不为此新增依赖。
+
+`retriggerMs` 仍是防「一局 90 次命中糊成噪音」的关键参数；`polyphony` 仅保留为持久化兼容字段，运行时不再多声叠放。
+
+混音规则：命中音走独立 SFX 总线，不对音乐做 ducking。单声总增益 = 基准 × 命中音量 × 上限（相对同一曲目的音乐通道 −9 dB，线性约 0.355），再乘样本自身的归一化 `gainDb`。有可听音乐时，基准取本局音乐通道的实际总增益（含开局主音量与音乐音量，且不超过当前主音量）；无选曲、音乐静音或音量为 0 时，基准取主音量，命中音独立可听。界面 100% 是通道增益上限，仍是轻提示。`muted` / `hitMuted`、主音量或命中音量为 0 时不发声。新声成功触发后，仍在播的旧命中声在 12 ms（8–15 ms 内）线性淡出再 `stop`，与新声只交叠这段淡出、不硬切也不长期叠放；被拦截或静音的触发不截断已有声。训练以本局音乐通道的起始增益为参考（跨标签改配置不影响本局），设置页试听随草稿并检查选曲是否实际就绪。
 
 ## 7. 命中动画模型
 

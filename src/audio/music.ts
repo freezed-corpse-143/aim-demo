@@ -172,6 +172,9 @@ export class TrainingMusic {
     if (this.gain) this.gain.gain.value = volume;
   }
 
+  /** 音乐通道实际生效的增益；未在播放（无源）时为 0。开局后不再随外部配置变化。 */
+  get channelGain() { return this.source ? this.volume : 0; }
+
   sync(elapsedMs: number, playing: boolean) {
     const ctx = this.context;
     if (!ctx || !this.buffer || !this.gain) return;

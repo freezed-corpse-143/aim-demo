@@ -301,6 +301,11 @@ export function validateSettings(s: Settings): ValidationIssue[] {
     checkInt(issues, "intervalMs", p.intervalMs, 100, 10000, "生成间隔");
     checkInt(issues, "beatStep", p.beatStep, 1, 8, "鼓点间隔");
     checkInt(issues, "leadMs", p.leadMs, 0, 2000, "出靶提前量");
+    if (!["hit", "length", "time"].includes(p.trailMode))
+      issues.push({ path: "trailMode", message: "轨迹存活策略无效" });
+    /* 两项始终校验：导入或手改的非法值不能借未启用的模式留在配置里。 */
+    checkInt(issues, "trailLengthPx", p.trailLengthPx, 1, 10000, "轨迹路径长度");
+    checkInt(issues, "trailLengthMs", p.trailLengthMs, 50, 5000, "轨迹存活时长");
     if (!["sticky", "time", "count"].includes(p.aliveMode))
       issues.push({ path: "aliveMode", message: "靶点存活策略无效" });
     checkInt(issues, "aliveMs", p.aliveMs, 200, 10000, "靶点存活时长");
@@ -313,6 +318,7 @@ export function validateSettings(s: Settings): ValidationIssue[] {
     checkNonEmptyString(issues, "voicePackId", s?.voicePackId, "voicePackId");
   }
   checkNumber(issues, "audio.masterVolume", s?.audio?.masterVolume, 0, 1, "主音量");
+  checkNumber(issues, "audio.hitVolume", s?.audio?.hitVolume, 0, 1, "命中音量");
   checkBoolean(issues, "audio.muted", s?.audio?.muted, "muted");
   checkBoolean(issues, "audio.hitMuted", s?.audio?.hitMuted, "hitMuted");
   checkBoolean(issues, "audio.musicMuted", s?.audio?.musicMuted, "musicMuted");

@@ -1,0 +1,116 @@
+/* 设置 → 背景：本机音乐库。由 settings.css 顶部 @import 引入；库专属色值集中在 .prefs。 */
+
+.prefs {
+  --library-card-bg: #14253d;
+  --library-card-ink: #cad6ee;
+  --library-card-accent: #9bd8ff;
+  --library-ok: #08785f;
+}
+
+.library-tracks {
+  display: grid;
+  gap: var(--space-3);
+  max-height: clamp(190px, 35vh, 356px);
+  overflow: auto;
+}
+.prefs .library-tracks button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px var(--space-4);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 400;
+  text-align: left;
+}
+.prefs .library-tracks button[aria-pressed=true] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.library-tracks span {
+  display: grid;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+}
+.library-tracks strong,
+.library-card strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.library-tracks small {
+  color: var(--library-ok);
+  font-size: var(--font-base);
+}
+.library-tracks span small,
+.prefs .library-path {
+  color: var(--muted);
+  font-size: var(--font-base);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.library-tracks b {
+  min-width: 4em;
+  color: var(--accent);
+  font-size: var(--font-md);
+  text-align: right;
+}
+
+.library-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  background: var(--library-card-bg);
+  color: var(--library-card-ink);
+}
+.library-card span:first-child { color: var(--library-card-accent); }
+.library-card strong {
+  color: var(--bg);
+  font-size: 23px;
+}
+.library-card .pref-wave {
+  width: 100%;
+  height: 46px;
+}
+.library-card .pref-wave i {
+  height: calc(3px + var(--peak, 0) * 43px);
+}
+
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: var(--space-4);
+}
+
+.library-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--preview) 60%, transparent);
+}
+.library-overlay [role=dialog] {
+  width: min(580px, 94vw);
+  padding: var(--space-8);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.library-overlay .library-controls { justify-content: flex-end; }
+
+.prefs [data-action=music-confirm] {
+  background: var(--danger);
+  color: var(--bg);
+}
+.prefs [data-action=music-delete] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}

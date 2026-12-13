@@ -23,9 +23,8 @@ export interface AudioBus {
 }
 
 export interface AudioBusOptions {
+  /** 命中音总增益（0 即静音）；静音判断已并入，不再单独回调。 */
   getVolume: () => number;
-  isMuted: () => boolean;
-  polyphony?: number;
   retriggerMs?: number;
 }
 
@@ -33,6 +32,8 @@ const CLICK_MS = 50;
 /** 指数衰减时间常数（秒）；50ms 内听感已收干。 */
 const DECAY_SEC = 0.008;
 const PEAK = 0.7;
+/** 新声接管时旧声的淡出时长；足够短，不会盖住音乐或听成叠放。 */
+const FADE_SEC = 0.012;
 
 interface Voice {
   id: string;
@@ -62,11 +63,9 @@ function synthClick(ctx: AudioContext): AudioBuffer {
 }
 
 export function createAudioBus(opts: AudioBusOptions): AudioBus {
-  const limiter = createVoiceLimiter({
-    polyphony: opts.polyphony ?? 4,
-    retriggerMs: opts.retriggerMs ?? 10,
-  });
-  const voices = new Map<string, Voice>();
+  /* 容量 2：接管瞬间新声与待淡出的旧声同时在册；旧声随即释放，常态只占 1 个名额。 */
+  const limiter = createVoiceLimiter({ polyphony: 2, retriggerMs: opts.retriggerMs ?? 10 });
+  let current: Voice | null = null;
   let ctx: AudioContext | null = null;
   let buffer: AudioBuffer | null = null;
   let samples: readonly { buffer: AudioBuffer; gainDb: number }[] | null = null;
@@ -74,16 +73,17 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   let blocked = 0;
   let disposed = false;
 
-  function stealOldest(): void {
-    const oldest = voices.values().next();
-    if (oldest.done) return;
-    const voice = oldest.value;
-    voices.delete(voice.id);
-    limiter.release(voice.id);
+  /** 淡出并停止；仅 stop 可能因自然结束抛错，不吞掉自动化本身。 */
+  function fadeOut(voice: Voice, context: AudioContext): void {
+    const now = context.currentTime;
+    const gain = voice.gain.gain;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(gain.value, now);
+    gain.linearRampToValueAtTime(0, now + FADE_SEC);
     try {
-      voice.source.stop();
+      voice.source.stop(now + FADE_SEC);
     } catch {
-      // 已停止的声部再 stop 会抛 InvalidStateError，抢声时忽略。
+      // 已自然结束：无需再停。
     }
   }
 
@@ -93,17 +93,12 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     const playback = selected?.buffer ?? buffer;
     if (playback === null) return;
     const volume = Math.min(1, Math.max(0, opts.getVolume()));
-    if (opts.isMuted() || !(volume > 0)) {
+    if (!(volume > 0)) {
       blocked++;
       return;
     }
 
-    const tMs = performance.now();
-    let acquired = limiter.acquire(tMs);
-    if (!acquired.ok && acquired.reason === "full") {
-      stealOldest();
-      acquired = limiter.acquire(tMs);
-    }
+    const acquired = limiter.acquire(performance.now());
     if (!acquired.ok) {
       blocked++;
       return;
@@ -116,15 +111,21 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     gain.gain.value = volume * (selected === undefined ? 1 : Math.pow(10, selected.gainDb / 20));
     source.connect(gain);
     gain.connect(ctx.destination);
+    const previous = current;
     const voice: Voice = { id, source, gain };
-    voices.set(id, voice);
+    current = voice;
     source.onended = () => {
-      if (voices.get(id) !== voice) return;
-      voices.delete(id);
+      if (current !== voice) return;
+      current = null;
       limiter.release(id);
     };
     source.start();
     played++;
+    /* 新声已成功发声，旧声才淡出；避免连击硬切或叠放，也不触碰音乐。 */
+    if (previous !== null) {
+      limiter.release(previous.id);
+      fadeOut(previous, ctx);
+    }
   }
 
   function ensureContext(): AudioContext | null {
@@ -176,14 +177,14 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   function dispose(): void {
     if (disposed) return;
     disposed = true;
-    for (const voice of voices.values()) {
+    if (current !== null) {
       try {
-        voice.source.stop();
+        current.source.stop();
       } catch {
-        // 同 stealOldest。
+        // 已自然结束。
       }
+      current = null;
     }
-    voices.clear();
     limiter.reset();
     const closing = ctx;
     ctx = null;
@@ -196,7 +197,7 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     unlock,
     playHit,
     state,
-    stats: () => ({ played, blocked, active: voices.size }),
+    stats: () => ({ played, blocked, active: current === null ? 0 : 1 }),
     decodeAudioData,
     setSamples,
     dispose,

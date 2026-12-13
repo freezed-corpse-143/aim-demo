@@ -28,39 +28,98 @@ export function createCanvasRenderer(
   let lastClicks: number | null = null;
   let shotMs = -Infinity;
   const trail = opts.reducedMotion ? undefined : opts.motionFx?.trail.enabled ? opts.motionFx.trail : undefined;
-  const cap = trail ? Math.max(4, Math.min(64, Math.floor(trail.samples))) : 0;
-  const xs = new Float64Array(cap);
-  const ys = new Float64Array(cap);
-  const times = new Float64Array(cap);
+  // marks 是每点的单调进度：time 存局内时刻，length/hit 存累计路径长度（CSS px）。
+  const TRAIL_CAP = 1024;
+  const xs = new Float64Array(trail ? TRAIL_CAP : 0);
+  const ys = new Float64Array(trail ? TRAIL_CAP : 0);
+  const marks = new Float64Array(trail ? TRAIL_CAP : 0);
   let head = 0;
   let count = 0;
+  let lastHits: number | null = null;
+
+  /** 仅在 head=0 且写满时调用：保留 0,2,…,1022 与末点。 */
+  const compactTrail = (): void => {
+    let w = 0;
+    for (let r = 0; r < TRAIL_CAP - 1; r += 2) {
+      xs[w] = xs[r];
+      ys[w] = ys[r];
+      marks[w] = marks[r];
+      w++;
+    }
+    xs[w] = xs[TRAIL_CAP - 1];
+    ys[w] = ys[TRAIL_CAP - 1];
+    marks[w] = marks[TRAIL_CAP - 1];
+    count = w + 1;
+  };
+
+  const pushPoint = (x: number, y: number, progress: number): void => {
+    if (head + count >= TRAIL_CAP) {
+      if (head > 0) {
+        // 头部已空出：整体前移保留全部有效采样，无需简化。
+        xs.copyWithin(0, head, head + count);
+        ys.copyWithin(0, head, head + count);
+        marks.copyWithin(0, head, head + count);
+        head = 0;
+      } else {
+        compactTrail();
+      }
+    }
+    const i = head + count;
+    xs[i] = x;
+    ys[i] = y;
+    marks[i] = progress;
+    count++;
+  };
+
+  /** 从 a 到 b 的路径：线性或 Catmull-Rom 转贝塞尔。 */
+  const traceSegment = (c: CanvasRenderingContext2D, a: number, b: number): void => {
+    if (trail?.spline === "catmullRom") {
+      const prev = a > head ? a - 1 : a;
+      const next = b + 1 <= head + count - 1 ? b + 1 : b;
+      c.bezierCurveTo(
+        xs[a] + (xs[b] - xs[prev]) / 6, ys[a] + (ys[b] - ys[prev]) / 6,
+        xs[b] - (xs[next] - xs[a]) / 6, ys[b] - (ys[next] - ys[a]) / 6,
+        xs[b], ys[b],
+      );
+    } else {
+      c.lineTo(xs[b], ys[b]);
+    }
+  };
 
   const drawTrail = (c: CanvasRenderingContext2D, nowMs: number): void => {
     if (!trail || count < 2) return;
+    const last = head + count - 1;
+    // 时间以当前时刻、距离以最新进度为端点；进度、裁剪、绘制同一口径。
+    const end = trail.mode === "time" ? nowMs : marks[last];
+    const budget = trail.mode === "time"
+      ? trail.lengthMs
+      : trail.mode === "length" ? trail.lengthPx : end - marks[head];
+    if (!(budget > 0)) return;
+    const cutoff = end - budget;
+    if (trail.mode !== "hit") {
+      // 丢弃段终点早于边界的旧段，保留裁剪起点供 length 插值。
+      while (count >= 2 && marks[head + 1] <= cutoff) {
+        head++;
+        count--;
+      }
+    }
     const oldBlend = c.globalCompositeOperation;
     c.globalCompositeOperation = trail.blend === "additive" ? "lighter" : "source-over";
     c.strokeStyle = opts.crosshair.color;
-    for (let i = 0; i < count - 1; i++) {
-      const a = (head + i) % cap;
-      const b = (a + 1) % cap;
-      const age = nowMs - times[a];
-      if (age < 0 || age >= trail.lengthMs || nowMs < times[b]) continue;
-      const freshness = 1 - age / trail.lengthMs;
+    for (let i = head; i < last; i++) {
+      const b = i + 1;
+      const freshness = 1 - (end - marks[b]) / budget;
       c.globalAlpha = trail.opacityTo + (trail.opacityFrom - trail.opacityTo) * freshness;
-      if (c.globalAlpha <= 0) continue;
       c.lineWidth = trail.widthToPx + (trail.widthFromPx - trail.widthToPx) * freshness;
       c.beginPath();
-      c.moveTo(xs[a], ys[a]);
-      if (trail.spline === "catmullRom") {
-        const prev = (head + Math.max(0, i - 1)) % cap;
-        const next = (head + Math.min(count - 1, i + 2)) % cap;
-        c.bezierCurveTo(
-          xs[a] + (xs[b] - xs[prev]) / 6, ys[a] + (ys[b] - ys[prev]) / 6,
-          xs[b] - (xs[next] - xs[a]) / 6, ys[b] - (ys[next] - ys[a]) / 6,
-          xs[b], ys[b],
-        );
-      } else {
+      // 只有 length 在旧端按弧长插值裁剪；time/hit 画整段。
+      if (trail.mode === "length" && marks[i] < cutoff) {
+        const f = (cutoff - marks[i]) / (marks[b] - marks[i]);
+        c.moveTo(xs[i] + (xs[b] - xs[i]) * f, ys[i] + (ys[b] - ys[i]) * f);
         c.lineTo(xs[b], ys[b]);
+      } else {
+        c.moveTo(xs[i], ys[i]);
+        traceSegment(c, i, b);
       }
       c.stroke();
     }
@@ -141,20 +200,37 @@ export function createCanvasRenderer(
       const spread = (movement.enabled ? speed * movement.multiplierPxPerPx : 0)
         + (firing.enabled ? recoil * firing.multiplierPxPerPx : 0);
 
-      if (!playing || (lastMs !== null && frame.nowMs < lastMs)) count = 0;
-      if (playing && trail && (lastMs === null || frame.nowMs >= lastMs)
-          && (!count || frame.crosshair.x !== lastX || frame.crosshair.y !== lastY)) {
-        const slot = (head + count) % cap;
-        xs[slot] = frame.crosshair.x;
-        ys[slot] = frame.crosshair.y;
-        times[slot] = frame.nowMs;
-        if (count < cap) count++;
-        else head = (head + 1) % cap;
+      const rewound = !playing || (lastMs !== null && frame.nowMs < lastMs);
+      if (rewound) {
+        head = 0;
+        count = 0;
+        lastHits = null;
+      }
+      if (trail && playing && !rewound) {
+        // hit：命中即清上段，从最新一次真实点击位置重新起段；空点、漏球不动。
+        if (trail.mode === "hit" && frame.hud.hits > (lastHits ?? 0)) {
+          // impacts 契约按时间升序，末项即最新一次点击。
+          const anchor = frame.impacts[frame.impacts.length - 1];
+          head = 0;
+          count = 0;
+          if (anchor) pushPoint(anchor.x, anchor.y, 0);
+        }
+        const tail = head + count - 1;
+        if (!count || xs[tail] !== frame.crosshair.x || ys[tail] !== frame.crosshair.y) {
+          // time 记时刻；length/hit 记累计路径长度，距离只在新增点时算一次。
+          const progress = trail.mode === "time"
+            ? frame.nowMs
+            : count
+              ? marks[tail] + Math.hypot(frame.crosshair.x - xs[tail], frame.crosshair.y - ys[tail])
+              : 0;
+          pushPoint(frame.crosshair.x, frame.crosshair.y, progress);
+        }
       }
       drawTrail(c, frame.nowMs);
       lastX = frame.crosshair.x;
       lastY = frame.crosshair.y;
       lastMs = playing ? frame.nowMs : null;
+      lastHits = playing ? frame.hud.hits : null;
       lastClicks = frame.hud.clicks;
 
       const geo = buildCrosshair(opts.crosshair, frame.crosshair, spread, frame.canvas.h, opts.previewZoom);
@@ -183,12 +259,16 @@ export function createCanvasRenderer(
       const { pixelW, pixelH } = computeSurface(w, h, dpr);
       canvas.width = pixelW;
       canvas.height = pixelH;
+      head = 0;
       count = 0;
       lastMs = null;
+      lastHits = null;
     },
 
     dispose(): void {
+      head = 0;
       count = 0;
+      lastHits = null;
       ctx = null;
     },
   };

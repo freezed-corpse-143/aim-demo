@@ -50,6 +50,7 @@ import { createCanvasRenderer } from "./render/canvas";
 import { crosshairPreviewStyle } from "./render/crosshair";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
+import { hitVolumeGain } from "./audio/hit-gain";
 import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
@@ -128,6 +129,20 @@ let previewBus: AudioBus | null = null;
 let soundSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
 let previewSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
 let previewId = "";
+
+/** 训练用本局音乐通道的实际增益做基准，跨标签改音乐也保持开局口径。 */
+function trainingHitGain(): number {
+  return hitVolumeGain(config.snapshot().settings.audio, music.channelGain);
+}
+
+/** 试听随草稿；仅当选曲实际就绪时用草稿音乐增益作基准，无歌仍可独立试听。 */
+function previewHitGain(): number {
+  const audio = draft.settings.audio;
+  const p = draft.preferences;
+  const ready = selection.id === p.musicId && music.durationMs > 0;
+  const musicGain = ready && !audio.musicMuted ? audio.masterVolume * p.musicVolume : 0;
+  return hitVolumeGain(audio, musicGain);
+}
 
 function personalLead() {
   let sum = 0;
@@ -255,9 +270,10 @@ const EMPTY_STATS: RoundStats = {
 };
 
 function audioNotice(): string {
-  const settings = config.snapshot().settings;
-  if (settings.audio.muted || settings.audio.masterVolume === 0) return "音频已静音";
-  if (settings.audio.hitMuted) return "命中音已静音";
+  /* 设置页提示跟随草稿（未保存也能看到静音反馈），训练与其它页面读已保存设置。 */
+  const settings = router.current() === "settings" ? draft.settings.audio : config.snapshot().settings.audio;
+  if (settings.muted || settings.masterVolume === 0) return "音频已静音";
+  if (settings.hitMuted || settings.hitVolume === 0) return "命中音已静音";
   if (audio?.state() === "unsupported") return "此浏览器不支持音频";
   return audio?.state() === "running" ? "" : "音频未解锁：点击页面启用声音";
 }
@@ -476,7 +492,8 @@ function attachView(canvas: HTMLCanvasElement): void {
       schemaVersion: 1,
       id: "motion_default",
       trail: {
-        enabled: pref.trail, lengthMs: 150, samples: 16, widthFromPx: 2, widthToPx: 0.5,
+        enabled: pref.trail, mode: pref.trailMode, lengthPx: pref.trailLengthPx,
+        lengthMs: pref.trailLengthMs, widthFromPx: 2, widthToPx: 0.5,
         opacityFrom: 0.5, opacityTo: 0, blend: "normal", spline: "linear",
       },
       lag: { enabled: false, follow: 1 },
@@ -499,6 +516,10 @@ function attachView(canvas: HTMLCanvasElement): void {
     lockFailed: () => {
       const note = root.querySelector<HTMLElement>(".playfield__foot .note");
       if (note) note.textContent = "指针锁定失败：点击画面重试";
+    },
+    lockOk: () => {
+      const note = root.querySelector<HTMLElement>(".playfield__foot .note");
+      if (note?.textContent === "指针锁定失败：点击画面重试") note.textContent = "";
     },
     rawUnavailable: () => {
       if (router.current() !== "playing") return;
@@ -735,11 +756,15 @@ function drawSample(index = 0) {
   const samples = draft.settings.hitSoundPackId === previewId ? previewSamples :
     draft.settings.hitSoundPackId === config.snapshot().settings.hitSoundPackId ? soundSamples : [];
   const sample = samples.length ? samples[index % samples.length] : undefined;
+  // 色值/字体都由 canvas 的 CSS 决定；每次绘制只读一次，不进循环、不写主题色常量。
+  const style = getComputedStyle(canvas);
+  const accent = style.getPropertyValue("--mint").trim();
+  const dim = style.getPropertyValue("--pref-wave-dim").trim();
   canvas.width = 600;
   canvas.height = 120;
   if (!sample) {
-    ctx.fillStyle = "#AEBFD5";
-    ctx.font = "24px system-ui";
+    ctx.fillStyle = style.color;
+    ctx.font = `${style.fontSize} ${style.fontFamily}`;
     ctx.textAlign = "center";
     ctx.fillText("点击下方编号试听", 300, 70);
     return;
@@ -749,7 +774,7 @@ function drawSample(index = 0) {
     let peak = 0;
     for (let i = Math.floor(bar * data.length / 100); i < (bar+1)*data.length/100; i++)
       peak = Math.max(peak,Math.abs(data[i]));
-    ctx.fillStyle = bar < 25 ? "#54E3D4" : "#64839D";
+    ctx.fillStyle = bar < 25 ? accent : dim;
     const h = Math.max(2, peak * 116);
     ctx.fillRect(bar*6,60-h/2,3,h);
   }
@@ -877,10 +902,16 @@ function paint(route: RouteId): void {
   // 离开会话屏（如暂停后「调整参数」）会销毁会话，阶段必须回到 idle，否则残留 paused 会拒绝下一次启动。
   else if (flow.phase() === "training" || flow.phase() === "paused") flow.sync("idle");
   lastPainted = route;
+  // 暂停前留住上一帧的 canvas 节点：detachView 只解绑渲染上下文，不改位图；
+  // 下面把它挂回暂停屏，作为无交互的冻结图（不复制位图、不保留输入）。
+  const frozenCanvas = route === "paused"
+    ? root.querySelector<HTMLCanvasElement>("canvas.play-canvas")
+    : null;
   detachView();
   detachCalibration();
   document.body.dataset.route = route;
   root.replaceChildren(render(view(route)));
+  if (frozenCanvas) root.querySelector(".screen--paused")?.prepend(frozenCanvas);
   if (route === "playing") {
     mountSession();
   } else {
@@ -1211,10 +1242,7 @@ async function deleteMusic() {
 }
 
 async function playPreview(index: number) {
-  const bus = previewBus ??= createAudioBus({
-    getVolume: () => draft.settings.audio.masterVolume,
-    isMuted: () => draft.settings.audio.muted || draft.settings.audio.hitMuted, polyphony: 1, retriggerMs: 30,
-  });
+  const bus = previewBus ??= createAudioBus({ getVolume: previewHitGain, retriggerMs: 30 });
   const id = draft.settings.hitSoundPackId;
   await bus.unlock();
   if (previewBus !== bus) return;
@@ -1238,6 +1266,9 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
   const value = el.value;
   const n = Number(value);
   const checked = el instanceof HTMLInputElement && el.checked;
+  /* 清空或越界的轨迹数值先不写入草稿，避免隐藏字段污染保存。 */
+  if ((key === "trailLengthPx" || key === "trailLengthMs")
+    && !(el instanceof HTMLInputElement && value && el.validity.valid)) return;
   const { settings: s, preferences: p, training: t } = draft;
   draft.dirty = true;
   settingsMessage = "";
@@ -1245,6 +1276,7 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
   switch (key) {
     case "dpi": case "sensitivity": case "crosshairScale": s[key] = n; break;
     case "volume": s.audio.masterVolume = n; break;
+    case "hitVolume": s.audio.hitVolume = n; break;
     case "muted": s.audio.muted = checked; break;
     case "hitMuted": s.audio.hitMuted = checked; break;
     case "musicMuted": s.audio.musicMuted = checked; break;
@@ -1282,7 +1314,16 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
       break;
     }
     case "hollow": p.hollow = value === "true"; break;
-    case "rawInput": case "saveHistory": case "marker": case "trail": p[key] = checked; break;
+    case "rawInput": case "saveHistory": case "marker": p[key] = checked; break;
+    case "trail":
+      p.trail = checked;
+      paint("settings");
+      return;
+    case "trailMode":
+      p.trailMode = value as typeof p.trailMode;
+      paint("settings");
+      return;
+    case "trailLengthPx": case "trailLengthMs": p[key] = n; break;
     case "background": case "targetColor": p[key] = value; break;
     case "musicVolume": case "brightness": case "beatStep": case "intervalMs": case "leadMs":
     case "aliveMs": case "aliveLimit": p[key] = n; break;
@@ -1298,6 +1339,9 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
       if (key === "leadMode") p.leadMs = value === "auto" ? 0 : Math.min(2000,personalLead());
       paint("settings");
       return;
+  }
+  if (key === "volume" || key === "hitVolume" || key === "muted" || key === "hitMuted") {
+    setHud("audio", audioNotice());
   }
   const unit = el.dataset.unit;
   if (unit !== undefined || el.type === "color") {
@@ -1365,6 +1409,18 @@ function applyAction(action: string, id?: string): void {
       if (section === 1) {
         const invalid = root.querySelector<HTMLInputElement>(".pref-lines input:invalid");
         if (invalid) { invalid.reportValidity(); return; }
+      }
+      if (section === 3) {
+        /* 已显示但未被写入草稿的非法数值不能静默保存成旧值。 */
+        const invalid = root.querySelector<HTMLInputElement>(
+          "[data-field='trailLengthPx']:invalid, [data-field='trailLengthMs']:invalid",
+        );
+        if (invalid) {
+          settingsMessage = "轨迹数值超出允许范围，请修正后再保存";
+          setHud("settings", settingsMessage);
+          invalid.reportValidity();
+          return;
+        }
       }
       void settingsTask(saveSection, "正在保存…");
       return;
@@ -1493,12 +1549,7 @@ async function boot(): Promise<void> {
     assetStore = null;
   }
 
-  audio = createAudioBus({
-    getVolume: () => config.snapshot().settings.audio.masterVolume,
-    isMuted: () => config.snapshot().settings.audio.muted || config.snapshot().settings.audio.hitMuted,
-    polyphony: 8,
-    retriggerMs: 30,
-  });
+  audio = createAudioBus({ getVolume: trainingHitGain, retriggerMs: 30 });
   // 首次用户手势解锁音频；之后重复调用是幂等的。
   root.addEventListener("pointerdown", () => {
     music.unlock();

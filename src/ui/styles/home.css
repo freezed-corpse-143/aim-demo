@@ -1,0 +1,149 @@
+/* 01 首页：主视觉、上次参数、最近局与装饰靶环。 */
+.screen--home {
+  position: relative;
+  gap: 0;
+  padding-top: 48px;
+}
+
+/* 原型靶环中心约在 (1130, 350)：顶栏 64 + 页面内边距 36 + 100。 */
+.screen--home::after {
+  content: "";
+  position: absolute;
+  top: 100px;
+  right: 96px;
+  width: 300px;
+  height: 300px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at center, var(--ink) 0 6px, transparent 6px),
+    radial-gradient(circle at center, transparent 0 89px, var(--ring) 89px 90px, transparent 90px),
+    radial-gradient(circle at center, transparent 0 149px, var(--ring) 149px 150px, transparent 150px);
+}
+
+.home-hero,
+.home-last,
+.home-recent,
+.screen--home > .screen__foot {
+  position: relative;
+  z-index: 1;
+}
+
+.home-title {
+  max-width: 640px;
+  margin: 0 0 10px;
+  font-size: clamp(44px, 4.6vw, 64px);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+}
+
+.home-subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 40px;
+  margin-top: 56px;
+}
+
+.home-actions .btn {
+  min-width: 260px;
+  min-height: 56px;
+  font-size: var(--font-md);
+}
+
+.home-actions .link {
+  color: var(--ink);
+  font-size: var(--font-md);
+  font-weight: 500;
+}
+
+.home-last {
+  max-width: 600px;
+  min-height: 96px;
+  margin-top: 48px;
+  padding: 22px 24px;
+}
+
+.home-last__value {
+  margin-top: 6px;
+  color: var(--ink);
+  font-size: var(--font-md);
+  line-height: 1.5;
+}
+
+.home-recent {
+  margin-top: 40px;
+}
+
+.home-recent .result-row {
+  display: grid;
+  grid-template-columns: 25.6% 27.5% minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: baseline;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.result-row__time {
+  color: var(--muted);
+  font-size: var(--font-base);
+}
+
+.result-row__value {
+  color: var(--ink);
+  font-size: var(--font-md);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-recent .empty {
+  padding: var(--space-6) 0;
+  border: 0;
+  justify-items: start;
+  color: var(--muted);
+  font-size: var(--font-base);
+  text-align: left;
+}
+
+.screen--home > .screen__foot {
+  margin-top: 48px;
+  color: var(--faint);
+  font-size: var(--font-xs);
+}
+
+@media (max-width: 1180px) {
+  .screen--home::after {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .home-actions {
+    gap: var(--space-4);
+    margin-top: 40px;
+  }
+
+  .home-actions .btn {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .home-last {
+    margin-top: 32px;
+  }
+
+  .home-recent .result-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+
+  .result-row__time {
+    grid-column: 1 / -1;
+  }
+}

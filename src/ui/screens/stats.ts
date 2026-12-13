@@ -63,12 +63,12 @@ function trend(rounds: StatsRoundRow[]): VNode {
     ...(i > 0 && round.accuracy != null && chronological[i - 1].accuracy != null
       ? [h("line", {
           "data-series": "accuracy", x1: x(i - 1), y1: accuracyY(chronological[i - 1]),
-          x2: x(i), y2: accuracyY(round), stroke: "#087a7d", "stroke-width": 2,
+          x2: x(i), y2: accuracyY(round),
         })]
       : []),
     ...(round.accuracy != null
       ? [h("circle", {
-          "data-series": "accuracy", cx: x(i), cy: accuracyY(round), r: 4, fill: "#087a7d",
+          "data-series": "accuracy", cx: x(i), cy: accuracyY(round),
         }, h("title", undefined, `${round.startedAtLabel}：准确率 ${pct(round.accuracy)}`))]
       : []),
   ]);
@@ -76,12 +76,12 @@ function trend(rounds: StatsRoundRow[]): VNode {
     ...(i > 0 && round.rtAvg != null && chronological[i - 1].rtAvg != null
       ? [h("line", {
           "data-series": "reaction", x1: x(i - 1), y1: reactionY(chronological[i - 1]),
-          x2: x(i), y2: reactionY(round), stroke: "#ae5a00", "stroke-width": 2,
+          x2: x(i), y2: reactionY(round),
         })]
       : []),
     ...(round.rtAvg != null
       ? [h("circle", {
-          "data-series": "reaction", cx: x(i), cy: reactionY(round), r: 4, fill: "#ae5a00",
+          "data-series": "reaction", cx: x(i), cy: reactionY(round),
         }, h("title", undefined, `${round.startedAtLabel}：平均反应 ${ms(round.rtAvg)}`))]
       : []),
   ]);
@@ -89,7 +89,7 @@ function trend(rounds: StatsRoundRow[]): VNode {
   return h(
     "svg",
     {
-      class: "stats-trend", width: "100%", height: 160, viewBox: "0 0 320 120",
+      class: "stats-trend", viewBox: "0 0 320 120",
       role: "img", "aria-labelledby": "stats-trend-title stats-trend-desc",
     },
     h("title", { id: "stats-trend-title" }, "每局准确率与平均反应时间趋势"),
@@ -100,16 +100,16 @@ function trend(rounds: StatsRoundRow[]): VNode {
         `${round.startedAtLabel}：准确率 ${pct(round.accuracy)}，平均反应 ${ms(round.rtAvg)}；`,
       ),
     ),
-    h("line", { x1: 20, y1: 90, x2: 300, y2: 90, stroke: "#737b87" }),
+    h("line", { class: "trend-axis", x1: 20, y1: 90, x2: 300, y2: 90 }),
     ...(rounds.some((round) => round.accuracy != null)
-      ? [h("text", { x: 20, y: 9, fill: "#087a7d", "font-size": 10 }, "100%")]
+      ? [h("text", { class: "trend-label trend-label--accuracy", x: 20, y: 9 }, "100%")]
       : []),
     ...(rounds.some((round) => round.rtAvg != null)
-      ? [h("text", { x: 300, y: 9, fill: "#ae5a00", "font-size": 10, "text-anchor": "end" }, `${Math.ceil(maxRt)} ms`)]
+      ? [h("text", { class: "trend-label trend-label--reaction", x: 300, y: 9, "text-anchor": "end" }, `${Math.ceil(maxRt)} ms`)]
       : []),
-    h("text", { x: 20, y: 108, fill: "#737b87", "font-size": 10 }, chronological[0].startedAtLabel),
+    h("text", { class: "trend-tick", x: 20, y: 108 }, chronological[0].startedAtLabel),
     ...(chronological.length > 1
-      ? [h("text", { x: 300, y: 108, fill: "#737b87", "font-size": 10, "text-anchor": "end" },
+      ? [h("text", { class: "trend-tick", x: 300, y: 108, "text-anchor": "end" },
           chronological[chronological.length - 1].startedAtLabel)]
       : []),
     ...accuracy,
@@ -169,8 +169,8 @@ export function statsScreen(m: StatsModel): VNode {
             h(
               "div",
               { class: "legend" },
-              h("span", { class: "legend__item", style: "color:#087a7d" }, "● 准确率"),
-              h("span", { class: "legend__item", style: "color:#ae5a00" }, "● 平均反应"),
+              h("span", { class: "legend__item", "data-series": "accuracy" }, "● 准确率"),
+              h("span", { class: "legend__item", "data-series": "reaction" }, "● 平均反应"),
             ),
           ),
           h(

@@ -65,6 +65,7 @@ function makeInput(behaviour: "grant" | "reject" | "deny" = "grant", preferRaw =
     click: vi.fn(),
     pause: vi.fn(),
     lockFailed: vi.fn(),
+    lockOk: vi.fn(),
     rawUnavailable: vi.fn(),
     rawMove: vi.fn(),
     preferRaw,
@@ -168,6 +169,24 @@ describe("createPointerInput", () => {
     env.doc.pointerLockElement = null;
     env.fireDoc("pointerlockchange");
     expect(targets.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("失败后转为锁定触发 lockOk，解锁仍暂停，两者不互相触发", () => {
+    const { env, targets } = makeInput("deny");
+    env.doc.pointerLockElement = null;
+    env.fireDoc("pointerlockchange");
+    expect(targets.pause).toHaveBeenCalledTimes(1);
+    expect(targets.lockOk).not.toHaveBeenCalled();
+
+    env.doc.pointerLockElement = env.surface;
+    env.fireDoc("pointerlockchange");
+    expect(targets.lockOk).toHaveBeenCalledTimes(1);
+    expect(targets.pause).toHaveBeenCalledTimes(1);
+
+    env.doc.pointerLockElement = null;
+    env.fireDoc("pointerlockchange");
+    expect(targets.pause).toHaveBeenCalledTimes(2);
+    expect(targets.lockOk).toHaveBeenCalledTimes(1);
   });
 
   it("dispose 移除全部监听", () => {

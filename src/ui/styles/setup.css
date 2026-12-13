@@ -1,0 +1,149 @@
+/* 02 配置：双栏编辑区与暗色预览。 */
+.screen--setup {
+  gap: var(--space-8);
+}
+
+.screen--setup .screen__head--row {
+  align-items: baseline;
+}
+
+.screen--setup .screen__head--row .link {
+  color: var(--muted);
+  font-size: var(--font-base);
+}
+
+.setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 760fr) minmax(0, 512fr);
+  gap: 40px;
+  align-items: start;
+}
+
+.setup-main {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.setup-side {
+  position: relative;
+  display: grid;
+  gap: var(--space-6);
+  align-content: start;
+  min-width: 0;
+}
+
+.preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 440px;
+  overflow: hidden;
+  background: var(--preview);
+}
+
+.preview__ball {
+  position: absolute;
+  top: 32%;
+  left: 32%;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--preview-ink);
+}
+
+.preview__crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 68px;
+  height: 68px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(
+      to right,
+      var(--preview-ink) 0 26px,
+      transparent 26px 42px,
+      var(--preview-ink) 42px 68px
+    )
+    center / 100% 2px no-repeat,
+    linear-gradient(
+      to bottom,
+      var(--preview-ink) 0 26px,
+      transparent 26px 42px,
+      var(--preview-ink) 42px 68px
+    )
+    center / 2px 100% no-repeat;
+}
+
+.preview__crosshair::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  background: var(--preview-ink);
+}
+
+.preview__label {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  z-index: 1;
+  margin: 0;
+  color: var(--preview-muted);
+  font-size: var(--font-xs);
+  pointer-events: none;
+}
+
+.setup-side .btn {
+  width: 100%;
+  min-height: 48px;
+}
+
+.setup-side > .btn--primary {
+  min-height: 56px;
+}
+
+/* 原型把「恢复默认参数」画成纯文字。 */
+.setup-side > .btn:not(.btn--primary) {
+  min-height: 44px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.setup-side > .btn:not(.btn--primary):hover {
+  color: var(--ink);
+}
+
+.presets .chip {
+  min-width: 120px;
+  height: 40px;
+  font-size: var(--font-sm);
+}
+
+.setup-main .card .note {
+  margin-top: var(--space-3);
+}
+
+@media (max-width: 1000px) {
+  .setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+  }
+
+  .preview {
+    height: clamp(260px, 42vw, 380px);
+  }
+}
+
+@media (max-width: 700px) {
+  .presets .chip {
+    flex: 1 1 96px;
+    min-width: 0;
+  }
+}

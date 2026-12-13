@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { migrateRound } from "../../src/store/migrations";
+import { defaultSettings, migrateRound, migrateSettings } from "../../src/store/migrations";
 
 const rhythm = { trackId: "a".repeat(64), displayName: "鼓点.wav", analyzerVersion: "stft-1", targetsShown: 24, windowMs: 80 };
+
+describe("migrateSettings 命中音量", () => {
+  it("旧 localStorage 缺项补默认，已有值保留", () => {
+    expect(defaultSettings().audio.hitVolume).toBe(0.5);
+    expect(migrateSettings({ audio: { masterVolume: 0.8 } }).audio.hitVolume).toBe(0.5);
+    expect(migrateSettings({ audio: { hitVolume: 0.25 } }).audio.hitVolume).toBe(0.25);
+  });
+});
 
 describe("migrateRound 节奏快照", () => {
   it("完整快照原样保留，删歌后历史不查曲库", () => {

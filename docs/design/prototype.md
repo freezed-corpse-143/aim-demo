@@ -1,6 +1,6 @@
 # UI 原型与组件
 
-> 状态：原型 v0（2026-12-11）。页面清单与代码一一对应；改设计先改本表，再改 `src/ui/screens/`。
+> 状态：原型 v0（2026-12-11）。页面清单与代码一一对应；改设计先改本表，再改 `src/ui/screens/` 与 `src/ui/styles/`。
 
 ## 1. 源文件
 
@@ -9,7 +9,7 @@
 | 文件 | `%USERPROFILE%\designs\out\fps-training-prototype.figcraft` |
 | 编辑 | FigCraft（GUI 打开，存回原处） |
 | 结构 | 7 个主页面，Settings 细分 07.1–07.7 七个 1440×900 帧，另有保存/重置反馈与组件页 |
-| 版式 | 灰阶：主色 `#111`、面板 `#F7F7F7`、发丝线 `#E5E5E5`、底色 `#F5F5F5` |
+| 版式 | `#F5F5F5` 是 FigCraft 工作区底色，不是页面配色。01–06 主帧：01/02/05/06 白底灰阶，03/04 暗色（训练与暂停遮罩）；07 设置帧为白底 + 蓝色强调 |
 | 仓库副本 | `designs/`（当前为空；同步策略见 §6） |
 
 FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓库内路径；因此以该文件为设计源，仓库只保留导出副本。
@@ -27,25 +27,37 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置 |
 | 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
+### 2.1 样式归属与改动规则
+
+- `src/ui/styles/index.css` 是唯一样式入口，只按加载顺序 `@import`，不写规则。
+- `tokens.css`：全局与主题令牌（颜色、字体、圆角、间距）；设置路由的白底蓝主题也在这里。
+- `base.css`：文档、`#app` 外壳与共享排版；`.app-nav` 是全应用唯一全局头部。
+- `components.css`：跨屏复用组件（按钮、芯片、卡片、参数行、指标、表格、图例与空态）。
+- 其余每屏一份，按功能命名：`home.css`、`setup.css`、`playing.css`（含暂停遮罩）、`result.css`、`stats.css`、`calibration.css`、`settings.css`（顶部引入 `music-library.css`）。
+- VNode 只负责结构、语义、数据和操作意图；静态样式一律写进对应 CSS。唯一例外是数据驱动的自定义属性（如 `--peak`、`--area-w/--area-h`、用户颜色）和 SVG 的数据几何（`viewBox`、`d`），不得内联静态样式。Canvas 与动画参数维持原实现。
+
 ## 3. 组件清单
 
 | 组件 | 出现页面 | 代码形态 | 说明 |
 |---|---|---|---|
-| Header（品牌 + 导航） | 全部外壳页 | `index.html` `.app-nav` | 设置页使用独立标题和返回首页入口，配置导入导出在「数据与关于」 |
+| Header（品牌 + 导航） | 全部外壳页（设置除外） | `index.html` `.app-nav` | 唯一全局头部；设置页隐藏它，由 `settings.ts` 输出独立 header（标题 + 返回首页）。配置导入导出在「数据与关于」 |
 | 主按钮 / 次按钮 | Home/Setup/Paused/Result | `.btn`、`.btn--primary` | 每屏最多一个主按钮 |
-| 参数滑杆 | Setup/Settings | `input[type=range]` | 数值显示在轨道右侧 |
+| 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 拖动即生效，Settings 随分区草稿保存 |
+| 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 的通道增益上限，默认 50%；100% 仍比背景音乐通道低约 9 dB。无音乐时按主音量独立播放，不压低音乐；为 0 时提示「命中音已静音」 |
+| 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
-| 开关 | Settings（Y 轴/静音） | `input[type=checkbox].toggle` | 与 `data-setting` 绑定 |
-| 数据表 | Home/Stats | `table` | 首行表头，数值右对齐 |
+| 开关 | Settings（Y 轴/静音等） | `input[type=checkbox]` + `data-field` | 自定义开关外观，随分区草稿保存 |
+| 分区导航 | Settings | `data-section` + `aria-current` | 左侧纵向分区，切换前确认未保存修改 |
+| 数据表 | Home/Stats | Home 最近局 `.result-row`；Stats `.stats-table` | 首行表头，数值右对齐 |
 | 趋势与汇总 | Stats | 内联 SVG + 聚合摘要（真实历史局） | 准确率/平均反应双序列，缺失值留空，7/30 天筛选 |
 | 准星 | Playing | `render/crosshair.ts` | 参数化线条/描边；移动与点击扩散仅影响内线 |
 | 主准星代码导入 | Settings → Playing | `model/valorant-code.ts` + `render/canvas.ts` | 粘贴即预览，按可见范围自动放大并标明倍率；保存后按实际尺寸训练，可切回默认；忽略 ADS/狙击镜 |
 | 命中反馈 | Playing | `render/fx.ts` | ring + × marker；reduced-motion 退化 |
-| 文件导入 | Settings | `input[type=file]` + 隐藏 input | 单段命中音或用户自备 Kill 1–5 五段导入；格式/大小/编号错误走页内提示，默认使用盖亚的复仇五段音效 |
-| 音频状态提示 | Playing/Settings | `data-hud=audio` + `aria-live` | 未解锁、静音或不支持时说明原因；解锁后更新 |
-| 校准区 | Calibration | `[data-hook=cal-pad]` + `data-action=cal-*` | 锁定、划动、空格结束、重测/保存 |
+| 文件导入 | Settings | `.pref-file` + `data-hook=background-music` / `background-image` / `hit-sound-file` / `kill-sequence-files` | 单段命中音或用户自备 Kill 1–5 五段导入；格式/大小/编号错误走页内提示，默认使用盖亚的复仇五段音效 |
+| 音频状态提示 | Playing/Settings | `data-hud=audio` + `aria-live` | 未解锁、静音、命中音量 0 或不支持时说明原因；解锁后更新 |
+| 校准区 | Calibration | `[data-hook=cal-pad]`、`data-hud=cal-*`、`data-action=cal-swipe` / `cal-reset` / `cal-save` / `cal-cancel` | 指针锁定、水平划动、空格结束单次；三次取均值，可重测、保存或取消 |
 | 目标球 | Playing | `render/canvas.ts` | 圆 + 半径由 `TargetSpec` 决定 |
-| 暂停遮罩 | Paused | 居中卡片 | 带「本局作废」说明 |
+| 暂停遮罩 | Paused | `.screen--paused` + `.pause-card` | 上一帧训练画布原样移入作为冻结背景（无输入、无新目标），其上压遮罩与居中卡片；冻结的时间/命中/点击由卡片显示；带「本局作废」说明 |
 | 提示条 | 全局底部 | `.note` | 弱化文字，说明键位与约束 |
 
 ### M18 本地音乐入口（原型已通过，非现有页面行为）
@@ -83,8 +95,11 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 
 ## 4. 交互与状态约定
 
-- 点击意图统一走 `data-action`；表单值统一走 `data-setting`（全局设置）或 `data-training`（本局参数）。
+- 点击意图统一走 `data-action`，设置分区切换走 `data-section`；设置页表单值走 `data-field`，本局参数走 `data-training`。
+- `.app-nav` 是全应用唯一全局头部；`data-route=settings` 时隐藏，设置页由页内独立 header（标题 + 返回首页）承担。
+- 校准页按钮用 `data-action=cal-swipe` / `cal-reset` / `cal-save` / `cal-cancel`，动态数字用 `data-hud=cal-state` / `cal-current` / `cal-samples`；指针锁定后水平划动，空格结束单次。
 - `Esc` 只在 `playing ↔ paused` 之间切换，不直接返回首页；退出需显式选择（本局作废）。
+- 暂停页把上一帧训练画布原样移入作为冻结背景，不重绘、不保留输入；冻结数值由暂停卡片显示，HUD 不保留。
 - 每屏单一根节点，带 `data-screen="<route>"`，用于冒烟测试与样式隔离。
 - 空数据：无历史局时统计表显示空态；所选时间范围无记录时可切回「全部」。旧局到期漏球未知时准确率显示 `—`；可计算的 0% 仍显示 `0%`。
 - Stats「清空历史」须确认，只删除历史局和对应行为日志；Settings「清空全部数据」须确认，删除本应用的浏览器元数据、浏览器素材和日志并重载，不触碰同源其它应用的键。引入本机库后，确认框须注明不会删除磁盘音乐库。
@@ -98,7 +113,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 
 1. 在 FigCraft 修改并保存；
 2. 更新本文件的页面/组件表；
-3. 同步 `src/ui/screens/` 与必要的测试；
+3. 同步 `src/ui/screens/` 与 `src/ui/styles/` 对应文件（入口仍为 `index.css`，复用样式先归入 `components.css`），并补必要的测试；
 4. 需要入库时导出 PNG/SVG 到 `designs/`，并在提交信息注明原型版本。
 
 未完成的界面（设计待补）：校准页视觉稿、完整准星编辑器（现有预设、颜色、倍率、描边、代码导入，以及内外线独立开关、长度、线宽、间隙和不透明度）、统计筛选细节、结算多模式变体。

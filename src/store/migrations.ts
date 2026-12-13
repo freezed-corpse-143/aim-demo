@@ -102,7 +102,8 @@ export function defaultPreferences(): Preferences {
   return {
     rawInput: true, background: "#101929", imageId: "", musicId: "", musicName: "",
     brightness: 0.35, musicVolume: 0.6, targetColor: "#FF8067", hollow: false,
-    marker: true, trail: false, mode: "afterHit", intervalMs: 1000, beatStep: 2,
+    marker: true, trail: false, trailMode: "hit", trailLengthPx: 300, trailLengthMs: 150,
+    mode: "afterHit", intervalMs: 1000, beatStep: 2,
     leadMs: 0, aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
     position: "uniform", saveHistory: true,
   };
@@ -122,7 +123,7 @@ export function defaultSettings(): Settings {
     hitSoundPackId: "hs_gaia",
     hitFxId: "fx_standard",
     voicePackId: null,
-    audio: { masterVolume: 0.8, muted: false, hitMuted: false, musicMuted: false },
+    audio: { masterVolume: 0.8, hitVolume: 0.5, muted: false, hitMuted: false, musicMuted: false },
     logSampleHz: 60,
   };
 }
@@ -169,6 +170,8 @@ export function migrateSettings(raw: unknown): Settings {
     voicePackId: typeof raw.voicePackId === "string" ? raw.voicePackId : null,
     audio: {
       masterVolume: num(audio.masterVolume, d.audio.masterVolume),
+      /* 旧 localStorage 没有 hitVolume 时补轻提示默认值；已有数值原样交给校验。 */
+      hitVolume: num(audio.hitVolume, d.audio.hitVolume),
       muted: bool(audio.muted, d.audio.muted),
       hitMuted: bool(audio.hitMuted, d.audio.hitMuted),
       musicMuted: bool(audio.musicMuted, d.audio.musicMuted),

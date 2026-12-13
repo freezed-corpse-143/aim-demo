@@ -12,7 +12,7 @@ import type {
   SpawnerConfig,
   ValidationIssue,
 } from "../../src/model/types";
-import { defaultTarget } from "../../src/store/migrations";
+import { defaultPreferences, defaultTarget } from "../../src/store/migrations";
 
 const paths = (issues: ValidationIssue[]) => issues.map((i) => i.path);
 
@@ -79,8 +79,9 @@ function makeSettings(over: Partial<Settings> = {}): Settings {
     hitSoundPackId: "hs_click",
     hitFxId: "fx_standard",
     voicePackId: null,
-    audio: { masterVolume: 0.8, muted: false, hitMuted: false, musicMuted: false },
+    audio: { masterVolume: 0.8, hitVolume: 0.5, muted: false, hitMuted: false, musicMuted: false },
     logSampleHz: 60,
+    preferences: defaultPreferences(),
     ...over,
   };
 }
@@ -216,8 +217,12 @@ describe("validateSettings", () => {
     expect(paths(validateSettings(makeSettings({ sensitivity: 6 })))).toContain("sensitivity");
     expect(paths(validateSettings(makeSettings({ dpi: 50 })))).toContain("dpi");
     expect(paths(validateSettings(makeSettings({ dpi: 800.5 })))).toContain("dpi");
-    const badAudio = makeSettings({ audio: { masterVolume: 1.5, muted: false, hitMuted: false, musicMuted: false } });
+    const badAudio = makeSettings({ audio: { masterVolume: 1.5, hitVolume: 0.5, muted: false, hitMuted: false, musicMuted: false } });
     expect(paths(validateSettings(badAudio))).toContain("audio.masterVolume");
+    const badHit = makeSettings({ audio: { ...makeSettings().audio, hitVolume: 1.2 } });
+    expect(paths(validateSettings(badHit))).toContain("audio.hitVolume");
+    const zeroHit = makeSettings({ audio: { ...makeSettings().audio, hitVolume: 0 } });
+    expect(paths(validateSettings(zeroHit))).toEqual([]);
     expect(
       paths(validateSettings({ ...makeSettings(), logSampleHz: 30 as unknown as 60 })),
     ).toContain("logSampleHz");
@@ -229,6 +234,22 @@ describe("validateSettings", () => {
       const bad = { ...base, audio: { ...base.audio, [key]: "yes" as unknown as boolean } };
       expect(paths(validateSettings(bad))).toContain(`audio.${key}`);
     }
+  });
+
+  it("轨迹两项始终校验，未启用的策略也不能保留非法值", () => {
+    const base = defaultPreferences();
+    const trail = (over: Partial<typeof base>) =>
+      paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
+    expect(trail({ trail: true, trailMode: "length", trailLengthPx: 0 })).toContain("trailLengthPx");
+    expect(trail({ trail: true, trailMode: "length", trailLengthPx: 300.5 })).toContain("trailLengthPx");
+    expect(trail({ trail: true, trailMode: "length", trailLengthPx: 10001 })).toContain("trailLengthPx");
+    expect(trail({ trail: true, trailMode: "time", trailLengthMs: 49 })).toContain("trailLengthMs");
+    expect(trail({ trail: true, trailMode: "time", trailLengthMs: 5001 })).toContain("trailLengthMs");
+    expect(trail({ trail: false, trailMode: "length", trailLengthPx: 0 })).toContain("trailLengthPx");
+    expect(trail({ trail: true, trailMode: "time", trailLengthPx: 0 })).toContain("trailLengthPx");
+    expect(trail({ trail: false, trailMode: "hit", trailLengthMs: 0 })).toContain("trailLengthMs");
+    expect(trail({ trail: true, trailLengthPx: null as unknown as number })).toContain("trailLengthPx");
+    expect(trail({ trailMode: "bogus" as never })).toContain("trailMode");
   });
 
   it("空 id 与非法校准被拒绝", () => {

@@ -70,6 +70,16 @@ it("分析可取消：中止后不采用结果", async () => {
   expect(music.beatsMs).toEqual([]);
 });
 
+it("通道增益只反映本局实际设值：无源为 0，播放时保持已设值", async () => {
+  const music = await loaded();
+  expect(music.channelGain).toBe(0);
+  music.setVolume(0.8 * 0.6);
+  music.sync(0, true);
+  expect(music.channelGain).toBeCloseTo(0.48);
+  music.sync(0, false);
+  expect(music.channelGain).toBe(0);
+});
+
 it("暂停停源，恢复与跳转按会话时间重对齐并循环", async () => {
   const music = await loaded();
   music.sync(0, true);

@@ -1,0 +1,15 @@
+/*
+ * 样式唯一入口。
+ * 顺序：令牌 → 外壳 → 复用组件 → 各页面 → 设置。
+ * settings.css 保持最后，它同时负责设置路由的外壳。
+ */
+@import "./tokens.css";
+@import "./base.css";
+@import "./components.css";
+@import "./home.css";
+@import "./setup.css";
+@import "./playing.css";
+@import "./result.css";
+@import "./stats.css";
+@import "./calibration.css";
+@import "./settings.css";

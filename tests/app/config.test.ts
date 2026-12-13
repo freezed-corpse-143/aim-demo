@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createConfigStore, type ConfigSnapshot, type ConfigSource } from "../../src/app/config";
-import { defaultSettings, defaultTraining } from "../../src/store/migrations";
+import { defaultPreferences, defaultSettings, defaultTraining } from "../../src/store/migrations";
 import type { RoundParams, Settings } from "../../src/model/types";
 import { SettingsDraft } from "../../src/app/settings-draft";
 
@@ -63,6 +63,28 @@ describe("config store", () => {
     expect(config.snapshot().training.radiusPx).toBe(32);
   });
 
+  it("背景与音效分区只重置和保存各自负责的音频字段", async () => {
+    const mem = memorySource({
+      settings: { ...defaultSettings(), audio: { masterVolume: 0.7, hitVolume: 0.4, muted: true, hitMuted: true, musicMuted: true } },
+    });
+    const config = await createConfigStore(mem.src);
+    const current = config.snapshot();
+    const crossTab = { ...current, settings: { ...current.settings, audio: { ...current.settings.audio, hitVolume: 0.9 } } };
+
+    const background = new SettingsDraft(2, current);
+    background.reset();
+    expect(background.settings.audio).toEqual({ masterVolume: 0.7, hitVolume: 0.4, muted: true, hitMuted: true, musicMuted: false });
+    /* 保存背景只覆盖 musicMuted；另一标签页已改的命中音量不能被草稿旧值盖掉。 */
+    expect(background.changes(crossTab).settings.audio).toEqual({ masterVolume: 0.7, hitVolume: 0.9, muted: true, hitMuted: true, musicMuted: false });
+
+    const sfx = new SettingsDraft(5, current);
+    sfx.reset();
+    sfx.settings.audio.hitVolume = 0.1;
+    expect(sfx.changes(crossTab).settings.audio).toEqual({ masterVolume: 0.8, hitVolume: 0.1, muted: false, hitMuted: false, musicMuted: true });
+    sfx.reset();
+    expect(sfx.settings.audio).toEqual({ ...defaultSettings().audio, musicMuted: true });
+  });
+
   it("音乐模式缺少文件时不落库", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);
@@ -94,12 +116,29 @@ describe("config store", () => {
 
   it("merges nested audio instead of replacing it", async () => {
     const mem = memorySource({
-      settings: { ...defaultSettings(), audio: { masterVolume: 0.8, muted: true, hitMuted: false, musicMuted: false } },
+      settings: { ...defaultSettings(), audio: { masterVolume: 0.8, hitVolume: 0.5, muted: true, hitMuted: false, musicMuted: false } },
     });
     const config = await createConfigStore(mem.src);
 
-    await config.updateSettings({ audio: { masterVolume: 0.3, muted: true, hitMuted: false, musicMuted: false } });
-    expect(config.snapshot().settings.audio).toEqual({ masterVolume: 0.3, muted: true, hitMuted: false, musicMuted: false });
+    await config.updateSettings({ audio: { masterVolume: 0.3, hitVolume: 0.5, muted: true, hitMuted: false, musicMuted: false } });
+    expect(config.snapshot().settings.audio).toEqual({ masterVolume: 0.3, hitVolume: 0.5, muted: true, hitMuted: false, musicMuted: false });
+  });
+
+  it("旧配置缺命中音量时补默认，显式非法值仍被拒绝", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const audio = { ...defaultSettings().audio } as Record<string, unknown>;
+    delete audio.hitVolume;
+    const old = JSON.stringify({ settings: { ...defaultSettings(), audio }, training: defaultTraining() });
+    expect(await config.importJson(old)).toEqual([]);
+    expect(mem.read().settings.audio.hitVolume).toBe(0.5);
+
+    const bad = JSON.stringify({
+      settings: { ...defaultSettings(), audio: { ...defaultSettings().audio, hitVolume: 1.5 } },
+      training: defaultTraining(),
+    });
+    const issues = await config.importJson(bad);
+    expect(issues.some((issue) => issue.path === "audio.hitVolume")).toBe(true);
   });
 
   it("rejects invalid settings without writing or notifying", async () => {
@@ -156,6 +195,47 @@ describe("config store", () => {
     expect(other.snapshot().training.durationSec).toBe(120);
     expect(fresh.read().settings.sensitivity).toBe(0.61);
     expect(fresh.read().training.durationSec).toBe(120);
+  });
+
+  it("导入旧配置只补缺失的轨迹字段，非法值仍被拒绝", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const preferences = { ...defaultPreferences() } as Record<string, unknown>;
+    delete preferences.trailMode;
+    delete preferences.trailLengthPx;
+    delete preferences.trailLengthMs;
+    const text = JSON.stringify({
+      settings: { ...defaultSettings(), preferences },
+      training: defaultTraining(),
+    });
+    expect(await config.importJson(text)).toEqual([]);
+    const saved = mem.read().settings.preferences!;
+    expect(saved.trailMode).toBe("hit");
+    expect(saved.trailLengthPx).toBe(300);
+    expect(saved.trailLengthMs).toBe(150);
+
+    const bad = {
+      settings: { ...defaultSettings(), preferences: { ...defaultPreferences(), trailMode: "bogus" as never } },
+      training: defaultTraining(),
+    };
+    const badIssues = await config.importJson(JSON.stringify(bad));
+    expect(badIssues.some((issue) => issue.path === "trailMode")).toBe(true);
+
+    /* 缺失项补默认，显式 null 必须拒绝；JSON 会丢掉 undefined 键。 */
+    const mixed = {
+      settings: {
+        ...defaultSettings(),
+        preferences: {
+          ...defaultPreferences(),
+          trailMode: undefined,
+          trailLengthPx: null as unknown as number,
+        },
+      },
+      training: defaultTraining(),
+    };
+    const mixedIssues = await config.importJson(JSON.stringify(mixed));
+    expect(mixedIssues.some((issue) => issue.path === "trailLengthPx")).toBe(true);
+    expect(mixedIssues.some((issue) => issue.path === "trailMode")).toBe(false);
   });
 
   it("rejects malformed or incomplete config files", async () => {

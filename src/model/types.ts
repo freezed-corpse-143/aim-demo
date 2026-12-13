@@ -119,6 +119,12 @@ export interface Preferences {
   hollow: boolean;
   marker: boolean;
   trail: boolean;
+  /** 移动轨迹存活策略：hit 每次命中重起笔，length 累计移动路径，time 按局内时长衰减。 */
+  trailMode: "hit" | "length" | "time";
+  /** trailMode = length 时的累计路径长度（CSS px）。 */
+  trailLengthPx: number;
+  /** trailMode = time 时的局内存活时长（ms）。 */
+  trailLengthMs: number;
   mode: "afterHit" | "interval" | "music";
   intervalMs: number;
   beatStep: number;
@@ -145,7 +151,7 @@ export interface Settings {
   hitFxId: string;
   voicePackId: string | null;
   /** muted 是总静音；hitMuted 只关命中音，musicMuted 只关背景音乐。 */
-  audio: { masterVolume: number; muted: boolean; hitMuted: boolean; musicMuted: boolean };
+  audio: { masterVolume: number; hitVolume: number; muted: boolean; hitMuted: boolean; musicMuted: boolean };
   logSampleHz: 0 | 60 | 120;
 }
 
@@ -256,8 +262,10 @@ export interface MotionFx {
   id: string;
   trail: {
     enabled: boolean;
+    mode: Preferences["trailMode"];
+    /** 固定路径长度策略的累计上限（CSS px）。 */
+    lengthPx: number;
     lengthMs: number;
-    samples: number;
     widthFromPx: number;
     widthToPx: number;
     opacityFrom: number;

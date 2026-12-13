@@ -1,5 +1,6 @@
 import type { Logger, RoundParams, Settings, ValidationIssue } from "../model/types";
 import { validateSettings } from "../model/validate";
+import { defaultPreferences, defaultSettings } from "../store/migrations";
 import { createLogger, errorText } from "./logger";
 
 /** 应用的完整可配置状态：设置 + 本局训练参数。 */
@@ -54,6 +55,25 @@ function mergeSettings(current: Settings, patch: Partial<Settings>): Settings {
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * 旧配置缺新增字段时只补缺失项；已有值（包括显式 null）原样保留，
+ * 交给 validateSettings 拒绝，不做无差别迁移。参数是本次 parsed 的临时对象。
+ */
+function withFieldDefaults(settings: Settings): Settings {
+  const p = settings.preferences;
+  if (p && typeof p === "object") {
+    const d = defaultPreferences();
+    if (p.trailMode === undefined) p.trailMode = d.trailMode;
+    if (p.trailLengthPx === undefined) p.trailLengthPx = d.trailLengthPx;
+    if (p.trailLengthMs === undefined) p.trailLengthMs = d.trailLengthMs;
+  }
+  const audio = settings.audio as Partial<Settings["audio"]> | null | undefined;
+  if (audio && typeof audio === "object" && audio.hitVolume === undefined) {
+    audio.hitVolume = defaultSettings().audio.hitVolume;
+  }
+  return settings;
+}
 
 export async function createConfigStore(src: ConfigSource, log: Logger = createLogger()): Promise<ConfigStore> {
   let current = await src.load();
@@ -140,19 +160,18 @@ export async function createConfigStore(src: ConfigSource, log: Logger = createL
       }
       const obj = parsed as { settings?: unknown; training?: unknown };
       const issues: ValidationIssue[] = [];
-      if (typeof obj.settings !== "object" || obj.settings === null) {
-        issues.push({ path: "settings", message: "缺少 settings" });
-      } else {
-        issues.push(...validateSettings(obj.settings as Settings));
-      }
+      const settings = typeof obj.settings === "object" && obj.settings !== null
+        ? withFieldDefaults(obj.settings as Settings)
+        : null;
+      if (settings) issues.push(...validateSettings(settings));
+      else issues.push({ path: "settings", message: "缺少 settings" });
       if (typeof obj.training !== "object" || obj.training === null) {
         issues.push({ path: "training", message: "缺少 training" });
       } else {
         issues.push(...validateTraining(obj.training as RoundParams));
       }
-      if (issues.length > 0) return issues;
+      if (issues.length > 0 || !settings) return issues;
 
-      const settings = obj.settings as Settings;
       const training = obj.training as RoundParams;
       return store.saveSection(settings, training);
     },

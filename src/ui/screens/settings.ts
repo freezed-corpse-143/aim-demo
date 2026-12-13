@@ -42,7 +42,7 @@ const row = (label:string, ...controls:VNode[]) => h('div',{class:'pref-row'},h(
 // Set range bounds before value: otherwise the browser rounds decimals using step=1.
 const input = (key:string, type:string, value:string|number, bounds = {}) => h('input',{ 'data-field':key, type, ...bounds, value });
 const toggle = (label:string, key:string, checked:boolean) => row(label,h('input',{type:'checkbox','aria-label':label,'data-field':key,checked}));
-const number = (label:string,key:string,value:number,min:number,max:number) => row(label,input(key,'number',value,{min,max,'aria-label':label}));
+const number = (label:string,key:string,value:number,min:number,max:number,required=false) => row(label,input(key,'number',value,{min,max,required,'aria-label':label}));
 const color = (label:string,key:string,value:string) => row(label,h('label',{class:'pref-color'},h('output',{},value),input(key,'color',value,{'aria-label':label})));
 const slider = (label:string,key:string,value:number,min:number,max:number,step:number,suffix='') => row(label,
   input(key,'range',value,{min,max,step,'aria-label':label,'data-unit':suffix}),h('output',{},suffix==='%'?`${Math.round(value*100)}%`:`${value}${suffix}`));
@@ -69,6 +69,19 @@ function crosshairLines(c: CrosshairPreset) {
           {min,max,step:'any',required:true,'aria-label':label+name,disabled:!line.visible})),
       ];
     }));
+}
+
+function trailFields(p: Preferences): VNode[] {
+  if (!p.trail) return [];
+  const explain = p.trailMode==='length' ? '保留最近一段移动路径，停下后不会消失。'
+    : p.trailMode==='time' ? '只保留最近一段时间的轨迹，停下后逐渐消失。'
+    : '从开局位置起画，命中后从命中点重新开始。空点或漏球不会清除轨迹。';
+  return [
+    select('轨迹存活','trailMode',p.trailMode,[['hit','每次命中重新起笔'],['length','固定路径长度'],['time','固定时间']]),
+    ...(p.trailMode==='length'?[number('路径长度 (px)','trailLengthPx',p.trailLengthPx,1,10000,true)]:[]),
+    ...(p.trailMode==='time'?[number('存活时长 (ms)','trailLengthMs',p.trailLengthMs,50,5000,true)]:[]),
+    note('轨迹存活说明',explain),
+  ];
 }
 
 function duration(ms:number) {
@@ -104,7 +117,7 @@ function musicPanel(m:SettingsModel, state:MusicLibraryView): [VNode[],VNode,VNo
     h('strong',{},id?name:changed?'移除背景音乐？':'无背景音乐'),
     h('span',{},!id ? '移除只解除选用，不删除音乐文件。' : ready ?
       `${duration(state.durationMs)}  ·  ${m.beats.length ? `约 ${Math.round(state.bpm)} BPM · ${m.beats.length} 个鼓点` : '未检测到可靠鼓点，仅作背景音乐'}` : '尚未就绪'),
-    h('div',{class:'pref-wave'},...state.waveform.map(v=>h('i',{style:`height:${Math.round(3+v*43)}px` }))));
+    h('div',{class:'pref-wave'},...state.waveform.map(v=>h('i',{style:`--peak:${v}`}))));
   const controls:VNode[] = [];
   if (ready && id) controls.push(action(state.playing?'暂停试听':'试听歌曲','music-listen',loading));
   if (id && !changed) controls.push(action('移除背景音乐','remove-music',loading));
@@ -145,8 +158,11 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
         ...(p.musicId ? [action('移除背景音乐','remove-music')] : []),
         h('button',{'data-section':4},'前往生成策略，设置跟随鼓点出靶 →'))];
     case 3: return [[color('靶点颜色','targetColor',p.targetColor),slider('靶点半径','radiusPx',t.radiusPx,8,40,1,' px'),
-      select('靶点外观','hollow',String(p.hollow),[['false','实心圆'],['true','空心圆']]),toggle('命中标记','marker',p.marker),toggle('显示移动轨迹','trail',p.trail)],
-      preview('靶点预览',h('canvas',{'data-hook':'training-preview'})),note('命中范围',h('span',{'data-hud':'diameter'},`直径 ${t.radiusPx*2} px，圆内均可命中。`),'靶点颜色可独立于准星颜色调整。')];
+      select('靶点外观','hollow',String(p.hollow),[['false','实心圆'],['true','空心圆']]),toggle('命中标记','marker',p.marker),
+      toggle('显示移动轨迹','trail',p.trail),
+      ...trailFields(p)],
+      preview('靶点预览',h('canvas',{'data-hook':'training-preview'})),note('命中范围',h('span',{'data-hud':'diameter'},`直径 ${t.radiusPx*2} px，圆内均可命中。`),'靶点颜色可独立于准星颜色调整。',
+        '移动轨迹只在准星移动时绘制，不参与命中判定。')];
     case 4: {
       const music=p.mode==='music';
       const lead=p.leadMs||m.leadMs;
@@ -161,18 +177,20 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
       return [[select('生成模式','mode',p.mode,[['afterHit','命中后刷新'],['interval','固定间隔'],['music','跟随音乐鼓点']]),...timing,
         select('生成位置','position',p.position,[['uniform','区域内随机'],['center','画布中心']]),
         ...(p.position==='uniform'?[row('生成区域（宽 × 高）',...(['areaW','areaH'] as const).map(k=>input(k,'number',Math.round(t[k]*100),{min:20,max:100,'aria-label':k==='areaW'?'宽度 %':'高度 %'})),h('span',{},'%'))]:[])],
-        music?preview('节奏预览',m.beats.length?h('div',{class:'pref-wave'},...m.peaks.map(v=>h('i',{style:`height:${Math.max(3,Math.round(90*v))}px` })),h('b',{},'出靶'),h('b',{},'鼓点')):h('span',{},'尚未检测到鼓点'),h('span',{},`提前 ${lead} ms`)):
-        preview('生成区域',h('div',{class:'pref-region',style:`width:${t.areaW*80}%;height:${t.areaH*65}%`},h('i',{style:`background:${p.targetColor}`}))),
+        music?preview('节奏预览',m.beats.length?h('div',{class:'pref-wave'},...m.peaks.map(v=>h('i',{style:`--peak:${v}`})),h('b',{},'出靶'),h('b',{},'鼓点')):h('span',{},'尚未检测到鼓点'),h('span',{},`提前 ${lead} ms`)):
+        preview('生成区域',h('div',{class:'pref-region',style:`--area-w:${t.areaW};--area-h:${t.areaH};--target-color:${p.targetColor}`},h('i'))),
         music?note(`${p.leadMs?'手动':'自动'}提前量 · ${lead} ms`,p.musicName?`${p.musicName} · ${m.beats.length} 个鼓点`:'请先在背景中保存音乐。',action('选择音乐 →','music-open'),'自动模式根据个人平均命中耗时调整。'):note('出靶规则',p.mode==='interval'?'下一靶出现时，未命中的旧靶计为漏球。':'命中后按设定延迟刷新，空枪不刷新。','在「背景」中添加音乐即可设置节奏训练。')];
     }
-    case 5: return [[slider('主音量','volume',s.audio.masterVolume,0,1,0.01,'%'),select('命中音','hitSoundPackId',s.hitSoundPackId,m.hitSoundOptions.map(o=>[o.id,o.name])),
+    case 5: return [[slider('主音量','volume',s.audio.masterVolume,0,1,0.01,'%'),slider('命中音量','hitVolume',s.audio.hitVolume,0,1,0.01,'%'),
+      select('命中音','hitSoundPackId',s.hitSoundPackId,m.hitSoundOptions.map(o=>[o.id,o.name])),
       row('自定义单段命中音',action('选择文件','import-hit-sound'),h('input',{hidden:true,type:'file',accept:'audio/*','data-hook':'hit-sound-file'})),
       row('自定义五段命中音',action('选择五段','import-kill-sequence'),h('input',{hidden:true,type:'file',multiple:true,accept:'audio/*','data-hook':'kill-sequence-files'})),
       toggle('静音命中音','hitMuted',s.audio.hitMuted),toggle('全部静音','muted',s.audio.muted)],
       preview('命中音试听',h('canvas',{'data-hook':'sample-wave','aria-label':'命中音波形'}),
         h('div',{class:'pref-sounds'},...[0,1,2,3,4].map(i=>h('button',{'data-action':'preview-sound','data-index':i},`▶ 0${i+1}`))),
         h('span',{'data-hud':'audio'},m.audioNotice)),
-      note('五段循环','命中后依次播放，空枪不推进。','文件名需含 Kill 1 至 Kill 5，单文件 ≤ 3 MB。')];
+      note('五段循环','命中后依次播放，空枪不推进。','文件名需含 Kill 1 至 Kill 5，单文件 ≤ 3 MB。',
+        '命中音量是通道增益上限：100% 也仅为背景音乐通道的 −9 dB；无音乐时按主音量独立播放，不压低音乐。')];
     default:return [[toggle('保存训练历史','saveHistory',p.saveHistory),toggle('记录鼠标轨迹','logSampleHz',s.logSampleHz!==0),
       row('导出本地配置',action('导出配置','config-export')),row('从文件导入配置',action('导入配置','config-import')),row('清空全部数据',action('清空数据','clear'))],
       preview('本地存储',h('em',{},`${m.storedRounds} 局`),h('div',{},`历史记录占用 ${m.historyKb} KB`),
@@ -192,7 +210,7 @@ export function settingsScreen(m: SettingsModel): VNode {
   return h('section',{'data-screen':'settings',class:'prefs'},
     h('header',{inert:confirm},h('h1',{},'设置'),h('a',{href:'#/home'},'←　返回首页')),
     h('div',{class:'pref-layout',inert:confirm},h('nav',{'aria-label':'设置分区'},...names.map((name,i)=>h('button',{'data-section':i,'aria-current':m.section===i?'page':'false',disabled:m.busy},
-      h('svg',{viewBox:'0 0 24 24',width:23,height:23,fill:'none',stroke:'currentColor','stroke-width':1.7,'aria-hidden':'true'},h('path',{d:icons[i]})),name))),
+      h('svg',{viewBox:'0 0 24 24','aria-hidden':'true'},h('path',{d:icons[i]})),name))),
       h('main',{},h('h2',{},state?'背景  /  本机音乐库':names[m.section]),h('p',{},state?'只保存在这台电脑。保存选曲不会自动开启跟拍。':subtitles[m.section]),
         h('div',{class:'pref-content'},h('fieldset',{disabled:m.busy},...fields),h('aside',{},visual,detail)))),
     h('footer',{inert:confirm},h('span',{role:'status','data-hud':'settings'},m.conflict?'其他标签页已更改背景设置，请选择如何处理。':m.message||'仅保存当前分区，保存后立即生效。'),...actions),

@@ -79,19 +79,30 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
   return { canvas, calls, size };
 }
 
-function motionFx(): MotionFx {
+function motionFx(
+  mode: "hit" | "length" | "time" = "time",
+  over: Partial<MotionFx["trail"]> = {},
+): MotionFx {
   return {
     schemaVersion: 1,
     id: "trail",
     trail: {
-      enabled: true, lengthMs: 500, samples: 4,
+      enabled: true, mode, lengthMs: 500, lengthPx: 200,
       widthFromPx: 3, widthToPx: 1,
-      opacityFrom: 0.8, opacityTo: 0,
+      opacityFrom: 0.8, opacityTo: 0.2,
       blend: "normal", spline: "linear",
+      ...over,
     },
     lag: { enabled: false, follow: 1 },
     kick: { enabled: false, pxPerHit: 0, decayMs: 0, axis: "up" },
   };
+}
+
+/** 不画任何准星线，令调用记录只含轨迹。 */
+function barePreset(): CrosshairPreset {
+  const p = preset();
+  p.inner.visible = false;
+  return p;
 }
 
 function frame(over: Partial<RenderFrame> = {}): RenderFrame {
@@ -242,18 +253,188 @@ describe("createCanvasRenderer", () => {
     expect(ops(calls, "moveTo")[0]).toEqual([100, 196]);
   });
 
-  it("轨迹按时间淡出、容量封顶，静止超过时长后消失", () => {
+  it("时间模式按窗口保留全部采样并淡出", () => {
     const { canvas, calls } = fakeCanvas();
-    const r = createCanvasRenderer(canvas, { crosshair: preset(), motionFx: motionFx() });
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      motionFx: motionFx("time", { lengthMs: 500 }),
+    });
     for (let n = 0; n <= 4; n++) r.render(frame({ nowMs: n * 50, crosshair: { x: 100 + n * 10, y: 200 } }));
-    // 四个采样点至多三条轨迹线，最旧 x=100 已被环形缓冲覆盖。
-    expect(ops(calls, "moveTo").slice(-7, -4)).toEqual([[110, 200], [120, 200], [130, 200]]);
-    const trailStrokes = ops(calls, "stroke").slice(-7, -4);
-    expect(trailStrokes[0][0] as number).toBeLessThan(trailStrokes[2][0] as number);
-    expect(trailStrokes[0][1] as number).toBeLessThan(trailStrokes[2][1] as number);
     calls.length = 0;
-    r.render(frame({ nowMs: 800, crosshair: { x: 140, y: 200 } }));
-    expect(ops(calls, "stroke")).toHaveLength(4);
+    r.render(frame({ nowMs: 210, crosshair: { x: 140, y: 200 } }));
+    expect(ops(calls, "moveTo")).toEqual([[100, 200], [110, 200], [120, 200], [130, 200]]);
+    const strokes = ops(calls, "stroke");
+    expect(strokes).toHaveLength(4);
+    // 越新越不透明、越粗。
+    expect(strokes[0][0] as number).toBeLessThan(strokes[3][0] as number);
+    expect(strokes[0][1] as number).toBeLessThan(strokes[3][1] as number);
+  });
+
+  it("时间模式静止超过窗口即过期；久停再动从停点画出首段", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      motionFx: motionFx("time", { lengthMs: 500 }),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({ nowMs: 50, crosshair: { x: 110, y: 200 } }));
+    calls.length = 0;
+    r.render(frame({ nowMs: 650, crosshair: { x: 110, y: 200 } }));
+    expect(ops(calls, "stroke")).toHaveLength(0);
+    calls.length = 0;
+    r.render(frame({ nowMs: 700, crosshair: { x: 120, y: 200 } }));
+    // 新段按段终点（移动时刻）计龄，停点虽早，再动首段仍即刻可见。
+    expect(ops(calls, "moveTo")).toEqual([[110, 200]]);
+    expect(ops(calls, "lineTo")).toEqual([[120, 200]]);
+    expect(ops(calls, "stroke")).toHaveLength(1);
+  });
+
+  it("时间模式按段终点计龄：停顿 490ms 后移动的新段仍有完整窗口", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      motionFx: motionFx("time", { lengthMs: 500 }),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({ nowMs: 10, crosshair: { x: 110, y: 200 } }));
+    r.render(frame({ nowMs: 500, crosshair: { x: 120, y: 200 } }));
+    calls.length = 0;
+    r.render(frame({ nowMs: 900, crosshair: { x: 120, y: 200 } }));
+    // A→B 已过期；B→C 距其终点仅 400ms，仍在窗口内。
+    expect(ops(calls, "moveTo")).toEqual([[110, 200]]);
+    expect(ops(calls, "lineTo")).toEqual([[120, 200]]);
+    calls.length = 0;
+    r.render(frame({ nowMs: 1001, crosshair: { x: 120, y: 200 } }));
+    expect(ops(calls, "stroke")).toHaveLength(0);
+  });
+
+  it("长度模式按弯折路径累计弧长裁剪，不随时间消失", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      motionFx: motionFx("length", { lengthPx: 250 }),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({ nowMs: 50, crosshair: { x: 250, y: 200 } }));
+    r.render(frame({ nowMs: 100, crosshair: { x: 250, y: 350 } }));
+    calls.length = 0;
+    r.render(frame({ nowMs: 100, crosshair: { x: 250, y: 350 } }));
+    // 弯折折线总长 300，预算 250：旧端沿第一段在 x=150 处插值裁掉。
+    expect(ops(calls, "moveTo")).toEqual([[150, 200], [250, 200]]);
+    expect(ops(calls, "lineTo")).toEqual([[250, 200], [250, 350]]);
+    calls.length = 0;
+    r.render(frame({ nowMs: 60000, crosshair: { x: 250, y: 350 } }));
+    expect(ops(calls, "stroke")).toHaveLength(2);
+  });
+
+  it("固定长度模式不因命中清空轨迹", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      marker: false,
+      motionFx: motionFx("length", { lengthPx: 250 }),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({ nowMs: 50, crosshair: { x: 250, y: 200 } }));
+    r.render(frame({ nowMs: 100, crosshair: { x: 250, y: 350 } }));
+    calls.length = 0;
+    r.render(frame({
+      nowMs: 120,
+      crosshair: { x: 250, y: 350 },
+      hud: { ...frame().hud, hits: 1, clicks: 2 },
+      impacts: [{ x: 250, y: 350, tMs: 110, targetId: "t1" }],
+    }));
+    expect(ops(calls, "moveTo")).toEqual([[150, 200], [250, 200]]);
+  });
+
+  it("命中模式从开局位置起画，空点不清空，命中从真实点击位置重新起段", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      marker: false,
+      motionFx: motionFx("hit"),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({ nowMs: 50, crosshair: { x: 120, y: 200 } }));
+    expect(ops(calls, "moveTo")).toEqual([[100, 200]]);
+    calls.length = 0;
+    // 空枪只增加 clicks，轨迹保持。
+    r.render(frame({
+      nowMs: 70,
+      crosshair: { x: 120, y: 200 },
+      hud: { ...frame().hud, clicks: 1 },
+    }));
+    expect(ops(calls, "moveTo")).toEqual([[100, 200]]);
+    calls.length = 0;
+    // 命中：旧段清掉，以 impact 的真实点击位置 (300,400) 起段；准星已到 (400,400)。
+    r.render(frame({
+      nowMs: 100,
+      crosshair: { x: 400, y: 400 },
+      hud: { ...frame().hud, hits: 1, clicks: 2 },
+      impacts: [{ x: 300, y: 400, tMs: 90, targetId: "t1" }],
+    }));
+    expect(ops(calls, "moveTo")).toEqual([[300, 400]]);
+    expect(ops(calls, "lineTo")).toEqual([[400, 400]]);
+  });
+
+  it("跨帧多次命中只以最新点击位置为锚点", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      marker: false,
+      motionFx: motionFx("hit"),
+    });
+    r.render(frame({ nowMs: 0, crosshair: { x: 100, y: 200 } }));
+    r.render(frame({
+      nowMs: 100,
+      crosshair: { x: 400, y: 400 },
+      hud: { ...frame().hud, hits: 2, clicks: 3 },
+      impacts: [
+        { x: 300, y: 300, tMs: 60, targetId: "t1" },
+        { x: 400, y: 400, tMs: 80, targetId: "t2" },
+      ],
+    }));
+    calls.length = 0;
+    r.render(frame({
+      nowMs: 120,
+      crosshair: { x: 450, y: 400 },
+      hud: { ...frame().hud, hits: 2, clicks: 3 },
+    }));
+    expect(ops(calls, "moveTo")).toEqual([[400, 400]]);
+  });
+
+  it("首次 playing 已有命中时也从最新点击位置起段", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      marker: false,
+      motionFx: motionFx("hit"),
+    });
+    r.render(frame({
+      nowMs: 0,
+      crosshair: { x: 400, y: 400 },
+      hud: { ...frame().hud, hits: 1, clicks: 1 },
+      impacts: [{ x: 300, y: 300, tMs: 0, targetId: "t1" }],
+    }));
+    // 锚点与准星不同：首帧应从真实点击位置 (300,300) 起段。
+    expect(ops(calls, "moveTo")).toEqual([[300, 300]]);
+    expect(ops(calls, "lineTo")).toEqual([[400, 400]]);
+  });
+
+  it("长轨迹简化不丢起点，最新位置仍在", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, {
+      crosshair: barePreset(),
+      motionFx: motionFx("hit"),
+    });
+    for (let n = 0; n < 1500; n++) {
+      r.render(frame({ nowMs: n, crosshair: { x: 100 + n, y: 200 } }));
+      calls.length = 0;
+    }
+    r.render(frame({ nowMs: 1500, crosshair: { x: 1600, y: 200 } }));
+    expect(ops(calls, "moveTo")[0]).toEqual([100, 200]);
+    const lines = ops(calls, "lineTo");
+    expect(lines[lines.length - 1]).toEqual([1600, 200]);
   });
 
   it("减少动态效果时完全没有轨迹，即使预设开启", () => {

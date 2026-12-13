@@ -1,0 +1,49 @@
+/* 360° 校准：暂无设计稿，沿用全局外壳。 */
+.screen--calibration {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.calibration-pad {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 48px 24px;
+  border: 1px dashed var(--line-strong);
+  text-align: center;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.calibration-pad__state {
+  color: var(--ink);
+  font-size: var(--font-md);
+}
+
+.calibration-pad__current {
+  color: var(--ink);
+  font-size: var(--font-xl);
+  font-variant-numeric: tabular-nums;
+}
+
+.calibration-pad__samples {
+  color: var(--muted);
+  font-size: var(--font-sm);
+}
+
+.calibration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.calibration-warning {
+  color: var(--danger);
+  font-size: var(--font-base);
+}
+
+@media (max-width: 560px) {
+  .calibration-actions .btn {
+    flex: 1 1 100%;
+  }
+}

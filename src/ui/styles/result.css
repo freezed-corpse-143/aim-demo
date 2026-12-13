@@ -1,0 +1,121 @@
+/* 05 结算：准确率与指标并列，命中分布置左，动作置底。 */
+.screen--result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 396px);
+  grid-auto-flow: row dense;
+  gap: var(--space-6) 40px;
+  align-items: start;
+}
+
+.screen--result > .screen__head,
+.screen--result > .result-actions {
+  grid-column: 1 / -1;
+}
+
+.result-summary {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+}
+
+.result-accuracy {
+  margin: var(--space-3) 0 var(--space-2);
+  color: var(--ink);
+  font-size: clamp(64px, 7vw, 96px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.result-counts {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: var(--font-md);
+}
+
+.result-summary .note {
+  margin-top: var(--space-1);
+}
+
+.result-summary ~ .stat-grid,
+.screen--result > .stat-grid {
+  grid-column: 2;
+}
+
+.result-distribution {
+  grid-column: 1;
+  padding: var(--space-6);
+}
+
+.hitmap {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: clamp(200px, 28vh, 320px);
+  margin-top: var(--space-3);
+}
+
+.hitmap__area {
+  fill: var(--preview);
+}
+
+.hitmap__hit {
+  fill: var(--target);
+  fill-opacity: 0.55;
+  stroke: none;
+}
+
+.result-distribution .note {
+  margin-top: var(--space-3);
+}
+
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+  margin-top: 0;
+}
+
+.result-actions .btn {
+  min-width: 200px;
+  min-height: 52px;
+  font-size: var(--font-md);
+}
+
+.result-actions .btn--primary {
+  min-width: 300px;
+}
+
+.result-actions .link {
+  font-size: var(--font-base);
+}
+
+@media (max-width: 1000px) {
+  .screen--result {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .screen--result > .stat-grid,
+  .result-distribution {
+    grid-column: 1;
+  }
+}
+
+@media (max-width: 700px) {
+  .result-actions {
+    gap: var(--space-3);
+  }
+
+  .result-actions .btn,
+  .result-actions .btn--primary {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .result-distribution {
+    padding: var(--space-4);
+  }
+}

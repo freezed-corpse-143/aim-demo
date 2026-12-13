@@ -43,7 +43,10 @@ interface Settings {
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
   audio: {
     masterVolume: number;   // 0 – 1
-    muted: boolean;
+    hitVolume: number;      // 0 – 1，命中音相对音乐通道 −9 dB 轻提示上限内的百分比
+    muted: boolean;         // 总静音
+    hitMuted: boolean;      // 只关命中音
+    musicMuted: boolean;    // 只关背景音乐
   };
   logSampleHz: 0 | 60 | 120;        // 0 = 不记录；设备实测 ~144 Hz 上限
 }
@@ -154,6 +157,8 @@ interface Meta {
 [共享类型](../../src/model/types.ts)定义 `MusicRef`、`MusicTrack`、`MusicLibrary`、`MusicTimebase`、`BeatMap` 和 `RhythmSnapshot`。[纯校验](../../src/model/music-library.ts)只判断引用和数据是否合法，不访问磁盘或改变已保存的配置。服务接入时另验原始媒体；合法摘要不能证明文件可解码。
 
 现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。继续复用字段，不把播放器、路径或文件字节放入设置。
+
+移动轨迹也属于 `preferences`：`trail` 为开关，`trailMode` 为 `hit | length | time`（每次命中重起笔 / 固定累计路径 / 固定局内时长），`trailLengthPx` 为 1–10000 整数，`trailLengthMs` 为 50–5000 整数；两项始终校验，未启用的策略也不能保存非法值。
 
 | 数据 | 归属与最小字段 | 约束 |
 |---|---|---|

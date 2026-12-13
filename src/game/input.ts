@@ -19,6 +19,8 @@ export interface PointerTargets {
   preferRaw?: boolean;
   /** 原始输入与普通锁定都失败时通知 UI，让用户重试。 */
   lockFailed?: () => void;
+  /** 指针锁定成功并生效时通知 UI，便于清除失败提示。 */
+  lockOk?: () => void;
 }
 
 export interface PointerInput {
@@ -91,7 +93,8 @@ export function createPointerInput(
   };
 
   const onLockChange = (): void => {
-    if (!isLocked()) targets.pause();
+    if (isLocked()) targets.lockOk?.();
+    else targets.pause();
   };
 
   surface.addEventListener("mousemove", onMove);

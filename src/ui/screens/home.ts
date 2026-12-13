@@ -38,17 +38,6 @@ export function homeScreen(m: HomeModel): VNode {
     "section",
     { class: "screen screen--home", "data-screen": "home" },
     h(
-      "header",
-      { class: "shell-header" },
-      h("span", { class: "brand" }, "AIM TRAIN"),
-      h(
-        "nav",
-        { class: "shell-nav" },
-        h("a", { class: "link", href: "#/stats" }, "统计"),
-        h("a", { class: "link", href: "#/settings" }, "设置"),
-      ),
-    ),
-    h(
       "div",
       { class: "home-hero" },
       h("h1", { class: "home-title" }, "点球训练"),

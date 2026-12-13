@@ -1,0 +1,113 @@
+/* 06 统计：趋势图、历史表与空态。SVG 几何留在 markup。 */
+.screen--stats .screen__head--row {
+  align-items: center;
+}
+
+.stats-chart {
+  padding: var(--space-6);
+  overflow-x: auto;
+}
+
+.stats-summary {
+  margin-top: var(--space-2);
+}
+
+/*
+ * viewBox 固定为 320×120，但宽度铺满卡片、限高约 280px。
+ * 字号/圆点/线宽按约 2.1–2.4 倍缩放反推，渲染后约 10–11px、8px 直径、2px 线。
+ * 窄屏保底 680px 宽并横向滚动，避免文字和圆点被压缩。
+ */
+.stats-trend {
+  display: block;
+  width: 100%;
+  min-width: 680px;
+  height: auto;
+  max-height: 280px;
+  margin-top: var(--space-3);
+}
+
+.stats-trend .trend-axis {
+  stroke: var(--faint);
+  stroke-width: 0.6px;
+}
+
+.stats-trend line[data-series="accuracy"] {
+  stroke: var(--chart-accuracy);
+  stroke-width: 0.85px;
+}
+
+.stats-trend line[data-series="reaction"] {
+  stroke: var(--chart-reaction);
+  stroke-width: 0.85px;
+  stroke-dasharray: 2.4px 2.4px;
+}
+
+.stats-trend circle {
+  r: 1.8px;
+}
+
+.stats-trend circle[data-series="accuracy"] {
+  fill: var(--chart-accuracy);
+}
+
+.stats-trend circle[data-series="reaction"] {
+  fill: var(--chart-reaction);
+}
+
+.stats-trend text {
+  fill: var(--faint);
+  font-family: var(--font-sans);
+  font-size: 4.7px;
+}
+
+.stats-trend .trend-label--accuracy {
+  fill: var(--chart-accuracy);
+}
+
+.stats-trend .trend-label--reaction {
+  fill: var(--chart-reaction);
+}
+
+.stats-chart .legend {
+  margin-top: var(--space-4);
+}
+
+.stats-table {
+  margin-top: var(--space-2);
+}
+
+/* 前两列是时间与模式，其余数字列右对齐。 */
+.stats-table th:nth-child(n + 3),
+.stats-table td:nth-child(n + 3) {
+  text-align: right;
+}
+
+.stats-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-top: var(--space-3);
+}
+
+.stats-foot .link {
+  color: var(--muted);
+  font-size: var(--font-xs);
+}
+
+@media (max-width: 1100px) {
+  .stats-table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+@media (max-width: 700px) {
+  .stats-chart {
+    padding: var(--space-4);
+  }
+
+  .stats-foot {
+    flex-wrap: wrap;
+  }
+}

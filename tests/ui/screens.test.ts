@@ -424,6 +424,27 @@ describe("screens", () => {
     expectText(empty, ["本机音乐库还是空的", "当前使用", "待保存", "导入本地音乐"]);
   });
 
+  it("轨迹存活控件随开关与模式切换", () => {
+    const trail = (over: Partial<typeof settings.preferences>) =>
+      settingsScreen({ ...settings, section: 3, preferences: { ...settings.preferences, ...over } });
+    const off = expectText(trail({ trail: false, trailMode: "length" }), ["显示移动轨迹"]);
+    expect(off).not.toContain("轨迹存活");
+    const length = expectText(trail({ trail: true, trailMode: "length" }),
+      ["轨迹存活", "路径长度 (px)", "保留最近一段移动路径，停下后不会消失。"]);
+    expect(length).not.toContain("存活时长 (ms)");
+    expect(length).not.toContain("从开局位置起画");
+    expect(length).not.toContain("只保留最近一段时间的轨迹");
+    const time = expectText(trail({ trail: true, trailMode: "time" }),
+      ["轨迹存活", "存活时长 (ms)", "只保留最近一段时间的轨迹，停下后逐渐消失。"]);
+    expect(time).not.toContain("路径长度 (px)");
+    expect(time).not.toContain("从开局位置起画");
+    const hit = expectText(trail({ trail: true, trailMode: "hit" }),
+      ["每次命中重新起笔", "从开局位置起画", "空点或漏球不会清除轨迹"]);
+    expect(hit).not.toContain("路径长度 (px)");
+    expect(hit).not.toContain("存活时长 (ms)");
+    expect(hit).not.toContain("保留最近一段移动路径");
+  });
+
   it("节奏模式使用个人提前量并提示缺少音乐", () => {
     expectText(settingsScreen({ ...settings, section: 4, preferences: { ...settings.preferences, mode: "music" } }),
       ["鼓点前 330 ms", "请先在背景中保存音乐", "每 2 拍生成 1 个"]);

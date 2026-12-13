@@ -1,0 +1,118 @@
+/*
+ * 设计令牌：颜色、字号、圆角、间距与通栏宽度的唯一来源。
+ * 数值取自 FigCraft 原型 Prototype 页（1440×900 帧）。
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-base: 14px;
+  --font-md: 15px;
+  --font-lg: 18px;
+  --font-xl: 28px;
+  --font-title: 32px;
+
+  /* 通栏：顶栏与 #app 共用 */
+  --shell-max: 1440px;
+  --shell-pad: 64px;
+
+  /* 文字 */
+  --ink: #111111;
+  --muted-strong: #444444;
+  --muted: #666666;
+  --faint: #6b6b6b;
+
+  /* 表面与分隔 */
+  --bg: #ffffff;
+  --surface: #f7f7f7;
+  --surface-raised: #ffffff;
+  --line: #e5e5e5;
+  --line-soft: #efefef;
+  --line-strong: #d9d9d9;
+  --ring: #e0e0e0;
+
+  /* 操作 */
+  --accent: #111111;
+  --accent-ink: #ffffff;
+  --accent-soft: #f7f7f7;
+  --danger: #c0392b;
+  --danger-soft: #fff0ef;
+
+  /* 训练场景 */
+  --preview: #0e0e0e;
+  --preview-ink: #ffffff;
+  --preview-muted: #999999;
+  --preview-faint: #666666;
+  --mint: #54e3d4;
+  --target: #ff8067;
+  --scrim: #000000;
+  --shadow-lg: 0 24px 80px #00000066;
+
+  /* 图表 */
+  --chart-accuracy: #087a7d;
+  --chart-reaction: #ae5a00;
+
+  /* 尺寸 */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #eeeeee;
+    --muted-strong: #bbbbbb;
+    --muted: #999999;
+    --faint: #aaaaaa;
+    --bg: #111111;
+    --surface: #1a1a1a;
+    --surface-raised: #171717;
+    --line: #333333;
+    --line-soft: #282828;
+    --line-strong: #444444;
+    --ring: #333333;
+    --accent: #eeeeee;
+    --accent-ink: #111111;
+    --accent-soft: #1f1f1f;
+    --danger: #ff6b6b;
+    --danger-soft: #2a1515;
+    --chart-accuracy: #5ad1c9;
+    --chart-reaction: #e3a04a;
+  }
+}
+
+/*
+ * 设置页是独立视觉主题（白底、蓝色主色）。
+ * 只覆盖令牌，布局仍由 settings.css 负责。
+ */
+body[data-route="settings"] {
+  color-scheme: light;
+  --font-sans: Inter, system-ui, "Microsoft YaHei", sans-serif;
+  --bg: #ffffff;
+  --ink: #192334;
+  --muted-strong: #444444;
+  --muted: #5c697d;
+  --faint: #6b6b6b;
+  --line: #dfe5eb;
+  --line-soft: #efefef;
+  --line-strong: #d9d9d9;
+  --surface: #f4f6f9;
+  --surface-raised: #ffffff;
+  --accent: #225edb;
+  --accent-ink: #ffffff;
+  --accent-soft: #eaf1ff;
+  --danger: #b32d37;
+  --danger-soft: #fff0ef;
+  --preview: #101929;
+  --preview-ink: #e2ebf7;
+  --mint: #54e3d4;
+  --target: #ff8067;
+}

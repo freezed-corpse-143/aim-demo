@@ -9,9 +9,9 @@
 |---|---|---|
 | 构建 | **Vite** | 零配置 TS/Worker 打包，热更新够快 |
 | 语言 | **TypeScript（strict）** | 数据模型已写成接口，直接当契约用 |
-| 渲染 | **Canvas 2D** | 一屏 ≤5 球、≤64 段轨迹、≤200 粒子，2D 上下文远未到瓶颈 |
+| 渲染 | **Canvas 2D** | 同屏靶点上限 20（「保持数量」策略）；轨迹上限 1024 点、超限保形简化；命中特效默认 ring + marker，粒子 burst 默认关闭，2D 上下文远未到瓶颈 |
 | UI | **原生 DOM + 小模板函数** | 7 个静态屏 + 表单/表格；框架带来的状态复杂度大于收益 |
-| 音频 | **Web Audio API** | 多声部、低延迟、`decodeAudioData`、总线 ducking |
+| 音频 | **Web Audio API** | 低延迟、`decodeAudioData`、命中音与音乐各自独立增益通路（不做 ducking） |
 | 存储 | **localStorage（元数据）+ IndexedDB（Blob/ArrayBuffer）** | 见 `data-model.md §3` |
 | 生成脚本 | **Dedicated Worker** | 沙箱 + 超时；见 `runtime-model §4` |
 | 测试 | **Vitest** | 纯逻辑单测（PRNG、指标、映射、校验） |
@@ -19,7 +19,7 @@
 
 浏览器第三方运行时依赖：**零**（IndexedDB 用原生 API 的薄封装，不引 idb-keyval）。
 
-### 1.1 M18 音乐库例外（已选本机后端，待实现）
+### 1.1 M18 音乐库例外（本机后端已实现）
 
 当前 v0 仍是纯浏览器应用。用户选定的 M18 方案只将**用户主动保存的背景音乐及其分析结果**交给本机服务，不引入云端账号、远端上传或游戏服务端。下文 v0 的二进制存储规则继续适用于其他素材和日志。
 
@@ -42,7 +42,7 @@
 
 1. **Pointer Lock + 相对位移 + 自绘准星**。系统光标不可用，`movementX/Y` 是唯一输入源。
 2. **采样与渲染解耦**。渲染走 `requestAnimationFrame`；行为日志与轨迹采样挂 `pointerrawupdate` + `event.getCoalescedEvents()`，采样率由设备事件率决定，不受屏幕刷新率限制。
-3. **音频必须 Web Audio**。`HTMLAudioElement` 无 polyphony、无逐声部增益、解码不可控。
+3. **音频必须 Web Audio**。`HTMLAudioElement` 无法按需解码、逐次控制增益或与页面时基精确对齐。
 4. **二进制必须 IndexedDB**。localStorage 只有 5 MB 且同步写会卡主线程。
 5. **生成脚本必须 Worker**。主线程执行用户脚本既有超时风险也有 DOM 访问面。
 

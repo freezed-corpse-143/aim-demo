@@ -2,13 +2,16 @@ import type { Preferences, RoundParams, Settings } from '../model/types';
 import { defaultPreferences, defaultSettings, defaultTraining } from '../store/migrations';
 import type { ConfigSnapshot } from './config';
 
-const sections: { settings?: (keyof Settings)[]; prefs?: (keyof Preferences)[]; training?: (keyof RoundParams)[] }[] = [
+type AudioKey = keyof Settings['audio'];
+
+/* audio 按字段归属：背景只管音乐静音，音效管其余；避免分区重置/保存互相覆盖。 */
+const sections: { settings?: (keyof Settings)[]; audio?: AudioKey[]; prefs?: (keyof Preferences)[]; training?: (keyof RoundParams)[] }[] = [
   { settings: ['sensitivity','dpi','invertY','calibration'], prefs: ['rawInput'] },
   { settings: ['crosshairId','crosshairScale'] },
-  { settings: ['audio'], prefs: ['background','imageId','musicId','musicName','brightness','musicVolume'] },
-  { prefs: ['targetColor','hollow','marker','trail'], training: ['radiusPx'] },
+  { audio: ['musicMuted'], prefs: ['background','imageId','musicId','musicName','brightness','musicVolume'] },
+  { prefs: ['targetColor','hollow','marker','trail','trailMode','trailLengthPx','trailLengthMs'], training: ['radiusPx'] },
   { prefs: ['mode','intervalMs','beatStep','leadMs','aliveMode','aliveMs','aliveLimit','position'], training: ['areaW','areaH','refreshDelayMs'] },
-  { settings: ['audio','hitSoundPackId'] },
+  { audio: ['masterVolume','hitVolume','muted','hitMuted'], settings: ['hitSoundPackId'] },
   { settings: ['logSampleHz'], prefs: ['saveHistory'] },
 ];
 
@@ -32,7 +35,9 @@ export class SettingsDraft {
 
   reset() {
     const fields = sections[this.section];
-    Object.assign(this.settings, pick(defaultSettings(), fields.settings));
+    const defaults = defaultSettings();
+    if (fields.audio) Object.assign(this.settings.audio, pick(defaults.audio, fields.audio));
+    Object.assign(this.settings, pick(defaults, fields.settings));
     Object.assign(this.preferences, pick(defaultPreferences(), fields.prefs));
     Object.assign(this.training, pick(defaultTraining(), fields.training));
     this.dirty = true;
@@ -40,7 +45,10 @@ export class SettingsDraft {
 
   changes(current: ConfigSnapshot) {
     const fields = sections[this.section];
-    const settings = pick(this.settings, fields.settings);
+    const settings: Partial<Settings> = pick(this.settings, fields.settings);
+    if (fields.audio) {
+      settings.audio = { ...current.settings.audio, ...pick(this.settings.audio, fields.audio) };
+    }
     if (fields.prefs) {
       settings.preferences = { ...defaultPreferences(), ...current.settings.preferences, ...pick(this.preferences, fields.prefs) };
     }
