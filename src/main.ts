@@ -20,7 +20,6 @@ import type {
   VNode,
 } from "./model/types";
 import { computeStats, summarize } from "./model/metrics";
-import { computeBehavior } from "./model/behavior";
 import { validateCrosshair } from "./model/validate";
 import { parseValorantPrimary } from "./model/valorant-code";
 import { mulberry32 } from "./model/prng";
@@ -32,13 +31,16 @@ import { TrainingMedia } from "./app/training-media";
 import { MusicSelection } from "./app/music-selection";
 import { TrainingMusic } from "./audio/music";
 import { createMusicStore } from "./store/music-library";
-import { ANALYZER_VERSION, parseMusicRef, toBeatMap } from "./model/music-library";
+import { parseMusicRef, toBeatMap } from "./model/music-library";
 import { beatStats } from "./model/rhythm";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
-import { buildRound, spawnerFromParams } from "./app/round";
+import { importConfigFile } from "./app/config-file";
+import { createLogger, errorText } from "./app/logger";
 import { filterRounds } from "./app/history";
-import { encodeRoundLog } from "./app/log";
 import { createSession } from "./app/session";
+import { createFlow, type FlowEvent, type ScreenPhase } from "./app/flow";
+import { buildSessionSetup } from "./app/session-setup";
+import { persistRound } from "./app/round-persist";
 import {
   CALIBRATION_SAMPLES,
   createCalibrationRun,
@@ -65,6 +67,7 @@ if (!app) throw new Error("#app missing");
 const root: HTMLElement = app;
 
 const store = createLocalStore(window.localStorage);
+const log = createLogger();
 let config: ConfigStore;
 let rounds: Round[] = [];
 let logStore: LogStore | null = null;
@@ -492,7 +495,7 @@ function attachView(canvas: HTMLCanvasElement): void {
         audio?.playHit(activeSession.snapshot().frame.hud.hits - 1);
       }
     },
-    pause: () => pauseFromLock(),
+    pause: () => pauseSession(),
     lockFailed: () => {
       const note = root.querySelector<HTMLElement>(".playfield__foot .note");
       if (note) note.textContent = "指针锁定失败：点击画面重试";
@@ -508,10 +511,41 @@ function attachView(canvas: HTMLCanvasElement): void {
   if (lastFrame) activeRenderer.render(lastFrame);
 }
 
-function pauseFromLock(): void {
-  if (router.current() !== "playing") return;
+const flow = createFlow();
+
+/** 阶段是唯一事实；地址栏只是它的输出。 */
+const SCREEN_OF: Record<ScreenPhase, RouteId> = {
+  idle: "home",
+  training: "playing",
+  paused: "paused",
+  result: "result",
+};
+
+const PHASE_OF: Partial<Record<RouteId, ScreenPhase>> = {
+  home: "idle",
+  playing: "training",
+  paused: "paused",
+  result: "result",
+};
+
+/** 推进阶段并跟随地址栏；被拒绝说明调用点错了，记账而不是静默吞掉。 */
+function step(event: FlowEvent): void {
+  if (!flow.send(event)) {
+    log.warn("flow.event_rejected", { event, phase: flow.phase() });
+    return;
+  }
+  router.navigate(SCREEN_OF[flow.phase()]);
+}
+
+function pauseSession(): void {
+  if (!flow.send("pause")) return;
   activeSession?.pause();
-  router.navigate("paused");
+  router.navigate(SCREEN_OF[flow.phase()]);
+}
+
+function resumeSession(): void {
+  if (!flow.send("resume")) return;
+  router.navigate(SCREEN_OF[flow.phase()]);
 }
 
 function disposeSession(): void {
@@ -531,31 +565,25 @@ async function finishRound(result: SessionResult): Promise<void> {
   const session = activeConfig;
   if (!session) return;
   const { settings } = config.snapshot();
-  const canvas = {
-    w: session.canvas.w,
-    h: session.canvas.h,
-    dpr: window.devicePixelRatio || 1,
-  };
-  const built = buildRound({ result, session, settings, canvas });
-  lastBehavior = built.log ? computeBehavior(built.log) : null;
-  let round = built.round;
-  lastResult = round;
-  if (built.issues.length === 0 && settings.preferences?.saveHistory !== false) {
-    if (logStore && built.log) {
-      try {
-        await logStore.put(round.id, encodeRoundLog(built.log));
-        await logStore.prune(50);
-        round = { ...round, logId: round.id };
-      } catch {
-        // 私隐模式/配额失败时不落日志，Round 仍可保存。
-        round = { ...round, logId: null };
-      }
-    }
-    await store.rounds.add(round);
-  }
+  const persisted = await persistRound({
+    result,
+    session,
+    settings,
+    canvas: {
+      w: session.canvas.w,
+      h: session.canvas.h,
+      dpr: window.devicePixelRatio || 1,
+    },
+    logs: logStore,
+    rounds: store.rounds,
+    log,
+  });
+  lastBehavior = persisted.behavior;
+  lastResult = persisted.round;
   rounds = await store.rounds.list();
   disposeSession();
-  router.navigate("result");
+  if (!flow.send("finish")) flow.sync("result");
+  router.navigate(SCREEN_OF[flow.phase()]);
 }
 
 function mountSession(): void {
@@ -569,50 +597,32 @@ function mountSession(): void {
   }
 
   const { settings, training } = config.snapshot();
+  const prefs = settings.preferences ?? defaultPreferences();
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const rect = canvas.getBoundingClientRect();
   lastBehavior = null;
-  const sessionConfig: SessionConfig = {
-    durationMs: training.durationSec * 1000,
-    countdownMs: 3000,
+  const setup = buildSessionSetup({
+    training,
+    preferences: prefs,
+    seed,
     canvas: {
       w: Math.max(320, Math.round(rect.width) || 1440),
       h: Math.max(240, Math.round(rect.height) || 900),
     },
-    params: training,
-    spawner: spawnerFromParams(training, seed),
-    seed,
     logSampleHz: settings.logSampleHz,
-  };
-
-  const prefs = settings.preferences ?? defaultPreferences();
-  const { timing, placement } = sessionConfig.spawner;
-  timing.mode = prefs.mode;
-  placement.strategy = prefs.position;
-  if (prefs.mode === "interval") timing.intervalMs = prefs.intervalMs;
-  if (prefs.mode === "music") {
-    const beats = selection.id === prefs.musicId ? music.timeline(sessionConfig.durationMs) : [];
-    if (!beats.length) {
-      router.navigate("settings");
-      beginSection(2);
-      settingsMessage = "当前音乐在训练时段内没有可用鼓点，请更换音乐或调整生成模式。";
-      paint("settings");
-      return;
-    }
-    timing.beatsMs = beats;
-    timing.leadMs = prefs.leadMs;
-    timing.initialLeadMs = personalLead();
-    timing.beatStep = prefs.beatStep;
-    timing.lifetime = { mode: prefs.aliveMode, ms: prefs.aliveMs, limit: prefs.aliveLimit };
-    const ref = parseMusicRef(prefs.musicId);
-    if (ref?.source === "library") {
-      sessionConfig.rhythm = {
-        trackId: ref.id,
-        displayName: prefs.musicName || "本机音乐",
-        analyzerVersion: ANALYZER_VERSION,
-      };
-    }
+    beats: prefs.mode === "music" && selection.id === prefs.musicId
+      ? music.timeline(training.durationSec * 1000)
+      : [],
+    personalLeadMs: personalLead(),
+  });
+  if (!setup.ok) {
+    router.navigate("settings");
+    beginSection(2);
+    settingsMessage = setup.message;
+    paint("settings");
+    return;
   }
+  const sessionConfig = setup.config;
   music.setVolume(settings.audio.muted || settings.audio.musicMuted ? 0
     : prefs.musicVolume * settings.audio.masterVolume);
   activeConfig = sessionConfig;
@@ -708,6 +718,7 @@ async function saveCalibration(): Promise<void> {
   const calibration = rawInputDenied ? { ...result, method: "manual" as const } : result;
   const issues = await config.updateSettings({ calibration });
   if (issues.length > 0) {
+    log.warn("calibration.save_failed", { issues: issues.map((issue) => issue.path) });
     calibrationMessage = `保存失败：${issues[0]!.path} ${issues[0]!.message}`;
     paint("calibration");
     return;
@@ -779,8 +790,9 @@ async function loadHitSoundSample(packId: string, bus = audio): Promise<void> {
     } else return;
     bus.setSamples(samples);
     drawSample();
-  } catch {
+  } catch (error) {
     if (bus !== previewBus && config.snapshot().settings.hitSoundPackId !== packId) return;
+    log.warn("hitsound.load_failed", { packId, error: errorText(error) });
     bus.setSamples(null);
     hitSoundMessage = "音效素材缺失或无法解码，已使用合成 click";
     if (router.current() === "settings") paint("settings");
@@ -813,6 +825,7 @@ async function importHitSoundFile(file: File): Promise<void> {
     hitSoundMessage = `已导入 ${file.name}，保存设置后用于训练`;
     paint(router.current());
   } catch (error) {
+    log.error("hitsound.import_failed", { file: file.name, error: errorText(error) });
     hitSoundMessage =
       error instanceof SoundImportError ? error.message : "导入失败：无法读取该文件";
     paint(router.current());
@@ -845,6 +858,10 @@ async function importKillSequenceFiles(files: File[]): Promise<void> {
     draft.dirty = true;
     hitSoundMessage = "已导入 Kill 1–5，保存设置后用于训练";
   } catch (error) {
+    log.error("hitsound.import_sequence_failed", {
+      files: files.map((item) => item.name),
+      error: errorText(error),
+    });
     hitSoundMessage = error instanceof Error ? `导入失败：${error.message}` : "导入失败";
   }
   paint("settings");
@@ -855,6 +872,10 @@ function paint(route: RouteId): void {
   if (route === "settings" && lastPainted !== route) beginSection(section);
   if (route !== "settings" && lastPainted === "settings") beginSection(section);
   if (route === "paused") music.sync(0, false);
+  const phase = PHASE_OF[route];
+  if (phase) flow.sync(phase);
+  // 离开会话屏（如暂停后「调整参数」）会销毁会话，阶段必须回到 idle，否则残留 paused 会拒绝下一次启动。
+  else if (flow.phase() === "training" || flow.phase() === "paused") flow.sync("idle");
   lastPainted = route;
   detachView();
   detachCalibration();
@@ -895,7 +916,8 @@ async function clearHistory(): Promise<void> {
         statsMessage = "成绩已清空，但行为日志未能清理";
       }
     }
-  } catch {
+  } catch (error) {
+    log.error("history.clear_failed", { error: errorText(error) });
     statsMessage = "清空失败：浏览器存储不可用";
   }
   paint("stats");
@@ -908,7 +930,8 @@ async function clearAllData(): Promise<void> {
     await clearBinaryData(binaryDb);
     clearLocalData(window.localStorage);
     window.location.reload();
-  } catch {
+  } catch (error) {
+    log.error("data.clear_failed", { error: errorText(error) });
     settingsClearMessage = "清空失败：存储不可用，部分数据可能未删除";
     paint("settings");
   }
@@ -968,6 +991,7 @@ async function settingsTask(work: () => Promise<void>, message: string) {
   try {
     await work();
   } catch (error) {
+    log.error("settings.task_failed", { error: errorText(error) });
     settingsMessage = error instanceof Error ? error.message : "操作失败";
   } finally {
     busy = false;
@@ -1048,8 +1072,10 @@ async function writeBeatmap(trackId: string | null) {
   try {
     await libraryStore.saveBeatmap(trackId, toBeatMap(trackId, music.timebase, music.analysis), selection.signal);
     await refreshLibrary();
-  } catch {
-    if (!selection.signal.aborted) settingsMessage = "拍谱未能写入本机库，下次打开会重新分析";
+  } catch (error) {
+    if (selection.signal.aborted) return;
+    log.warn("beatmap.save_failed", { trackId, error: errorText(error) });
+    settingsMessage = "拍谱未能写入本机库，下次打开会重新分析";
   }
 }
 
@@ -1085,6 +1111,7 @@ async function refreshLibrary() {
     if (!request.signal.aborted) library = result;
   } catch (error) {
     if (request.signal.aborted) return;
+    log.warn("library.list_failed", { error: errorText(error) });
     library = undefined;
     libraryError = error instanceof Error ? error.message : "读取曲库失败";
   }
@@ -1127,6 +1154,7 @@ async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
     void writeBeatmap(publishedTrackId());
   } catch (error) {
     if (signal.aborted) return;
+    log.error("music.load_failed", { error: errorText(error), userChoice });
     musicError = error instanceof Error ? error.message : "无法载入音乐";
     settingsMessage = "";
   } finally {
@@ -1286,17 +1314,17 @@ function applyAction(action: string, id?: string): void {
     case "restart":
     case "replay":
       disposeSession();
-      router.navigate("playing");
+      step("restart");
       return;
     case "resume":
-      router.navigate("playing");
+      resumeSession();
       return;
     case "setup":
       router.navigate("setup");
       return;
     case "quit":
       disposeSession();
-      router.navigate("home");
+      step("quit");
       return;
     case "calibrate":
       if (draft?.dirty && !window.confirm("校准使用已保存的输入设置。放弃当前修改并继续？")) return;
@@ -1443,7 +1471,7 @@ async function boot(): Promise<void> {
       window.addEventListener("storage", handler);
       return () => window.removeEventListener("storage", handler);
     },
-  });
+  }, log);
 
   rounds = await store.rounds.list();
   crosshairPresets = await store.crosshairs.list();
@@ -1459,7 +1487,8 @@ async function boot(): Promise<void> {
       assetStore = createAssetStore(db);
       void logStore.prune(50);
     }
-  } catch {
+  } catch (error) {
+    log.warn("idb.unavailable", { error: errorText(error) });
     logStore = null;
     assetStore = null;
   }
@@ -1483,6 +1512,7 @@ async function boot(): Promise<void> {
     try {
       await next.restore(assetStore, id);
     } catch (error) {
+      log.warn("media.restore_failed", { imageId: id, error: errorText(error) });
       settingsMessage = error instanceof Error ? error.message : "无法读取背景图片";
     }
     if (id !== (saved.preferences?.imageId ?? "")) {
@@ -1588,12 +1618,10 @@ async function boot(): Promise<void> {
 
   let blurTimer: number | null = null;
   window.addEventListener("blur", () => {
-    if (router.current() !== "playing") return;
+    if (flow.phase() !== "training") return;
     blurTimer = window.setTimeout(() => {
       blurTimer = null;
-      if (router.current() !== "playing") return;
-      activeSession?.pause();
-      router.navigate("paused");
+      pauseSession();
     }, 3000);
   });
   window.addEventListener("focus", () => {
@@ -1616,12 +1644,8 @@ async function boot(): Promise<void> {
       else cancelLibrary();
       return;
     }
-    if (current === "playing") {
-      activeSession?.pause();
-      router.navigate("paused");
-    } else if (current === "paused") {
-      router.navigate("playing");
-    }
+    if (current === "playing") pauseSession();
+    else if (current === "paused") resumeSession();
   });
 
   const fileInput = document.getElementById("config-file") as HTMLInputElement | null;
@@ -1638,13 +1662,12 @@ async function boot(): Promise<void> {
   fileInput?.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
-    const issues = await config.importJson(await file.text());
-    if (issues.length > 0) window.alert(issues.map((i) => `${i.path}: ${i.message}`).join("\n"));
-    else if (router.current() === "settings") {
-      beginSection(section);
-      settingsMessage = "已导入配置，旧素材仅在原浏览器中可用，本机曲库按引用读取";
-      paint("settings");
-    }
+    // 失败走设置页提示区：阻塞弹窗会打断训练，也让无头环境无法验证。
+    const imported = await importConfigFile(file, config, log);
+    if (imported.ok && router.current() === "settings") beginSection(section);
+    settingsMessage = imported.message;
+    if (!imported.ok && router.current() !== "settings") router.navigate("settings");
+    paint(router.current());
     fileInput.value = "";
   });
 

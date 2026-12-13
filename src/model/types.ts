@@ -627,6 +627,18 @@ export interface PointerTracker {
   stats(nowMs?: number): { events: number; hz: number; totalDx: number; totalDy: number };
 }
 
+/* ------------------------------------------------------------------ 日志 */
+
+export interface LogDetail {
+  [key: string]: unknown;
+}
+
+/** 错误与告警的唯一出口；由 main 注入，模块内不直接调用 console。 */
+export interface Logger {
+  warn(event: string, detail?: LogDetail): void;
+  error(event: string, detail?: LogDetail): void;
+}
+
 /* ------------------------------------------------------------------ 会话 */
 
 export type SessionState = "idle" | "countdown" | "playing" | "paused" | "result";

@@ -1,5 +1,6 @@
-import type { RoundParams, Settings, ValidationIssue } from "../model/types";
+import type { Logger, RoundParams, Settings, ValidationIssue } from "../model/types";
 import { validateSettings } from "../model/validate";
+import { createLogger, errorText } from "./logger";
 
 /** 应用的完整可配置状态：设置 + 本局训练参数。 */
 export interface ConfigSnapshot {
@@ -54,7 +55,7 @@ function mergeSettings(current: Settings, patch: Partial<Settings>): Settings {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-export async function createConfigStore(src: ConfigSource): Promise<ConfigStore> {
+export async function createConfigStore(src: ConfigSource, log: Logger = createLogger()): Promise<ConfigStore> {
   let current = await src.load();
   const listeners = new Set<(s: ConfigSnapshot) => void>();
 
@@ -70,7 +71,9 @@ export async function createConfigStore(src: ConfigSource): Promise<ConfigStore>
   };
 
   const off = src.watch?.(() => {
-    void refresh();
+    void refresh().catch((error: unknown) => {
+      log.warn("config.refresh_failed", { error: errorText(error) });
+    });
   }) ?? null;
 
   const store: ConfigStore = {
@@ -97,10 +100,12 @@ export async function createConfigStore(src: ConfigSource): Promise<ConfigStore>
           savedSettings = true;
         }
         if (!same(training, current.training)) await src.saveTraining(training);
-      } catch {
+      } catch (error) {
+        log.warn("config.write_failed", { error: errorText(error), patch: Object.keys(patch) });
         if (savedSettings) {
           try { await src.saveSettings(current.settings); }
-          catch {
+          catch (rollback) {
+            log.error("config.rollback_failed", { error: errorText(rollback) });
             await refresh();
             return [{ path: "$", message: "部分设置写入失败，已重新读取本地配置" }];
           }

@@ -16,6 +16,10 @@ const RULES = {
 };
 
 const PLATFORM = /\b(?:window\.|document\.|localStorage\.|sessionStorage\.|indexedDB\.|new\s+Worker|new\s+AudioContext|requestAnimationFrame\()/;
+/** 错误提示走页面提示区，不用阻塞弹窗；控制台只允许 logger 落地。 */
+const ALERT = /\balert\(/;
+const CONSOLE = /\bconsole\.(?:log|warn|error|info|debug)\(/;
+const CONSOLE_OWNER = "app/logger.ts";
 
 async function files(dir) {
   const out = [];
@@ -48,6 +52,11 @@ for (const path of await files(join(root, "src"))) {
     if (layer === "model" && PLATFORM.test(line) && !/^\s*(\*|\/\/)/.test(line)) {
       problems.push(`${at} model 使用平台 API：${line.trim().slice(0, 80)}`);
     }
+    if (/^\s*(\*|\/\/)/.test(line)) return;
+    if (ALERT.test(line)) problems.push(`${at} 使用阻塞弹窗 alert：改走页面提示区`);
+    if (CONSOLE.test(line) && rel !== CONSOLE_OWNER) {
+      problems.push(`${at} 直接调用 console：注入 Logger（src/app/logger.ts）`);
+    }
   });
 }
 
@@ -55,4 +64,4 @@ if (problems.length) {
   console.error(`边界检查失败，${problems.length} 处：\n${problems.join("\n")}`);
   process.exit(1);
 }
-console.log("边界检查通过：model / ui / store 未越层。");
+console.log("边界检查通过：model / ui / store 未越层；无 alert / 裸 console。");

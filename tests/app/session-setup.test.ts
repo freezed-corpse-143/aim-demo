@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import { buildSessionSetup, type SessionSetupInput } from "../../src/app/session-setup";
+import { ANALYZER_VERSION } from "../../src/model/music-library";
+import type { Preferences } from "../../src/model/types";
+import { defaultPreferences, defaultTraining } from "../../src/store/migrations";
+
+const TRACK = "a".repeat(64);
+
+function input(over: Partial<SessionSetupInput> = {}, prefs: Partial<Preferences> = {}): SessionSetupInput {
+  return {
+    training: defaultTraining(),
+    preferences: { ...defaultPreferences(), ...prefs },
+    seed: 42,
+    canvas: { w: 1440, h: 900 },
+    logSampleHz: 60,
+    beats: [],
+    personalLeadMs: 250,
+    ...over,
+  };
+}
+
+describe("buildSessionSetup", () => {
+  it("普通模式沿用训练参数、seed 与画布", () => {
+    const result = buildSessionSetup(input());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config).toMatchObject({
+      durationMs: 60_000,
+      countdownMs: 3000,
+      canvas: { w: 1440, h: 900 },
+      seed: 42,
+      logSampleHz: 60,
+    });
+    expect(result.config.spawner.seed).toBe(42);
+    expect(result.config.spawner.timing.mode).toBe("afterHit");
+    expect(result.config.rhythm).toBeUndefined();
+  });
+
+  it("偏好里的生成模式、位置与间隔覆盖生成器快照", () => {
+    const result = buildSessionSetup(input({}, { mode: "interval", intervalMs: 800, position: "center" }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.spawner.timing.mode).toBe("interval");
+    expect(result.config.spawner.timing.intervalMs).toBe(800);
+    expect(result.config.spawner.placement.strategy).toBe("center");
+  });
+
+  it("音乐模式写入鼓点、lead、存活策略与节奏快照", () => {
+    const beats = [1000, 1500, 2000];
+    const result = buildSessionSetup(input(
+      { beats },
+      { mode: "music", leadMs: 120, beatStep: 2, aliveMode: "count", aliveLimit: 3, musicId: `library:${TRACK}`, musicName: "测试曲" },
+    ));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.spawner.timing).toMatchObject({
+      mode: "music",
+      beatsMs: beats,
+      leadMs: 120,
+      initialLeadMs: 250,
+      beatStep: 2,
+      lifetime: { mode: "count", ms: expect.any(Number), limit: 3 },
+    });
+    expect(result.config.rhythm).toEqual({ trackId: TRACK, displayName: "测试曲", analyzerVersion: ANALYZER_VERSION });
+  });
+
+  it("音乐模式下没有鼓点时返回文案而不是抛错", () => {
+    const result = buildSessionSetup(input({ beats: [] }, { mode: "music", musicId: `library:${TRACK}` }));
+    expect(result).toEqual({
+      ok: false,
+      message: "当前音乐在训练时段内没有可用鼓点，请更换音乐或调整生成模式。",
+    });
+  });
+
+  it("旧 IndexedDB 曲目（非本机库）不写节奏快照", () => {
+    const result = buildSessionSetup(input(
+      { beats: [500] },
+      { mode: "music", musicId: "music_3f2b7c1e-0000-4000-8000-000000000000" },
+    ));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.rhythm).toBeUndefined();
+  });
+});

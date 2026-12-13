@@ -38,7 +38,7 @@
 | M13 | 校准流程（360° 横扫） | ✅ | 三次划动 + 偏差提示 + 保存；下一局快照携带 |
 | M14 | 统计聚合与筛选 | ✅ | 7/30 天筛选、跨局聚合、真实 SVG 趋势、确认清空历史与日志已接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 固定 seed 集成 + 可重跑 E2E（暂停作废/完局落库/筛选）；真实指针命中尚无 E2E 证据 |
-| M16 | 工程规范落地 | 🟡 | 文档结构、固定 seed 集成及基础 E2E 已建；CI/lint/性能门禁待建，见 §10 |
+| M16 | 工程规范落地 | ✅ | 边界/CI/版本/性能门禁已建；`app/` 会话与结算用例、会话状态机、`Logger` 注入、导入失败走 UI 提示均已落地，见 §10 |
 | M17 | 分区设置与训练外观 | ✅ | 原型已通过；七分区、草稿保存、背景、准星、靶点、试听及本地设置已接，见 §6 |
 | M18 | 靶点生成策略与音乐节奏训练 | 🟡 二期阶段 5 完成，用户已确认跟拍手感 | 跟拍出靶「很合节拍」；旧歌主动迁入与实曲听感待确认，见 §8.2。 |
 
@@ -164,7 +164,7 @@ S3 接线（2026-12-12）：
 | 日志开销 | 同上：7200 样本 0.7 ms，14 B/样本 |
 | 路由 | 浏览器实跑 14 次跳转（home→stats→settings→setup→playing→paused→setup→playing→paused→playing→paused→home→result） |
 | 配置热更新 | 双标签页：A 写 0.77 → B 读到 0.77；B 写 0.33 → A 无刷新变 0.33 |
-| 测试 | `./node_modules/.bin/tsc --noEmit` 退出 0；`./node_modules/.bin/vitest run` 247/247 通过（27 文件）；浏览器脚本 `node --check` 退出 0 |
+| 测试 | `./node_modules/.bin/tsc --noEmit` 退出 0；`./node_modules/.bin/vitest run` 44 文件 / 416 通过；浏览器脚本 `node --check` 退出 0 |
 | 会话核心 | `tests/app` 42 通过：倒数/命中/空枪/armed/多段/到期/暂停/重开/fail-fast/结算组装 |
 | 渲染器 | `tests/render` 15 通过 + Chromium 截图（准星与目标位置正确，DPR 1.5） |
 | 端到端 | 10 s 局落库 1 条（durationMs 10000，spawner sp_from_params）；失焦 3 s 后暂停且计时冻结 |
@@ -177,6 +177,11 @@ S3 接线（2026-12-12）：
 | 真实应用 | 10 s 局：canvas 挂载、计时 00:09、结算落库 1 条，无页面错误 |
 | 校准 | 三次划动 6000/6100/5900 → `pxPer360=6000`、偏差 1.4%；保存后下一局快照携带 |
 | 命中音导入 | 100 ms WAV 导入两次 → 1 pack/1 asset（SHA-256 去重）；选中 id 与下一局快照一致 |
+| 会话状态机 | `tests/app/flow.test.ts` 5 项：转移表、拒绝表（9 组）、restart、深链 sync、退订；浏览器 5444：开始→Esc 暂停→Esc 恢复→10 s 结算，重开/退出/调整参数三条支路均正确落路由，无 `flow.event_rejected` 告警 |
+| 会话配置组装 | `tests/app/session-setup.test.ts` 5 项：普通/间隔/音乐模式、鼓点缺失返回文案、旧 IndexedDB 曲目不写节奏快照 |
+| 结算落库 | `tests/app/round-persist.test.ts` 4 项：日志写失败降级但成绩保存、关闭保存历史不写盘、校验失败不写盘 |
+| 日志注入 | `tests/app/logger.test.ts` 4 项：结构化细节、sink 抛错不打断、环形保留、`errorText`；边界脚本拒绝 `alert(` 与 `logger` 之外的 `console.*` |
+| 配置导入提示 | `tests/app/config-file.test.ts` 4 项：失败文案只列前三条并计数、读文件失败记 error；浏览器实测导入非法 JSON 后设置页出现「配置导入失败：…另有 17 项问题」，无阻塞弹窗 |
 | Kill 1–5 五段样板 | `tests/audio/import.test.ts`：缺段/重复/坏音频拒绝；`tests/audio/bus.test.ts`：第 1–5/6 次选 1–5/1，单段/静音/限流；Chromium 5192 五段自合成 WAV 实导入 5 个不同 asset、刷新仍选中 `hs_seq_e24a55f5851b` 并进入训练，截图 `%TEMP%/ego-browser-shot-946801.png`；未测试盖亚原声及真机连点。 |
 | 准确率一致性 | 模型测试：0 点击、空枪、到期漏球及旧局未知计数；新局 `Round.misses` 落库，旧局可能有到期漏球时准确率为 `—`；跨模块固定 seed 命中+空枪→组局→落库→历史准确率 50% |
 | VALORANT 主准星导入 | `tests/model/valorant-code.test.ts` + Chromium 本地服务 5191：可见内线横纵长度不同仍报错；洋红主准星可保存并用于训练。用户提供的黑色中心点代码在 Chromium 5192 实测预览可保存、训练背景 RGB(119,119,119)、中心点 RGB(11,11,11)；截图 `%TEMP%/ego-browser-shot-721180.png`。ADS/狙击镜忽略，预览为近似效果。 |
@@ -297,7 +302,7 @@ S3 接线（2026-12-12）：
 
 阶段 0 已确认：仅允许本机音乐库作为无服务端规则的例外；服务随应用启动和关闭，不注册常驻服务；曲库内嵌在设置页「背景」，不新增顶层管理页面。
 
-下一步：M18 二期设计与真人手感验收均已落地。余下只有：旧 IndexedDB 曲目主动迁入（缺真实旧数据）、分段实曲抽听，以及待验的准星尺寸对照。之后建议转向 §8 清单里剩余的两项——原始输入回退的实机复验与 4K 渲染验收，或另立新里程碑。
+下一步：M16 已收口（状态机、用例下沉、`Logger`、导入提示），M18 二期设计与真人手感验收也已落地。余下只有：旧 IndexedDB 曲目主动迁入（缺真实旧数据）、分段实曲抽听、准星尺寸对照，以及**状态机改动后的真人输入复验**（指针锁定/Esc/失焦/重开/结算，无头环境覆盖不到）。之后建议转向 §8 清单里剩余的两项——原始输入回退的实机复验与 4K 渲染验收，或另立新里程碑。
 
 ## 9. 风险与阻塞
 
@@ -306,6 +311,7 @@ S3 接线（2026-12-12）：
 | `unadjustedMovement` 在非 Chromium 被拒 | 自动路径已接，真人未验 | 普通锁定成功后转校准页，保存 manual 后直用普通锁定；用真实鼠标验收跨浏览器回退 |
 | 60 Hz 日志不足以刻画快速微操 | 待测 | 需要时升 120 Hz（仍受设备上限） |
 | 无真实指针输入时浏览器验证受限 | 已知 | 单测注入 + 人工手感验收 |
+| `tests/server/http.test.ts` 偶发失败 | 偶发 1 次（全量并行时） | 单跑与重跑均通过；日志为临时库启动超时，未改动服务代码，未定位根因 |
 | 旧局到期漏球数缺失 | 已处理显示语义 | 可疑旧局保留 null、准确率显示 —；新局存数值，勿伪造历史结果 |
 | 训练参数与历史局参数不一致 | 未处理 | M9 落库时以 `Round.params` 为准 |
 
@@ -316,13 +322,13 @@ S3 接线（2026-12-12）：
 | 项 | 状态 | 完成标准 |
 |---|---|---|
 | 文档按 requirements/design/architecture/development 重组 | ✅ | 本提交；相对链接全部可解析 |
-| 应用服务层（`app/` 用例） | ⬜ | `main.ts` 只装配；会话/结算用例有独立测试 |
-| 会话状态机 | 🟡 | `app/session.ts` 已管理状态；路由仍表达 playing/paused，后续解耦 |
+| 应用服务层（`app/` 用例） | ✅（会话与结算） | `app/session-setup.ts`（配置组装）、`app/round-persist.ts`（结算落库）、`app/flow.ts`（阶段机）、`app/config-file.ts`（配置导入）各有独立测试；设置表单（`editField`/准星预览）与曲库生命周期仍在 `main.ts`，仍是后续可拆项 |
+| 会话状态机 | ✅ | `app/flow.ts`：`idle → training ⇄ paused → result`，事件 `start/restart/pause/resume/finish/quit`，非法事件拒绝并记账；`main` 用 `PHASE_OF`/`SCREEN_OF` 双向映射，暂停/恢复判定不再读 `router.current()` |
 | lint + import 边界 | ✅ | `scripts/check-boundaries.mjs`：拒绝 `ui→store/app`、`store→ui/app`、`model→平台 API`；typescript-eslint 尚不支持 TS 7，支持后迁 ESLint |
 | CI | ✅ | `.github/workflows/ci.yml`：lint → typecheck（含服务）→ test → build |
 | 集成测试 | ✅ | `tests/integration/training.test.ts`：固定 seed 命中/空枪 → 结算 → 落库 |
 | E2E 脚本 | 🟡 | `scripts/e2e/run.mjs` 可重跑无指针闭环；真实鼠标命中与回退仍须人工验收 |
-| 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
+| 错误与日志规范 | ✅ | `Logger`（`app/logger.ts`）在 `main` 创建并注入 `createConfigStore` 与各用例；`alert` 已移除，配置导入失败走设置页提示区；边界脚本禁止 `alert(` 与 `logger` 之外的直接 `console.*` |
 | 性能基线 | ✅ | `tests/perf/baseline.test.ts`：60 s 分析 ≤ 4 s（实测 175 ms）、200 局求和 ≤ 50 ms（7 ms）、20 次迁移 ≤ 20 ms（1 ms） |
 | 版本单一来源 | ✅ | `package.json` 加 `version`，vite/vitest 注入 `__APP_VERSION__`，设置页读它 |
 | Agent 协作流程 | ✅ | [`agent-workflow.md`](agent-workflow.md) + [`agent-registry.md`](agent-registry.md)：按切片派角色，绑定内置 Agent 与真实通信原语 |
@@ -367,3 +373,5 @@ S3 接线（2026-12-12）：
 | 2026-12-13 | M16 三件落地：分层边界脚本门禁（`model` 不碰平台、`ui` 不直接读写存储）、GitHub Actions CI（lint/typecheck/test/build）、版本单一来源（`package.json` → `__APP_VERSION__`）。typescript-eslint 暂不支持仓库的 TypeScript 7，边界以脚本实现并在规范中记账。 |
 | 2026-12-13 | 结算页补齐命中位置分布（此前只有占位文字）：读 `Round.hits` 的归一化坐标渲染 SVG 散点，画布比例取自 `Round.canvas`；旧局无坐标显示说明文字。Chromium 实跑：真实一局 13 命中→13 个圆点；隔离配置内注入 48 命中样本局，圆点按坐标铺开、`aria-label` 与计数一致。无头环境指针锁定后鼠标位移不生效，分散命中只靠样本局与单测坐标映射覆盖。 |
 | 2026-12-13 | M16 性能基线：`tests/perf/baseline.test.ts` 固定输入 + 阈值，随全量测试运行。 |
+| 2026-12-13 | M16 错误与日志规范：新增 `app/logger.ts`（注入式 `Logger`，sink 抛错不打断流程）与 `app/config-file.ts`（配置导入失败返回页面文案）；移除最后一处 `window.alert`；边界脚本新增「禁止 `alert(`」「禁止 `logger` 之外的 `console.*`」。 |
+| 2026-12-13 | M16 用例下沉与状态机解耦：`app/session-setup.ts`（会话配置组装）、`app/round-persist.ts`（结算落库）、`app/flow.ts`（`idle → training ⇄ paused → result`）；`main` 用 `SCREEN_OF`/`PHASE_OF` 映射路由，暂停/恢复不再读 `router.current()`。浏览器实跑开始/暂停/恢复/重开/退出/调整参数/结算六条路径。 |
