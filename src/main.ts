@@ -32,7 +32,8 @@ import { TrainingMedia } from "./app/training-media";
 import { MusicSelection } from "./app/music-selection";
 import { TrainingMusic } from "./audio/music";
 import { createMusicStore } from "./store/music-library";
-import { parseMusicRef, toBeatMap } from "./model/music-library";
+import { ANALYZER_VERSION, parseMusicRef, toBeatMap } from "./model/music-library";
+import { beatStats } from "./model/rhythm";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { buildRound, spawnerFromParams } from "./app/round";
 import { filterRounds } from "./app/history";
@@ -116,6 +117,7 @@ let conflict = false;
 let strategyDraft: SettingsDraft | undefined;
 let beforeMusic: { musicId: string; musicName: string; dirty: boolean } | undefined;
 let deferRestore = false;
+let restoring: Promise<void> | null = null;
 let busy = false;
 let settingsMessage = "";
 let lastResult: Round | null = null;
@@ -325,8 +327,10 @@ function view(route: RouteId): VNode {
 
     case "result": {
       const offsets = last?.hits.flatMap(hit => hit.beatOffsetMs ?? []) ?? [];
+      const beats = last ? beatStats(last) : null;
       return resultScreen({
-        beatOffsetMs: offsets.length ? Math.round(offsets.reduce((a,b) => a+b, 0) / offsets.length) : undefined,
+        beatOffsetMs: offsets.length ? Math.round(offsets.reduce((a,b) => a + b, 0) / offsets.length) : undefined,
+        beat: beats ?? undefined,
         stats: last ? computeStats(last) : EMPTY_STATS,
         durationSec: p?.durationSec ?? t.durationSec,
         radiusPx: p?.radiusPx ?? t.radiusPx,
@@ -344,6 +348,7 @@ function view(route: RouteId): VNode {
         clearMessage: statsMessage,
         rounds: visible.map((r, i) => {
           const stats = computeStats(r);
+          const beat = beatStats(r);
           const prev = visible[i + 1];
           const previousAccuracy = prev ? computeStats(prev).accuracy : null;
           const deltaPct = stats.accuracy !== null && previousAccuracy !== null
@@ -356,6 +361,8 @@ function view(route: RouteId): VNode {
             clicks: stats.clicks,
             accuracy: stats.accuracy,
             rtAvg: stats.rtAvg,
+            beatRatio: beat?.ratio ?? null,
+            beatTrack: r.rhythm?.displayName ?? null,
             deltaPct,
           };
         }),
@@ -596,6 +603,14 @@ function mountSession(): void {
     timing.initialLeadMs = personalLead();
     timing.beatStep = prefs.beatStep;
     timing.lifetime = { mode: prefs.aliveMode, ms: prefs.aliveMs, limit: prefs.aliveLimit };
+    const ref = parseMusicRef(prefs.musicId);
+    if (ref?.source === "library") {
+      sessionConfig.rhythm = {
+        trackId: ref.id,
+        displayName: prefs.musicName || "本机音乐",
+        analyzerVersion: ANALYZER_VERSION,
+      };
+    }
   }
   music.setVolume(settings.audio.muted || settings.audio.musicMuted ? 0
     : prefs.musicVolume * settings.audio.masterVolume);
@@ -978,6 +993,7 @@ async function saveSection() {
   }
   if (section === 2 && p?.mode === "music" && !p.musicId)
     throw new Error("请先将生成模式切换为非音乐模式，再移除背景音乐");
+  await restoring?.catch(() => {});
   if (p?.mode === "music" && (section === 4 || section === 2)) {
     if (p.musicId !== selection.id || !music.beatsMs.length)
       throw new Error("没有可用鼓点，请换歌或先将生成策略切回普通模式");
@@ -1124,10 +1140,18 @@ function restoreSelection(p: Preferences = config.snapshot().settings.preference
   selection.cancel();
   musicLoading = false;
   musicError = "";
+  restoring = null;
   if (!force && p.musicId === selection.id && music.durationMs) return;
   selection.clear();
   music.clear();
-  if (p.musicId) void loadSelection(() => selection.restore(p.musicId, p.musicName), false);
+  if (p.musicId) {
+    // 切换分区会触发重载；保存前须等它完成，否则会误报「没有可用鼓点」。
+    const task = loadSelection(() => selection.restore(p.musicId, p.musicName), false);
+    restoring = task;
+    void task.finally(() => {
+      if (restoring === task) restoring = null;
+    });
+  }
 }
 
 function cancelLibrary() {

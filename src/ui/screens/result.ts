@@ -1,9 +1,11 @@
-import type { BehaviorStats, RoundStats, VNode } from "../../model/types";
+import type { BeatStats, BehaviorStats, RoundStats, VNode } from "../../model/types";
 import { h } from "../dom";
 
 export interface ResultModel {
   stats: RoundStats;
   beatOffsetMs?: number;
+  /** 节奏局派生；普通局与旧局不传。 */
+  beat?: BeatStats;
   durationSec: number;
   radiusPx: number;
   /** 例如 "标准难度" */
@@ -55,6 +57,12 @@ export function resultScreen(m: ResultModel): VNode {
       h("p", { class: "result-counts" }, `命中 ${s.hits} · 点击 ${s.clicks}`),
       ...(m.beatOffsetMs === undefined ? [] : [h("p", { class: "note" },
         `平均节奏偏差：${m.beatOffsetMs < 0 ? "偏早" : m.beatOffsetMs > 0 ? "偏晚" : "同步"} ${Math.abs(m.beatOffsetMs)} ms`)]),
+      ...(m.beat
+        ? [h("p", { class: "result-counts", "data-hook": "beat" },
+            `合拍率 ${pct(m.beat.ratio)} · 落在 ±${m.beat.windowMs} ms 的命中 ${m.beat.onBeat} / 出靶 ${m.beat.shown}`),
+          h("p", { class: "note" },
+            `节奏偏差中位数 ${ms(m.beat.biasMedianMs)} · 绝对偏差 P90 ${ms(m.beat.absP90Ms)}`)]
+        : []),
       ...(s.accuracy === null
         ? [h("p", { class: "note" }, "旧局未记录到期漏球数，准确率无法还原")]
         : []),

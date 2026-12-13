@@ -10,6 +10,7 @@ import type {
   ValidationIssue,
 } from "../model/types";
 import { validateRound } from "../model/validate";
+import { ON_BEAT_MS } from "../model/rhythm";
 import { defaultTarget } from "../store/migrations";
 
 const SPAWNER_ID = "sp_from_params";
@@ -94,6 +95,9 @@ export function buildRound(input: RoundBuildInput): RoundBuild {
     clicks: input.result.clicks,
     misses: input.result.misses,
     hits: input.result.hits,
+    ...(input.session.rhythm
+      ? { rhythm: { ...input.session.rhythm, targetsShown: input.result.targetsSeen, windowMs: ON_BEAT_MS } }
+      : {}),
   };
 
   const log = input.result.log ? { ...input.result.log, roundId: round.id } : null;

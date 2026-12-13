@@ -13,6 +13,10 @@ export interface StatsRoundRow {
   rtAvg: number | null;
   /** 相对上局的准确率变化，单位百分点；null 显示 — */
   deltaPct?: number | null;
+  /** 节奏局合拍率；普通局与旧局为 null */
+  beatRatio?: number | null;
+  /** 节奏局曲名，随局快照保存，不查曲库 */
+  beatTrack?: string | null;
 }
 
 export interface StatsModel {
@@ -115,7 +119,7 @@ function trend(rounds: StatsRoundRow[]): VNode {
 
 export function statsScreen(m: StatsModel): VNode {
   const hasRounds = m.rounds.length > 0;
-  const columns = ["时间", "模式", "时长", "半径", "命中", "点击", "准确率", "平均反应", "较上局"];
+  const columns = ["时间", "模式", "时长", "半径", "命中", "点击", "准确率", "平均反应", "合拍率", "较上局"];
 
   return h(
     "section",
@@ -189,13 +193,14 @@ export function statsScreen(m: StatsModel): VNode {
                   "tr",
                   undefined,
                   h("td", undefined, round.startedAtLabel),
-                  h("td", undefined, round.modeLabel ?? "点小球"),
+                  h("td", undefined, round.modeLabel ?? (round.beatTrack ? "跟拍" : "点小球")),
                   h("td", undefined, `${round.durationSec} s`),
                   h("td", undefined, `${round.radiusPx} px`),
                   h("td", undefined, String(round.hits)),
                   h("td", undefined, String(round.clicks)),
                   h("td", undefined, pct(round.accuracy)),
                   h("td", undefined, ms(round.rtAvg)),
+                  h("td", round.beatTrack ? { title: round.beatTrack } : undefined, pct(round.beatRatio ?? null)),
                   h("td", undefined, delta(round.deltaPct)),
                 ),
               ),

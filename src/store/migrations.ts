@@ -9,6 +9,7 @@ import type {
   CrosshairPreset,
   Hit,
   Preferences,
+  RhythmSnapshot,
   Round,
   RoundParams,
   Settings,
@@ -349,6 +350,19 @@ function migrateHit(v: unknown): Hit {
     ...(typeof o.beatOffsetMs === "number" ? { beatOffsetMs: o.beatOffsetMs } : {}) };
 }
 
+/** 节奏快照可选；字段不全就整块丢弃，避免历史显示半截数据。 */
+function migrateRhythm(raw: unknown): RhythmSnapshot | null {
+  if (!isObj(raw)) return null;
+  const trackId = str(raw.trackId, "");
+  const displayName = str(raw.displayName, "");
+  const analyzerVersion = str(raw.analyzerVersion, "");
+  const targetsShown = int(raw.targetsShown, -1);
+  const windowMs = int(raw.windowMs, -1);
+  return trackId && displayName && analyzerVersion && targetsShown >= 0 && windowMs > 0
+    ? { trackId, displayName, analyzerVersion, targetsShown, windowMs }
+    : null;
+}
+
 /**
  * 结构补全一局记录。返回对象总是可读的，但 id 缺失时为空串——
  * 调用方（RoundStore）据此判断该条目不可用并丢弃。
@@ -394,5 +408,6 @@ export function migrateRound(raw: unknown): Round {
     clicks: int(o.clicks, 0),
     misses,
     hits: Array.isArray(o.hits) ? o.hits.map(migrateHit) : [],
+    ...(migrateRhythm(o.rhythm) ? { rhythm: migrateRhythm(o.rhythm) } : {}),
   };
 }

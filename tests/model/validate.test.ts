@@ -116,6 +116,25 @@ function makeCrosshair(over: Partial<CrosshairPreset> = {}): CrosshairPreset {
 }
 
 describe("validateRound", () => {
+  it("节奏快照缺失表示普通局；出现时必须自洽", () => {
+    const base = makeRound();
+    expect(validateRound({ ...base, rhythm: null })).toEqual([]);
+    expect(validateRound({ ...base, rhythm: {
+      trackId: "a".repeat(64), displayName: "鼓点.wav", analyzerVersion: "stft-1", targetsShown: 12, windowMs: 80,
+    } })).toEqual([]);
+    expect(paths(validateRound({ ...base, rhythm: {
+      trackId: "", displayName: " ", analyzerVersion: "", targetsShown: -1, windowMs: 0,
+    } }))).toEqual(expect.arrayContaining([
+      "rhythm.trackId", "rhythm.displayName", "rhythm.analyzerVersion", "rhythm.targetsShown", "rhythm.windowMs",
+    ]));
+  });
+
+  it("命中偏差必须是有限数值，NaN 不入库", () => {
+    const base = makeRound();
+    expect(paths(validateRound({ ...base, hits: [{ x: 0.5, y: 0.5, rt: 100, beatOffsetMs: NaN }] })))
+      .toContain("hits[0].beatOffsetMs");
+    expect(validateRound({ ...base, hits: [{ x: 0.5, y: 0.5, rt: 100, beatOffsetMs: 40 }] })).toEqual([]);
+  });
   it("合法对局无 issue", () => {
     expect(validateRound(makeRound())).toEqual([]);
   });

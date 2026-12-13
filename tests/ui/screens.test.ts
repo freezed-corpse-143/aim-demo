@@ -122,6 +122,33 @@ describe("screens", () => {
     ]);
   });
 
+  it("result separates spatial accuracy from beat matching", () => {
+    const root = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+      beat: { windowMs: 80, shown: 30, onBeat: 21, ratio: 0.7, biasMedianMs: 12, absP90Ms: 46 },
+    });
+    expectText(root, ["合拍率 70%", "落在 ±80 ms 的命中 21 / 出靶 30", "节奏偏差中位数 12 ms · 绝对偏差 P90 46 ms", "86.6%"]);
+    const plain = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+    });
+    expect(JSON.stringify(plain)).not.toContain("合拍率");
+  });
+
+  it("stats labels rhythm rounds and shows beat ratio without the library", () => {
+    const root = statsScreen({
+      range: "all",
+      rounds: [{
+        startedAtLabel: "12-11", durationSec: 60, radiusPx: 16, hits: 20, clicks: 24,
+        accuracy: 0.8, rtAvg: 300, beatRatio: 0.5, beatTrack: "鼓点.wav",
+      }, {
+        startedAtLabel: "12-10", durationSec: 60, radiusPx: 16, hits: 20, clicks: 24,
+        accuracy: 0.8, rtAvg: 300, beatRatio: null, beatTrack: null,
+      }],
+    });
+    expectText(root, ["合拍率", "50%", "跟拍", "点小球"]);
+    expect(JSON.stringify(root)).toContain("鼓点.wav");
+  });
+
   it("result shows accuracy, counters, reaction times and actions", () => {
     const root = resultScreen({
       stats,

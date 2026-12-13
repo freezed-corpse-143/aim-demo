@@ -155,3 +155,31 @@ describe("buildRound", () => {
     expect(round.calibration).toEqual(calibration);
   });
 });
+
+describe("节奏快照", () => {
+  const rhythm = { trackId: "a".repeat(64), displayName: "鼓点.wav", analyzerVersion: "stft-1" };
+
+  it("节奏局写入曲目、出靶数与容差，且通过校验", () => {
+    const { round, issues } = buildRound({
+      result,
+      session: sessionConfig({ rhythm }),
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(issues).toEqual([]);
+    expect(round.rhythm).toEqual({ ...rhythm, targetsShown: result.targetsSeen, windowMs: 80 });
+  });
+
+  it("普通局不写节奏快照，旧局行为不变", () => {
+    const { round, issues } = buildRound({
+      result,
+      session: sessionConfig(),
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(round.rhythm).toBeUndefined();
+    expect(issues).toEqual([]);
+  });
+});

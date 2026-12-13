@@ -43,6 +43,21 @@ it("分块送入与整段一致，且不依赖分块边界", () => {
   expect(analyzer.finish(samples.length)).toEqual(whole);
 });
 
+it("长曲不因周期量化漂移而丢掉半数拍", () => {
+  // 60 s 在 47 帧周期的旧实现上累计漂移已超过 3 拍，半数槽落在搜索窗外。
+  const result = analyzeMusic(drums(120, 60, 0), rate);
+  expect(Math.abs(result.bpm - 120)).toBeLessThan(1);
+  const beats = beatsOf(result);
+  expect(beats.length).toBeGreaterThan(112);
+  // 曲尾边缘可能多检一拍，只核对中段是否仍咬在 500 ms 网格上。
+  const middle = beats.filter((ms) => ms > 5000 && ms < 55000);
+  expect(middle.length).toBeGreaterThan(90);
+  for (const ms of middle) {
+    const offset = ((ms % 500) + 500) % 500;
+    expect(Math.min(offset, 500 - offset)).toBeLessThan(35);
+  }
+});
+
 it("静音或纯噪声不虚构拍点", () => {
   expect(analyzeMusic(new Float32Array(rate * 4), rate)).toEqual({ bpm: 0, segments: [] });
   const noise = new Float32Array(rate * 4);

@@ -177,6 +177,24 @@ export function validateRound(round: Round): ValidationIssue[] {
   if (round?.mode !== "balls") add("mode", "未知训练模式");
   if (round?.spawner) issues.push(...validateSpawner(round.spawner));
 
+  /* 不变量 9：节奏快照可选，出现时必须自洽；缺失表示普通局或旧局。 */
+  const rhythm = round?.rhythm;
+  if (rhythm != null) {
+    checkNonEmptyString(issues, "rhythm.trackId", rhythm.trackId, "trackId");
+    if (typeof rhythm.displayName !== "string" || !rhythm.displayName.trim()) {
+      add("rhythm.displayName", "displayName 必须是非空字符串");
+    }
+    checkNonEmptyString(issues, "rhythm.analyzerVersion", rhythm.analyzerVersion, "analyzerVersion");
+    checkInt(issues, "rhythm.targetsShown", rhythm.targetsShown, 0, 100000, "targetsShown");
+    checkInt(issues, "rhythm.windowMs", rhythm.windowMs, 1, 1000, "windowMs");
+  }
+  for (const [i, hit] of (round?.hits ?? []).entries()) {
+    if (hit?.beatOffsetMs !== undefined
+      && (!isFiniteNumber(hit.beatOffsetMs) || Math.abs(hit.beatOffsetMs) > 60000)) {
+      add(`hits[${i}].beatOffsetMs`, "beatOffsetMs 必须是 ±60 秒内的有限数值");
+    }
+  }
+
   /* 不变量 5：startedAt 可解析，id 以 epoch ms 开头 */
   const id = round?.id;
   const startedAt = round?.startedAt;

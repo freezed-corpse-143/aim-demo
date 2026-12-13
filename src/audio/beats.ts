@@ -230,10 +230,18 @@ export class BeatAnalyzer {
     }
     // 无周期性的噪声在任意滞后上都不自相似。
     if (!best || bestScore / energy < 0.3) return 0;
+    // 自相关只有 0.5 拍间隔、0.5 BPM 的分辨率；长曲上这点误差会累积成漂移，
+    // 半数拍落在搜索窗口外。按「槽内峰值均值」在细网格上重新拟合周期。
     let refined = best;
-    for (let delta = -2; delta <= 2; delta += 0.5) {
+    let bestFit = this.fit(envelope, best).score;
+    for (let delta = -2; delta <= 2; delta += 0.05) {
       const candidate = best + delta;
-      if (candidate > 2 && score(candidate) > score(refined)) refined = candidate;
+      if (candidate <= 2) continue;
+      const fit = this.fit(envelope, candidate).score;
+      if (fit > bestFit) {
+        bestFit = fit;
+        refined = candidate;
+      }
     }
     // 半速网格若每个槽都真有起音，说明实际是更密的拍。
     const minimum = 60000 / 200 / hopMs;
@@ -260,6 +268,11 @@ export class BeatAnalyzer {
   }
 
   private phase(envelope: Float32Array, period: number) {
+    return this.fit(envelope, period).phase;
+  }
+
+  /** 对给定周期，取槽内峰值均值最高的相位；用作周期细拟合的目标函数。 */
+  private fit(envelope: Float32Array, period: number) {
     const slots = Math.round(period);
     let bestPhase = 0;
     let bestScore = -1;
@@ -283,7 +296,7 @@ export class BeatAnalyzer {
         bestPhase = phase;
       }
     }
-    return bestPhase;
+    return { phase: bestPhase, score: bestScore };
   }
 }
 

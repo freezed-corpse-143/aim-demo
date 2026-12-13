@@ -96,6 +96,17 @@ export interface RhythmSnapshot {
   windowMs: number;
 }
 
+/** 由快照与命中偏差派生，不落库。 */
+export interface BeatStats {
+  windowMs: number;
+  shown: number;
+  onBeat: number;
+  ratio: number | null;
+  /** 正为偏晚、负为偏早；无偏差记录时为 null。 */
+  biasMedianMs: number | null;
+  absP90Ms: number | null;
+}
+
 export interface Preferences {
   rawInput: boolean;
   background: string;
@@ -183,6 +194,8 @@ export interface Round {
   /** 到期漏球数；旧记录可缺失，null 表示无法由旧记录还原。 */
   misses?: number | null;
   hits: Hit[];
+  /** 仅节奏局写入；普通局缺失或 null。曲库删除不影响历史。 */
+  rhythm?: RhythmSnapshot | null;
 }
 
 export interface Meta {
@@ -630,6 +643,8 @@ export interface SessionConfig {
   seed: number;
   /** 行为日志采样率；缺省 0 = 不记录 */
   logSampleHz?: 0 | 60 | 120;
+  /** 节奏局的开局快照来源；普通局不设。 */
+  rhythm?: Pick<RhythmSnapshot, "trackId" | "displayName" | "analyzerVersion">;
 }
 
 export interface RenderHud {
