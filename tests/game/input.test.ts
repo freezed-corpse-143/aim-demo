@@ -113,12 +113,14 @@ describe("createPointerInput", () => {
     expect(targets.lockFailed).not.toHaveBeenCalled();
   });
 
-  it("原始输入与普通锁定都失败时通知 UI", async () => {
+  it("原始输入与普通锁定都失败时只通知一次", async () => {
     const { targets, input } = makeInput("deny");
     input.lock();
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
     expect(targets.lockFailed).toHaveBeenCalledTimes(1);
+    expect(targets.rawUnavailable).not.toHaveBeenCalled();
   });
 
   it("未锁定时移动不生效，锁定时按 movementX/Y 转发", () => {

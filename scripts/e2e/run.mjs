@@ -38,6 +38,7 @@ try {
   assert(paused === await page.evaluate(() => document.querySelector(".pause-card .note")?.textContent),
     "paused timer did not freeze");
   await page.click('[data-action="quit"]');
+  await page.acceptDialog();
   await page.waitForSelector('[data-screen="home"]');
   assert(before === await page.evaluate(() => JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]").length),
     "abandoned round was written to history");

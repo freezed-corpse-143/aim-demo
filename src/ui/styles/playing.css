@@ -3,6 +3,8 @@ body[data-route="playing"],
 body[data-route="paused"] {
   background: var(--preview);
   color: var(--preview-ink);
+  /* 训练与暂停期间不选中文本；离开这两个路由即恢复浏览器默认。 */
+  user-select: none;
 }
 
 body[data-route="playing"] #app,
@@ -169,6 +171,16 @@ body[data-route="paused"] .app-nav {
 .pause-card .note {
   color: var(--muted);
   font-size: var(--font-base);
+}
+
+.pause-card .pause-card__notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--font-base);
+  overflow-wrap: anywhere;
 }
 
 .pause-card .btn {

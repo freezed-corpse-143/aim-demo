@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFlow, type FlowEvent, type ScreenPhase } from "../../src/app/flow";
+import { confirmQuit, createFlow, type FlowEvent, type ScreenPhase } from "../../src/app/flow";
 
 describe("createFlow", () => {
   it("按 idle → training ⇄ paused → result 推进", () => {
@@ -47,6 +47,20 @@ describe("createFlow", () => {
     flow.send("resume");
     flow.sync("result");
     expect(seen).toEqual(["paused", "training", "result"]);
+  });
+
+  it("退出本局需确认，取消时保持暂停", () => {
+    const flow = createFlow();
+    flow.send("start");
+    flow.send("pause");
+    const asked: string[] = [];
+    const attempt = (accept: boolean): boolean =>
+      confirmQuit((message) => { asked.push(message); return accept; }) && flow.send("quit");
+    expect(attempt(false)).toBe(false);
+    expect(flow.phase()).toBe("paused");
+    expect(asked[0]).toContain("退出将作废本局，不写入历史");
+    expect(attempt(true)).toBe(true);
+    expect(flow.phase()).toBe("idle");
   });
 
   it("取消订阅后不再收到通知", () => {

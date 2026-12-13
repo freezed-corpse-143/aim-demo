@@ -122,6 +122,24 @@ describe("screens", () => {
     ]);
   });
 
+  it("paused renders a lock-failure notice only when one is given", () => {
+    const base = { timeLabel: "00:37", hits: 84, clicks: 97 };
+    const mark = "pause-card__notice";
+    expect(JSON.stringify(pausedScreen(base))).not.toContain(mark);
+    expect(JSON.stringify(pausedScreen({ ...base, notice: null }))).not.toContain(mark);
+    expect(JSON.stringify(pausedScreen({ ...base, notice: "" }))).not.toContain(mark);
+
+    const root = pausedScreen({ ...base, notice: "指针锁定失败：点击继续后点击画面重试" });
+    expect(JSON.stringify(root)).toContain(mark);
+    expectText(root, [
+      "指针锁定失败：点击继续后点击画面重试",
+      "继续",
+      "重开本局",
+      "调整参数",
+      "退出本局",
+    ]);
+  });
+
   it("result plots saved hit coordinates instead of a placeholder", () => {
     const root = resultScreen({
       stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",

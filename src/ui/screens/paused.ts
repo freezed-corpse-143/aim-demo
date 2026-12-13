@@ -6,6 +6,8 @@ export interface PausedModel {
   timeLabel: string;
   hits: number;
   clicks: number;
+  /** 暂停原因（如指针锁定失败）；空值不渲染，避免空行挤占按钮。 */
+  notice?: string | null;
 }
 
 export function pausedScreen(m: PausedModel): VNode {
@@ -17,6 +19,9 @@ export function pausedScreen(m: PausedModel): VNode {
       "div",
       { class: "card pause-card", role: "dialog", "aria-modal": "true", "aria-label": "已暂停" },
       h("h1", { class: "screen__title" }, "已暂停"),
+      ...(m.notice
+        ? [h("p", { class: "note pause-card__notice", role: "status" }, m.notice)]
+        : []),
       h(
         "p",
         { class: "note" },

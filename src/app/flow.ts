@@ -24,6 +24,13 @@ export interface Flow {
   subscribe(fn: (phase: ScreenPhase) => void): () => void;
 }
 
+/** 退出本局会作废本局；取消时保持暂停，不推进阶段。 */
+export function confirmQuit(
+  ask: (message: string) => boolean = (message) => window.confirm(message),
+): boolean {
+  return ask("退出将作废本局，不写入历史。确定退出？");
+}
+
 export function createFlow(initial: ScreenPhase = "idle"): Flow {
   let phase = initial;
   const listeners = new Set<(phase: ScreenPhase) => void>();

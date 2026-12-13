@@ -38,7 +38,7 @@ import { importConfigFile } from "./app/config-file";
 import { createLogger, errorText } from "./app/logger";
 import { filterRounds } from "./app/history";
 import { createSession } from "./app/session";
-import { createFlow, type FlowEvent, type ScreenPhase } from "./app/flow";
+import { confirmQuit, createFlow, type FlowEvent, type ScreenPhase } from "./app/flow";
 import { buildSessionSetup } from "./app/session-setup";
 import { persistRound } from "./app/round-persist";
 import {
@@ -189,6 +189,7 @@ let statsRange: StatsRange = "all";
 let statsMessage: string | null = null;
 let settingsClearMessage: string | null = null;
 let rawInputDenied = false;
+let pauseNotice: string | null = null;
 
 function selectedCrosshair(): CrosshairPreset {
   return crosshairPresets.find(
@@ -342,6 +343,7 @@ function view(route: RouteId): VNode {
         timeLabel: formatClock(hud.remainingMs),
         hits: hud.hits,
         clicks: hud.clicks,
+        notice: pauseNotice,
       });
 
     case "result": {
@@ -516,6 +518,11 @@ function attachView(canvas: HTMLCanvasElement): void {
     lockFailed: () => {
       const note = root.querySelector<HTMLElement>(".playfield__foot .note");
       if (note) note.textContent = "指针锁定失败：点击画面重试";
+      // 训练中双失败直接进入暂停；pauseSession 幂等，重复回调不会叠加文案。
+      if (flow.phase() === "training") {
+        pauseNotice = "指针锁定失败：点击继续后点击画面重试";
+        pauseSession();
+      }
     },
     lockOk: () => {
       const note = root.querySelector<HTMLElement>(".playfield__foot .note");
@@ -566,6 +573,7 @@ function pauseSession(): void {
 
 function resumeSession(): void {
   if (!flow.send("resume")) return;
+  pauseNotice = null;
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
@@ -576,6 +584,7 @@ function disposeSession(): void {
   activeSession = null;
   activeConfig = null;
   lastFrame = null;
+  pauseNotice = null;
   if (deferRestore) {
     deferRestore = false;
     restoreSelection();
@@ -1367,6 +1376,7 @@ function applyAction(action: string, id?: string): void {
       router.navigate("setup");
       return;
     case "quit":
+      if (!confirmQuit()) return;
       disposeSession();
       step("quit");
       return;
@@ -1680,6 +1690,12 @@ async function boot(): Promise<void> {
       window.clearTimeout(blurTimer);
       blurTimer = null;
     }
+  });
+
+  // 训练/暂停页禁止浏览器右键菜单；其它路由保持原生行为（可粘贴、可检查页面）。
+  document.addEventListener("contextmenu", (event) => {
+    const phase = flow.phase();
+    if (phase === "training" || phase === "paused") event.preventDefault();
   });
 
   window.addEventListener("keydown", (event) => {
