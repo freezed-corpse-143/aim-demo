@@ -64,6 +64,10 @@
       .table { width: 100%; border-collapse: collapse; font-size: 13px; }
       .table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
       .link { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0; font: inherit; }
+      .hitmap { display: block; width: 100%; height: auto; border-radius: 8px; }
+      /* 与训练画布同一底色，命中点在浅色主题下也清晰。 */
+      .hitmap__area { fill: #101929; }
+      .hitmap__hit { fill: #ff8067; fill-opacity: 0.5; stroke: none; }
       .scrim { position: fixed; inset: 0; background: #0006; }
       .pause-card { position: fixed; inset: 0; margin: auto; width: min(520px, 90vw); height: fit-content; background: var(--surface); display: grid; gap: 12px; padding: 24px; }
       .home-actions, .result-actions { display: flex; gap: 12px; flex-wrap: wrap; }

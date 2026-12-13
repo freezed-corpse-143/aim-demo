@@ -337,6 +337,7 @@ function view(route: RouteId): VNode {
         presetLabel: PRESET_LABEL[p?.preset ?? t.preset] ?? "自定义",
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
         behavior: lastBehavior,
+        ...(last ? { hits: last.hits.map(hit => ({ x: hit.x, y: hit.y })), area: last.canvas } : {}),
       });
     }
 

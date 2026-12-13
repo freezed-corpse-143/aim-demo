@@ -122,6 +122,22 @@ describe("screens", () => {
     ]);
   });
 
+  it("result plots saved hit coordinates instead of a placeholder", () => {
+    const root = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+      hits: [{ x: 0.5, y: 0.5 }, { x: 0.25, y: 0.75 }], area: { w: 1000, h: 600 },
+    });
+    const circles: VNode[] = [];
+    const walk = (node: VNode): void => {
+      if (node.tag === "circle") circles.push(node);
+      for (const child of node.children ?? []) if (typeof child !== "string") walk(child);
+    };
+    walk(root);
+    expect(circles.map(c => [c.props?.cx, c.props?.cy])).toEqual([["500.0", "300.0"], ["250.0", "450.0"]]);
+    expect(JSON.stringify(root)).toContain('"data-hits":"2"');
+    expect(textOf(root)).not.toContain("占位");
+  });
+
   it("result separates spatial accuracy from beat matching", () => {
     const root = resultScreen({
       stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
@@ -196,6 +212,7 @@ describe("screens", () => {
       "平均距靶",
       "89 px",
       "命中位置分布",
+      "旧局没有记录命中坐标，无法还原分布。",
       "再来一局（同参）",
       "调整参数",
       "返回首页",

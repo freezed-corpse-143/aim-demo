@@ -14,6 +14,10 @@ export interface ResultModel {
   startedAtLabel: string;
   /** 行为日志派生指标；未采样时为 null */
   behavior?: BehaviorStats | null;
+  /** 命中位置：x/y 为相对画布的比例，随局快照保存；旧局可能缺失。 */
+  hits?: { x: number; y: number }[];
+  /** 当局面板尺寸，用于还原命中区域的长宽比。 */
+  area?: { w: number; h: number };
 }
 
 const pct = (value: number | null): string => {
@@ -100,7 +104,24 @@ export function resultScreen(m: ResultModel): VNode {
       "div",
       { class: "card result-distribution" },
       h("p", { class: "card__label" }, "命中位置分布"),
-      h("div", { class: "hitmap hitmap--placeholder" }, "命中分布图占位"),
+      ...(m.hits
+        ? [
+            h("svg", {
+              class: "hitmap", role: "img",
+              viewBox: `0 0 ${m.area?.w || 1600} ${m.area?.h || 1000}`,
+              "aria-label": `命中位置分布，共 ${m.hits.length} 次命中`,
+              "data-hook": "hitmap", "data-hits": String(m.hits.length),
+            },
+            h("rect", { class: "hitmap__area", x: 0, y: 0, width: m.area?.w || 1600, height: m.area?.h || 1000 }),
+            ...m.hits.map((hit) => h("circle", {
+              class: "hitmap__hit",
+              cx: (hit.x * (m.area?.w || 1600)).toFixed(1),
+              cy: (hit.y * (m.area?.h || 1000)).toFixed(1),
+              r: m.area && m.area.w < 900 ? 4 : 6,
+            }))),
+            h("p", { class: "note" }, m.hits.length ? "每点一次命中；越密的地方命中越集中。" : "本局没有命中。"),
+          ]
+        : [h("p", { class: "note" }, "旧局没有记录命中坐标，无法还原分布。")]),
     ),
     h(
       "div",

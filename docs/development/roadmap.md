@@ -323,7 +323,7 @@ S3 接线（2026-12-12）：
 | 集成测试 | ✅ | `tests/integration/training.test.ts`：固定 seed 命中/空枪 → 结算 → 落库 |
 | E2E 脚本 | 🟡 | `scripts/e2e/run.mjs` 可重跑无指针闭环；真实鼠标命中与回退仍须人工验收 |
 | 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
-| 性能基线 | ⬜ | `tests/perf` 阈值门禁 |
+| 性能基线 | ✅ | `tests/perf/baseline.test.ts`：60 s 分析 ≤ 4 s（实测 175 ms）、200 局求和 ≤ 50 ms（7 ms）、20 次迁移 ≤ 20 ms（1 ms） |
 | 版本单一来源 | ✅ | `package.json` 加 `version`，vite/vitest 注入 `__APP_VERSION__`，设置页读它 |
 | Agent 协作流程 | ✅ | [`agent-workflow.md`](agent-workflow.md) + [`agent-registry.md`](agent-registry.md)：按切片派角色，绑定内置 Agent 与真实通信原语 |
 
@@ -365,3 +365,5 @@ S3 接线（2026-12-12）：
 | 2026-12-13 | M18 二期阶段 5：`Round.rhythm` 快照与合拍率（±80 ms ÷ 出靶数），结算页与统计表展示，删歌后历史不变；修长曲周期漂移导致长曲丢拍，以及背景保存后切分区的竞态误报。 |
 | 2026-12-13 | 用户实曲手测跟拍一局，反馈「生成很合节拍」，M18 核心手感验收通过。 |
 | 2026-12-13 | M16 三件落地：分层边界脚本门禁（`model` 不碰平台、`ui` 不直接读写存储）、GitHub Actions CI（lint/typecheck/test/build）、版本单一来源（`package.json` → `__APP_VERSION__`）。typescript-eslint 暂不支持仓库的 TypeScript 7，边界以脚本实现并在规范中记账。 |
+| 2026-12-13 | 结算页补齐命中位置分布（此前只有占位文字）：读 `Round.hits` 的归一化坐标渲染 SVG 散点，画布比例取自 `Round.canvas`；旧局无坐标显示说明文字。Chromium 实跑：真实一局 13 命中→13 个圆点；隔离配置内注入 48 命中样本局，圆点按坐标铺开、`aria-label` 与计数一致。无头环境指针锁定后鼠标位移不生效，分散命中只靠样本局与单测坐标映射覆盖。 |
+| 2026-12-13 | M16 性能基线：`tests/perf/baseline.test.ts` 固定输入 + 阈值，随全量测试运行。 |
