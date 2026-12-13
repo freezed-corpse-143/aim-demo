@@ -1,6 +1,11 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
+const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
+
 export default defineConfig({
+  // 版本只在 package.json 维护，界面与构建共用同一份。
+  define: { __APP_VERSION__: JSON.stringify(version) },
   server: {
     strictPort: true,
     fs: {

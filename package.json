@@ -1,5 +1,6 @@
 {
   "name": "aim-demo",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -7,6 +8,7 @@
     "start": "node server/launch.ts --production",
     "build": "tsc --noEmit && tsc --noEmit -p server/tsconfig.json && vite build",
     "typecheck": "tsc --noEmit && tsc --noEmit -p server/tsconfig.json",
+    "lint": "node scripts/check-boundaries.mjs",
     "test:server": "vitest run tests/server",
     "test": "vitest run",
     "test:model": "vitest run tests/model",

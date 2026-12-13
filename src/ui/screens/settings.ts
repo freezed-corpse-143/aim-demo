@@ -176,7 +176,7 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
     default:return [[toggle('保存训练历史','saveHistory',p.saveHistory),toggle('记录鼠标轨迹','logSampleHz',s.logSampleHz!==0),
       row('导出本地配置',action('导出配置','config-export')),row('从文件导入配置',action('导入配置','config-import')),row('清空全部数据',action('清空数据','clear'))],
       preview('本地存储',h('em',{},`${m.storedRounds} 局`),h('div',{},`历史记录占用 ${m.historyKb} KB`),
-        h('span',{},'清空浏览器数据不会删除本机音乐库。')),note('关于 Aim Demo','版本 0.1.0 · 浏览器本地训练','按 Esc 暂停，窗口失焦时自动暂停。')];
+        h('span',{},'清空浏览器数据不会删除本机音乐库。')),note('关于 Aim Demo',`版本 ${__APP_VERSION__} · 浏览器本地训练`,'按 Esc 暂停，窗口失焦时自动暂停。')];
   }
 }
 

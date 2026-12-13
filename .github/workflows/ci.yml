@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - name: 边界门禁
+        run: bun run lint
+      - name: 类型检查（主程序与服务）
+        run: bun run typecheck
+      - name: 单元与集成测试
+        run: bun run test
+      - name: 构建
+        run: bun run build

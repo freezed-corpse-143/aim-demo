@@ -318,13 +318,13 @@ S3 接线（2026-12-12）：
 | 文档按 requirements/design/architecture/development 重组 | ✅ | 本提交；相对链接全部可解析 |
 | 应用服务层（`app/` 用例） | ⬜ | `main.ts` 只装配；会话/结算用例有独立测试 |
 | 会话状态机 | 🟡 | `app/session.ts` 已管理状态；路由仍表达 playing/paused，后续解耦 |
-| lint + import 边界 | ⬜ | ESLint 规则拒绝 `ui→store/app`、`model→平台 API` |
-| CI | ⬜ | Actions 跑 `tsc` + `vitest` + `build` |
+| lint + import 边界 | ✅ | `scripts/check-boundaries.mjs`：拒绝 `ui→store/app`、`store→ui/app`、`model→平台 API`；typescript-eslint 尚不支持 TS 7，支持后迁 ESLint |
+| CI | ✅ | `.github/workflows/ci.yml`：lint → typecheck（含服务）→ test → build |
 | 集成测试 | ✅ | `tests/integration/training.test.ts`：固定 seed 命中/空枪 → 结算 → 落库 |
 | E2E 脚本 | 🟡 | `scripts/e2e/run.mjs` 可重跑无指针闭环；真实鼠标命中与回退仍须人工验收 |
 | 错误与日志规范 | ⬜ | `Logger` 注入；导入失败走 UI 提示，移除 `alert` |
 | 性能基线 | ⬜ | `tests/perf` 阈值门禁 |
-| 版本单一来源 | ⬜ | 为 `package.json` 建立版本来源并移除 `main.ts` 硬编码的 `0.1.0` |
+| 版本单一来源 | ✅ | `package.json` 加 `version`，vite/vitest 注入 `__APP_VERSION__`，设置页读它 |
 | Agent 协作流程 | ✅ | [`agent-workflow.md`](agent-workflow.md) + [`agent-registry.md`](agent-registry.md)：按切片派角色，绑定内置 Agent 与真实通信原语 |
 
 ## 11. 变更记录
@@ -364,3 +364,4 @@ S3 接线（2026-12-12）：
 | 2026-12-13 | 音频静音拆分：命中音与背景音乐各自独立静音（`audio.hitMuted` / `audio.musicMuted`），保留「全部静音」作总开关。 |
 | 2026-12-13 | M18 二期阶段 5：`Round.rhythm` 快照与合拍率（±80 ms ÷ 出靶数），结算页与统计表展示，删歌后历史不变；修长曲周期漂移导致长曲丢拍，以及背景保存后切分区的竞态误报。 |
 | 2026-12-13 | 用户实曲手测跟拍一局，反馈「生成很合节拍」，M18 核心手感验收通过。 |
+| 2026-12-13 | M16 三件落地：分层边界脚本门禁（`model` 不碰平台、`ui` 不直接读写存储）、GitHub Actions CI（lint/typecheck/test/build）、版本单一来源（`package.json` → `__APP_VERSION__`）。typescript-eslint 暂不支持仓库的 TypeScript 7，边界以脚本实现并在规范中记账。 |
