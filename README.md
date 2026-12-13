@@ -4,8 +4,8 @@
 
 ## 状态
 
-- 已完成：文档与选型、风险 spike、八屏 UI（含校准）、路由、配置热更新、靶点属性模型、训练会话与结算落库、Canvas 准星/目标渲染、命中动效与音效总线、行为日志、360° 校准、命中音导入。
-- 进行中：M10 剩余动效（误差张开、轨迹、burst）、统计聚合与筛选。
+- 已完成：文档与选型、风险 spike、八屏 UI（含校准）、路由、配置热更新、靶点属性模型、训练会话与结算落库、Canvas 准星/目标渲染、命中动效与音效总线、行为日志、360° 校准、命中音导入、M18 本机音乐库（入库、去重、读取、删除与离线降级）。
+- 进行中：M10 剩余动效（误差张开、轨迹、burst）、统计聚合与筛选、M18 合拍结算与历史。
 - 未开始：语音包、准星编辑器、CI/E2E 脚本。
 
 目标与证据见 [`docs/development/roadmap.md`](docs/development/roadmap.md)。
@@ -14,12 +14,15 @@
 
 ```bash
 bun install
-./node_modules/.bin/vite --port 5174   # http://127.0.0.1:5174
+node server/launch.ts                  # http://localhost:5173/（页面 + 本机曲库）
+node server/launch.ts --port 5174      # 换端口；被占用时报错，不自动改端口
+node server/launch.ts --production     # 供已构建的 dist
+./node_modules/.bin/vite --port 5199   # 只开页面，曲库显示离线
 ./node_modules/.bin/vitest run          # 全量测试
-./node_modules/.bin/tsc --noEmit        # 类型检查
+./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/tsc --noEmit -p server/tsconfig.json
 ```
 
-`bunx` 不在 PATH，命令统一走 `./node_modules/.bin/*`。
+`bunx` 不在 PATH，命令统一走 `./node_modules/.bin/*`。曲库默认目录为 `%LOCALAPPDATA%\AimDemo\music`；验音工具用 `node server/trust-media.ts <ffmpeg> <ffprobe>` 显式信任本机绝对路径（写入被忽略的 `server/.tmp-media/tools.json`），发行包则使用同目录固定二进制与清单。
 
 ## 目录
 
@@ -32,7 +35,8 @@ src/render/     Canvas 2D 渲染、准星与命中特效
 src/audio/      音频总线、限流、导入管线
 src/app/        用例编排（会话/结算/配置/日志/校准）
 src/ui/         八屏 VNode 工厂与路由
-tests/          按区域可独立运行的单元测试（含 audio）
+server/         本机曲库：启停、同源 API、验音与安全存储
+tests/          按区域可独立运行的单元测试（含 audio、server）
 spikes/         一次性验证脚本（指针/音频/日志）
 ```
 

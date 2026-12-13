@@ -2,8 +2,11 @@ import type {
   AssetStore,
   BehaviorStats,
   Clock,
+  CrosshairPreset,
   HitSoundPack,
   LogStore,
+  MusicLibrary,
+  Preferences,
   RenderFrame,
   StatsRange,
   RenderHud,
@@ -18,10 +21,18 @@ import type {
 } from "./model/types";
 import { computeStats, summarize } from "./model/metrics";
 import { computeBehavior } from "./model/behavior";
+import { validateCrosshair } from "./model/validate";
+import { parseValorantPrimary } from "./model/valorant-code";
 import { mulberry32 } from "./model/prng";
 import { clearLocalData, createLocalStore, STORAGE_KEYS } from "./store/local";
 import { clearBinaryData, createAssetStore, createLogStore, openDb } from "./store/idb";
-import { defaultCrosshair } from "./store/migrations";
+import { defaultCrosshair, defaultPreferences } from "./store/migrations";
+import { SettingsDraft } from "./app/settings-draft";
+import { TrainingMedia } from "./app/training-media";
+import { MusicSelection } from "./app/music-selection";
+import { TrainingMusic } from "./audio/music";
+import { createMusicStore } from "./store/music-library";
+import { parseMusicRef, toBeatMap } from "./model/music-library";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { buildRound, spawnerFromParams } from "./app/round";
 import { filterRounds } from "./app/history";
@@ -33,9 +44,10 @@ import {
   type CalibrationRun,
 } from "./app/calibration";
 import { createCanvasRenderer } from "./render/canvas";
+import { crosshairPreviewStyle } from "./render/crosshair";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
-import { importHitSound, sha256Hex, SoundImportError } from "./audio/import";
+import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
 import { render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
@@ -72,8 +84,84 @@ let calibrationInput: PointerInput | null = null;
 let calibrationRun: CalibrationRun | null = null;
 let calibrationMessage: string | null = null;
 let assetStore: AssetStore | null = null;
+const builtinSounds = [
+  { id: "hs_gaia", name: "内置 · 盖亚的复仇（1–5）" },
+  { id: "hs_click", name: "内置 · 合成 click" },
+];
 let hitPacks: HitSoundPack[] = [];
 let hitSoundMessage: string | null = null;
+let crosshairPresets: CrosshairPreset[] = [];
+let crosshairCode = "";
+let crosshairPreview: CrosshairPreset | null = null;
+let section = 0;
+let draft: SettingsDraft;
+let media = new TrainingMedia();
+let pendingMedia = new TrainingMedia();
+const music = new TrainingMusic();
+const libraryStore = createMusicStore(window.fetch.bind(window));
+const selection = new MusicSelection(libraryStore, async id => await assetStore?.get(id) ?? null,
+  (file, signal, options) => music.load(file, signal, options));
+selection.onProgress = fraction => {
+  if (!musicLoading) return;
+  settingsMessage = `正在分析音乐 ${Math.round(fraction * 100)}%…`;
+  updateMusicView();
+};
+let library: MusicLibrary | undefined;
+let libraryRequest: AbortController | undefined;
+let libraryError = "";
+let musicError = "";
+let musicLoading = false;
+let confirmDelete = false;
+let conflict = false;
+let strategyDraft: SettingsDraft | undefined;
+let beforeMusic: { musicId: string; musicName: string; dirty: boolean } | undefined;
+let deferRestore = false;
+let busy = false;
+let settingsMessage = "";
+let lastResult: Round | null = null;
+let previewBus: AudioBus | null = null;
+let soundSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
+let previewSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
+let previewId = "";
+
+function personalLead() {
+  let sum = 0;
+  let count = 0;
+  for (const round of rounds) {
+    for (const hit of round.hits) {
+      sum += hit.rt;
+      if (++count === 100) return Math.round(sum / count);
+    }
+  }
+  return count ? Math.round(sum / count) : 280;
+}
+
+function beginSection(index: number) {
+  if (beforeMusic || (section === 2 && draft?.dirty)) {
+    closeLibrary();
+    restoreSelection();
+  }
+  conflict = false;
+  strategyDraft = undefined;
+  section = index;
+  draft = new SettingsDraft(section, config.snapshot());
+  settingsMessage = "";
+  crosshairCode = "";
+  crosshairPreview = null;
+  crosshairMessage = hitSoundMessage = settingsClearMessage = null;
+  pendingMedia.dispose();
+  pendingMedia = new TrainingMedia();
+  previewBus?.dispose();
+  previewBus = null;
+  previewSamples = [];
+  previewId = "";
+}
+
+function draftCrosshair() {
+  return crosshairPreview ?? (draft.settings.crosshairId === defaultCrosshair().id ? defaultCrosshair() :
+    crosshairPresets.find(p => p.id === draft.settings.crosshairId) ?? defaultCrosshair());
+}
+let crosshairMessage: string | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
 let lastPainted: RouteId | null = null;
@@ -81,6 +169,43 @@ let statsRange: StatsRange = "all";
 let statsMessage: string | null = null;
 let settingsClearMessage: string | null = null;
 let rawInputDenied = false;
+
+function selectedCrosshair(): CrosshairPreset {
+  return crosshairPresets.find(
+    (preset) => preset.id === config.snapshot().settings.crosshairId && validateCrosshair(preset).length === 0,
+  ) ?? defaultCrosshair();
+}
+
+function paintCrosshairPreview(): void {
+  const canvas = root.querySelector<HTMLCanvasElement>("[data-hook='crosshair-preview'], [data-hook='training-preview']");
+  if (!canvas) return;
+  const p = draft.preferences;
+  const preset = draftCrosshair();
+  const scale = draft.settings.crosshairScale ?? 1;
+  const style = crosshairPreviewStyle(preset);
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const zoom = section === 1 ? Math.min(12, style.zoom * w / 200 / Math.max(1, scale)) : 1;
+  if (!w || !h) return;
+  const radiusPx = draft.training.radiusPx;
+  setHud("diameter", `直径 ${radiusPx*2} px，圆内均可命中。`);
+  setHud("crosshair-scale", `预览 ${Number(zoom.toFixed(2))}× · 训练尺寸 ${scale}×`);
+  const renderer = createCanvasRenderer(canvas, {
+    crosshair: { ...preset, scaleWithResolution: false },
+    background: section === 1 ? style.background : p.background,
+    previewZoom: zoom * scale,
+    contrast: section === 2,
+    image: section !== 1 && p.imageId ? pendingMedia.image ?? media.image : undefined,
+    brightness: section === 1 ? undefined : p.brightness,
+    targetColor: p.targetColor, hollow: p.hollow,
+  });
+  renderer.resize(w, h);
+  renderer.render({
+    canvas: { w, h }, crosshair: { x: section === 3 ? -500 : w/2, y: h/2 },
+    targets: section === 1 ? [] : [{ id:"preview", specId:"preview", x:w*(section === 2 ? 0.73 : 0.5), y:h/2, radiusPx, bornAtMs:0, hits:0 }],
+    impacts: [], nowMs: 0, hud: hudNow(),
+  });
+  renderer.dispose();
+}
 
 const two = (n: number): string => String(n).padStart(2, "0");
 
@@ -127,6 +252,7 @@ const EMPTY_STATS: RoundStats = {
 function audioNotice(): string {
   const settings = config.snapshot().settings;
   if (settings.audio.muted || settings.audio.masterVolume === 0) return "音频已静音";
+  if (settings.audio.hitMuted) return "命中音已静音";
   if (audio?.state() === "unsupported") return "此浏览器不支持音频";
   return audio?.state() === "running" ? "" : "音频未解锁：点击页面启用声音";
 }
@@ -147,7 +273,7 @@ function hudNow(): RenderHud {
 
 function view(route: RouteId): VNode {
   const { settings: s, training: t } = config.snapshot();
-  const last = rounds[0] ?? null;
+  const last = route === "result" && lastResult ? lastResult : rounds[0] ?? null;
   const p = last?.params;
   const hud = hudNow();
 
@@ -197,8 +323,10 @@ function view(route: RouteId): VNode {
         clicks: hud.clicks,
       });
 
-    case "result":
+    case "result": {
+      const offsets = last?.hits.flatMap(hit => hit.beatOffsetMs ?? []) ?? [];
       return resultScreen({
+        beatOffsetMs: offsets.length ? Math.round(offsets.reduce((a,b) => a+b, 0) / offsets.length) : undefined,
         stats: last ? computeStats(last) : EMPTY_STATS,
         durationSec: p?.durationSec ?? t.durationSec,
         radiusPx: p?.radiusPx ?? t.radiusPx,
@@ -206,6 +334,7 @@ function view(route: RouteId): VNode {
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
         behavior: lastBehavior,
       });
+    }
 
     case "stats": {
       const visible = filterRounds(rounds, statsRange);
@@ -238,34 +367,25 @@ function view(route: RouteId): VNode {
 
     case "settings":
       return settingsScreen({
-        sensitivity: s.sensitivity,
-        dpi: s.dpi,
-        invertY: s.invertY,
-        calibration: s.calibration
-          ? {
-              pxPer360: s.calibration.pxPer360,
-              cmPer360: s.calibration.cmPer360Estimate,
-              spreadPct: s.calibration.quality.spreadPct,
-            }
-          : null,
-        crosshairName: s.crosshairId,
-        hitSoundPackName:
-          s.hitSoundPackId === "hs_click"
-            ? "内置 · 合成 click"
-            : (hitPacks.find((pack) => pack.id === s.hitSoundPackId)?.name ?? s.hitSoundPackId),
-        hitSoundOptions: [
-          { id: "hs_click", name: "内置 · 合成 click" },
-          ...hitPacks.map((pack) => ({ id: pack.id, name: pack.name })),
-        ],
-        hitSoundId: s.hitSoundPackId,
-        hitSoundMessage,
-        audioNotice: audioNotice(),
-        voicePackName: s.voicePackId,
-        volume: s.audio.masterVolume,
-        muted: s.audio.muted,
-        storedRounds: rounds.length,
-        clearMessage: settingsClearMessage,
-        appVersion: "0.1.0",
+        section, settings: draft.settings, training: draft.training, preferences: draft.preferences,
+        crosshair: draftCrosshair(), crosshairCode,
+        crosshairOptions: [defaultCrosshair(), ...crosshairPresets.filter(p => validateCrosshair(p).length === 0)],
+        hitSoundOptions: [...builtinSounds, ...hitPacks],
+        audioNotice: audioNotice(), storedRounds: rounds.length, leadMs: personalLead(),
+        historyKb: section === 6 ? Math.ceil(new Blob([JSON.stringify(rounds)]).size / 1024) : 0,
+        beats: music.beatsMs, busy, conflict,
+        music: beforeMusic ? {
+          library, currentId: config.snapshot().settings.preferences?.musicId ?? "",
+          currentName: config.snapshot().settings.preferences?.musicName ?? "",
+          loading: musicLoading, error: libraryError || musicError,
+          playing: music.listening, durationMs: music.durationMs, waveform: music.waveform,
+          migrating: parseMusicRef(draft.preferences.musicId)?.source === "indexeddb",
+          confirming: confirmDelete, ready: selection.id === draft.preferences.musicId && music.durationMs > 0,
+          bpm: music.analysis.bpm, cached: music.cachedBeatmap,
+        } : undefined,
+        peaks: section === 4 ? music.preview(draft.preferences.leadMs || personalLead(), draft.preferences.beatStep) : [],
+        message: settingsClearMessage || settingsMessage || hitSoundMessage || crosshairMessage ||
+          ((section === 2 || section === 4) && musicError) || "",
       });
 
     case "calibration": {
@@ -328,18 +448,24 @@ function attachView(canvas: HTMLCanvasElement): void {
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(320, Math.round(rect.width) || 1440);
   const h = Math.max(240, Math.round(rect.height) || 900);
-  const crosshair = defaultCrosshair();
-  crosshair.error.movement = { enabled: true, multiplierPxPerPx: 0.008 };
-  crosshair.error.firing = { enabled: true, multiplierPxPerPx: 1 };
+  const settings = config.snapshot().settings;
+  const pref = settings.preferences ?? defaultPreferences();
+  const crosshair = structuredClone(selectedCrosshair());
+  if (crosshair.id === "ch_standard_cyan") {
+    crosshair.error.movement = { enabled: true, multiplierPxPerPx: 0.008 };
+    crosshair.error.firing = { enabled: true, multiplierPxPerPx: 1 };
+  }
   activeRenderer = createCanvasRenderer(canvas, {
     crosshair,
-    background: "#111111",
+    background: pref.background, image: media.image, brightness: pref.brightness,
+    targetColor: pref.targetColor, hollow: pref.hollow, marker: pref.marker,
+    previewZoom: settings.crosshairScale ?? 1, contrast: true,
     reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     motionFx: {
       schemaVersion: 1,
       id: "motion_default",
       trail: {
-        enabled: true, lengthMs: 150, samples: 16, widthFromPx: 2, widthToPx: 0.5,
+        enabled: pref.trail, lengthMs: 150, samples: 16, widthFromPx: 2, widthToPx: 0.5,
         opacityFrom: 0.5, opacityTo: 0, blend: "normal", spline: "linear",
       },
       lag: { enabled: false, follow: 1 },
@@ -348,10 +474,15 @@ function attachView(canvas: HTMLCanvasElement): void {
   });
   activeRenderer.resize(w, h);
   activeInput = createPointerInput(canvas, {
-    moveBy: (dx, dy) => activeSession?.moveBy(dx, dy),
-    preferRaw: !rawInputDenied && config.snapshot().settings.calibration?.method !== "manual",
+    moveBy: (dx, dy) => {
+      const gain = settings.sensitivity / 0.42;
+      activeSession?.moveBy(dx * gain, dy * gain * (settings.invertY ? -1 : 1));
+    },
+    preferRaw: pref.rawInput && !rawInputDenied && settings.calibration?.method !== "manual",
     click: () => {
-      if (activeSession?.click()) audio?.playHit();
+      if (activeSession?.click()) {
+        audio?.playHit(activeSession.snapshot().frame.hud.hits - 1);
+      }
     },
     pause: () => pauseFromLock(),
     lockFailed: () => {
@@ -376,11 +507,16 @@ function pauseFromLock(): void {
 }
 
 function disposeSession(): void {
+  music.sync(0, false);
   detachView();
   activeSession?.dispose();
   activeSession = null;
   activeConfig = null;
   lastFrame = null;
+  if (deferRestore) {
+    deferRestore = false;
+    restoreSelection();
+  }
 }
 
 async function finishRound(result: SessionResult): Promise<void> {
@@ -395,7 +531,8 @@ async function finishRound(result: SessionResult): Promise<void> {
   const built = buildRound({ result, session, settings, canvas });
   lastBehavior = built.log ? computeBehavior(built.log) : null;
   let round = built.round;
-  if (built.issues.length === 0) {
+  lastResult = round;
+  if (built.issues.length === 0 && settings.preferences?.saveHistory !== false) {
     if (logStore && built.log) {
       try {
         await logStore.put(round.id, encodeRoundLog(built.log));
@@ -440,6 +577,28 @@ function mountSession(): void {
     logSampleHz: settings.logSampleHz,
   };
 
+  const prefs = settings.preferences ?? defaultPreferences();
+  const { timing, placement } = sessionConfig.spawner;
+  timing.mode = prefs.mode;
+  placement.strategy = prefs.position;
+  if (prefs.mode === "interval") timing.intervalMs = prefs.intervalMs;
+  if (prefs.mode === "music") {
+    const beats = selection.id === prefs.musicId ? music.timeline(sessionConfig.durationMs) : [];
+    if (!beats.length) {
+      router.navigate("settings");
+      beginSection(2);
+      settingsMessage = "当前音乐在训练时段内没有可用鼓点，请更换音乐或调整生成模式。";
+      paint("settings");
+      return;
+    }
+    timing.beatsMs = beats;
+    timing.leadMs = prefs.leadMs;
+    timing.initialLeadMs = personalLead();
+    timing.beatStep = prefs.beatStep;
+    timing.lifetime = { mode: prefs.aliveMode, ms: prefs.aliveMs, limit: prefs.aliveLimit };
+  }
+  music.setVolume(settings.audio.muted || settings.audio.musicMuted ? 0
+    : prefs.musicVolume * settings.audio.masterVolume);
   activeConfig = sessionConfig;
   activeSession = createSession(
     {
@@ -447,6 +606,7 @@ function mountSession(): void {
       rng: mulberry32(seed),
       onFrame: (frame) => {
         lastFrame = frame;
+        music.sync(frame.nowMs, frame.hud.state === "playing");
         activeRenderer?.render(frame);
         updateHud(frame.hud);
       },
@@ -541,29 +701,73 @@ async function saveCalibration(): Promise<void> {
   router.navigate("settings");
 }
 
-async function loadHitSoundSample(packId: string): Promise<void> {
-  const bus = audio;
+function drawSample(index = 0) {
+  const canvas = root.querySelector<HTMLCanvasElement>("[data-hook=sample-wave]");
+  const ctx = canvas?.getContext("2d");
+  if (!canvas || !ctx) return;
+  const samples = draft.settings.hitSoundPackId === previewId ? previewSamples :
+    draft.settings.hitSoundPackId === config.snapshot().settings.hitSoundPackId ? soundSamples : [];
+  const sample = samples.length ? samples[index % samples.length] : undefined;
+  canvas.width = 600;
+  canvas.height = 120;
+  if (!sample) {
+    ctx.fillStyle = "#AEBFD5";
+    ctx.font = "24px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText("点击下方编号试听", 300, 70);
+    return;
+  }
+  const data = sample.buffer.getChannelData(0);
+  for (let bar = 0; bar < 100; bar++) {
+    let peak = 0;
+    for (let i = Math.floor(bar * data.length / 100); i < (bar+1)*data.length/100; i++)
+      peak = Math.max(peak,Math.abs(data[i]));
+    ctx.fillStyle = bar < 25 ? "#54E3D4" : "#64839D";
+    const h = Math.max(2, peak * 116);
+    ctx.fillRect(bar*6,60-h/2,3,h);
+  }
+}
+
+async function loadHitSoundSample(packId: string, bus = audio): Promise<void> {
   if (!bus) return;
   if (packId === "hs_click") {
-    bus.setSample(null);
+    if (bus === audio) soundSamples = [];
+    else previewSamples = [];
+    bus.setSamples(null);
     return;
   }
   const pack = hitPacks.find((item) => item.id === packId);
-  if (!pack || !assetStore) {
-    bus.setSample(null);
-    return;
-  }
   try {
-    const blob = await assetStore.get(pack.hit.assetId);
-    if (!blob) {
-      bus.setSample(null);
-      return;
+    const samples = await Promise.all(packId === "hs_gaia"
+      ? [1, 2, 3, 4, 5].map(async (index) => {
+          const response = await fetch(`/audio/gaia/${index}.wav`);
+          if (!response.ok) throw new Error("盖亚音效缺失");
+          return { buffer: await bus.decodeAudioData(await response.arrayBuffer()), gainDb: -1 };
+        })
+      : loadImportedSamples());
+    function loadImportedSamples() {
+      const assets = assetStore;
+      if (!pack || !assets) throw new Error("素材缺失");
+      if (pack.sequence && pack.sequence.length !== 5) throw new Error("五段素材数量错误");
+      return (pack.sequence ?? [pack.hit]).map(async (part) => {
+        const blob = await assets.get(part.assetId);
+        if (!blob) throw new Error("素材缺失");
+        return { buffer: await bus!.decodeAudioData(await blob.arrayBuffer()), gainDb: part.gainDb };
+      });
     }
-    const buffer = await bus.decodeAudioData(await blob.arrayBuffer());
-    bus.setSample(buffer, pack.hit.gainDb);
+    if (bus === previewBus && draft.settings.hitSoundPackId === packId) {
+      previewSamples = samples;
+      previewId = packId;
+    } else if (bus === audio && config.snapshot().settings.hitSoundPackId === packId) {
+      soundSamples = samples;
+    } else return;
+    bus.setSamples(samples);
+    drawSample();
   } catch {
-    // 解码失败时退回内置 click，不阻塞训练。
-    bus.setSample(null);
+    if (bus !== previewBus && config.snapshot().settings.hitSoundPackId !== packId) return;
+    bus.setSamples(null);
+    hitSoundMessage = "音效素材缺失或无法解码，已使用合成 click";
+    if (router.current() === "settings") paint("settings");
   }
 }
 
@@ -588,11 +792,9 @@ async function importHitSoundFile(file: File): Promise<void> {
     }
     await store.hitSounds.put(imported.pack);
     hitPacks = await store.hitSounds.list();
-    // decodeAudioData 返回 AudioBuffer；导入模块只依赖其结构子集。
-    const sample = imported.decoded as unknown as AudioBuffer;
-    bus.setSample(sample, imported.pack.hit.gainDb);
-    hitSoundMessage = `已导入 ${file.name}（${imported.asset.durationMs} ms）`;
-    await config.updateSettings({ hitSoundPackId: imported.pack.id });
+    draft.settings.hitSoundPackId = imported.pack.id;
+    draft.dirty = true;
+    hitSoundMessage = `已导入 ${file.name}，保存设置后用于训练`;
     paint(router.current());
   } catch (error) {
     hitSoundMessage =
@@ -601,8 +803,42 @@ async function importHitSoundFile(file: File): Promise<void> {
   }
 }
 
+async function importKillSequenceFiles(files: File[]): Promise<void> {
+  const bus = audio;
+  if (!bus || !assetStore) {
+    hitSoundMessage = "音频或存储不可用，无法导入";
+    paint("settings");
+    return;
+  }
+  try {
+    const { pack, imports } = await importKillSequence(files, {
+      digest: sha256Hex,
+      decode: (bytes) => bus.decodeAudioData(bytes),
+    });
+    for (const imported of imports) {
+      if ((await assetStore.get(imported.asset.id)) === null) {
+        await assetStore.put(imported.asset.id, new Blob([imported.bytes], { type: imported.asset.mime }));
+      }
+    }
+    await store.hitSounds.put(pack);
+    hitPacks = await store.hitSounds.list();
+    if (!hitPacks.some((saved) => saved.id === pack.id && saved.sequence?.length === 5)) {
+      throw new Error("音效包未能保存");
+    }
+    draft.settings.hitSoundPackId = pack.id;
+    draft.dirty = true;
+    hitSoundMessage = "已导入 Kill 1–5，保存设置后用于训练";
+  } catch (error) {
+    hitSoundMessage = error instanceof Error ? `导入失败：${error.message}` : "导入失败";
+  }
+  paint("settings");
+}
+
 function paint(route: RouteId): void {
   if (route === "playing" && lastPainted === "playing") return;
+  if (route === "settings" && lastPainted !== route) beginSection(section);
+  if (route !== "settings" && lastPainted === "settings") beginSection(section);
+  if (route === "paused") music.sync(0, false);
   lastPainted = route;
   detachView();
   detachCalibration();
@@ -612,6 +848,11 @@ function paint(route: RouteId): void {
     mountSession();
   } else {
     if (route === "calibration") mountCalibration();
+    if (route === "settings") {
+      paintCrosshairPreview();
+      if (section === 5) drawSample();
+      if (confirmDelete) root.querySelector<HTMLButtonElement>("[data-action=music-dismiss]")?.focus();
+    }
     if (route !== "paused") disposeSession();
   }
 }
@@ -627,6 +868,7 @@ async function clearHistory(): Promise<void> {
   try {
     await store.rounds.clear();
     rounds = await store.rounds.list();
+    lastResult = null;
     if (rounds.length > 0) {
       statsMessage = "清空失败：历史记录仍在，请检查浏览器存储权限";
     } else {
@@ -644,7 +886,7 @@ async function clearHistory(): Promise<void> {
 }
 
 async function clearAllData(): Promise<void> {
-  if (!window.confirm("确定清空所有训练记录、设置与导入素材？此操作不可撤销。")) return;
+  if (!window.confirm("确定清空此浏览器的训练记录、设置与导入素材？不会删除本机音乐库。此操作不可撤销。")) return;
   try {
     if (!binaryDb) throw new Error("IndexedDB 不可用");
     await clearBinaryData(binaryDb);
@@ -656,7 +898,364 @@ async function clearAllData(): Promise<void> {
   }
 }
 
-function applyAction(action: string): void {
+function previewValorantCrosshair(): void {
+  const input = root.querySelector<HTMLTextAreaElement>("[data-hook='crosshair-code']");
+  crosshairCode = input?.value ?? "";
+  draft.dirty = true;
+  settingsMessage = "";
+  crosshairPreview = null;
+  crosshairMessage = "";
+  if (crosshairCode.trim()) {
+    try {
+      const preset = parseValorantPrimary(crosshairCode, defaultCrosshair());
+      if (![preset.inner, preset.outer, preset.dot].some((part) => part.visible && part.opacity > 0)) {
+        throw new Error("这段代码没有可见的线条或中心点");
+      }
+      crosshairPreview = preset;
+      crosshairMessage = "预览已生成，点击「保存设置」应用";
+    } catch (error) {
+      crosshairMessage = error instanceof Error ? error.message : "准星代码无效";
+    }
+  }
+  const preset = draftCrosshair();
+  const color = root.querySelector<HTMLInputElement>("[data-field=color]");
+  if (color) color.value = preset.color;
+  const slider = root.querySelector<HTMLInputElement>("[data-field=outline]");
+  if (slider) {
+    slider.value = String(preset.outline.enabled ? preset.outline.thicknessPx : 0);
+    const output = slider.parentElement?.querySelector("output");
+    if (output) output.textContent = `${slider.value} px`;
+  }
+  for (const group of ["inner", "outer"] as const) {
+    const line = preset[group];
+    const visible = root.querySelector<HTMLInputElement>(`[data-field="${group}.visible"]`);
+    if (visible) visible.checked = line.visible;
+    for (const field of ["lengthPx", "thicknessPx", "offsetPx", "opacity"] as const) {
+      const control = root.querySelector<HTMLInputElement>(`[data-field="${group}.${field}"]`);
+      if (!control) continue;
+      control.value = String(line[field]);
+      control.disabled = !line.visible;
+    }
+  }
+  const save = root.querySelector<HTMLButtonElement>("[data-action='save-section']");
+  if (save) save.disabled = !!crosshairCode.trim() && !crosshairPreview;
+  setHud("settings", "仅保存当前分区，保存后立即生效。");
+  setHud("crosshair", crosshairMessage);
+  paintCrosshairPreview();
+}
+
+async function settingsTask(work: () => Promise<void>, message: string) {
+  if (busy) return;
+  busy = true;
+  settingsMessage = message;
+  paint("settings");
+  try {
+    await work();
+  } catch (error) {
+    settingsMessage = error instanceof Error ? error.message : "操作失败";
+  } finally {
+    busy = false;
+    if (router.current() === "settings") paint("settings");
+  }
+}
+
+async function saveSection() {
+  const current = config.snapshot();
+  const previous = current.settings.preferences ?? defaultPreferences();
+  const { settings, training } = draft.changes(current);
+  const p = settings.preferences;
+  if (section === 1 && crosshairCode.trim() && !crosshairPreview) throw new Error("请先修正准星代码");
+  if (section === 1 && crosshairPreview) {
+    const preset = crosshairPreview;
+    if (![preset.inner, preset.outer, preset.dot].some(part => part.visible && part.opacity > 0))
+      throw new Error("请至少保留一组可见的十字线或中心点");
+    const invalid = validateCrosshair(preset);
+    if (invalid.length) throw new Error(invalid[0].message);
+    await store.crosshairs.put(preset);
+    crosshairPresets = await store.crosshairs.list();
+    if (!crosshairPresets.some(item => JSON.stringify(item) === JSON.stringify(preset))) throw new Error("准星存储不可用");
+    settings.crosshairId = preset.id;
+  }
+  if (section === 2 && p?.mode === "music" && !p.musicId)
+    throw new Error("请先将生成模式切换为非音乐模式，再移除背景音乐");
+  if (p?.mode === "music" && (section === 4 || section === 2)) {
+    if (p.musicId !== selection.id || !music.beatsMs.length)
+      throw new Error("没有可用鼓点，请换歌或先将生成策略切回普通模式");
+  }
+  const changedSong = section === 2 && p?.musicId && p.musicId !== previous.musicId;
+  if (section === 2 && p) {
+    music.stopPreview();
+    const signal = selection.signal;
+    await pendingMedia.persist(assetStore, p.imageId);
+    if (changedSong) {
+      if (selection.id !== p.musicId || !music.durationMs) throw new Error("请重新选择音乐");
+      await selection.persist();
+      draft.preferences.musicName = p.musicName = selection.name;
+      // 入库后曲目一定已发布，不依赖本地列表是否刷新。
+      const ref = parseMusicRef(p.musicId);
+      await writeBeatmap(ref?.source === "library" ? ref.id : null);
+    }
+    signal.throwIfAborted();
+    if (conflict || config.snapshot() !== current) throw new Error("配置已更新，请确认后重试");
+  }
+  if (section === 1 && settings.crosshairId && !crosshairPresets.some(c => c.id === settings.crosshairId)
+      && settings.crosshairId !== defaultCrosshair().id) throw new Error("本机缺少该准星预设，请重新选择");
+  if (section === 0 && (settings.dpi !== current.settings.dpi || settings.sensitivity !== current.settings.sensitivity)) {
+    settings.calibration = null;
+  }
+  const issues = await config.saveSection(settings, training);
+  if (issues.length) throw new Error((changedSong ? "已入库，未选用。重试保存即可。" : "") + issues[0].message);
+  if (section === 2 && p && previous.imageId !== p.imageId) {
+    media.dispose();
+    if (p.imageId) {
+      media = pendingMedia;
+      pendingMedia = new TrainingMedia();
+    }
+    if (/^image_[0-9a-f-]{36}$/.test(previous.imageId)) await assetStore?.remove(previous.imageId);
+  }
+  if (section === 0 && p?.rawInput && !settings.calibration) rawInputDenied = false;
+  const resume = strategyDraft;
+  beginSection(section);
+  if (resume) returnToStrategy(resume);
+  settingsMessage = resume ? "背景已保存，请单独保存生成策略" : "设置已保存，当前分区已生效";
+}
+
+function publishedTrackId() {
+  const ref = parseMusicRef(draft.preferences.musicId);
+  return ref?.source === "library" && library?.tracks.some(t => t.id === ref.id) ? ref.id : null;
+}
+
+/** 命中缓存时不动盘；首次分析或版本失效时才写回。 */
+async function writeBeatmap(trackId: string | null) {
+  if (!trackId || !music.timebase || music.cachedBeatmap) return;
+  try {
+    await libraryStore.saveBeatmap(trackId, toBeatMap(trackId, music.timebase, music.analysis), selection.signal);
+    await refreshLibrary();
+  } catch {
+    if (!selection.signal.aborted) settingsMessage = "拍谱未能写入本机库，下次打开会重新分析";
+  }
+}
+
+function returnToStrategy(saved: SettingsDraft) {
+  section = 4;
+  draft = saved;
+  strategyDraft = undefined;
+  const p = config.snapshot().settings.preferences ?? defaultPreferences();
+  draft.preferences.musicId = p.musicId;
+  draft.preferences.musicName = p.musicName;
+}
+
+function updateMusicView() {
+  if (router.current() === "settings" && (section === 2 || section === 4)) paint("settings");
+}
+
+function closeLibrary() {
+  beforeMusic = undefined;
+  libraryRequest?.abort();
+  libraryRequest = undefined;
+  library = undefined;
+  libraryError = "";
+  confirmDelete = false;
+  music.stopPreview();
+}
+
+async function refreshLibrary() {
+  libraryRequest?.abort();
+  const request = libraryRequest = new AbortController();
+  libraryError = "";
+  try {
+    const result = await libraryStore.list(request.signal);
+    if (!request.signal.aborted) library = result;
+  } catch (error) {
+    if (request.signal.aborted) return;
+    library = undefined;
+    libraryError = error instanceof Error ? error.message : "读取曲库失败";
+  }
+  if (!request.signal.aborted) updateMusicView();
+}
+
+function openLibrary() {
+  if (section === 4) {
+    const resume = draft;
+    beginSection(2);
+    strategyDraft = resume;
+  }
+  const { musicId, musicName } = draft.preferences;
+  beforeMusic = { musicId, musicName, dirty: draft.dirty };
+  settingsMessage = "";
+  void refreshLibrary();
+  updateMusicView();
+}
+
+async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
+  music.stopPreview();
+  musicLoading = true;
+  musicError = "";
+  const task = start();
+  const signal = selection.signal;
+  if (userChoice) {
+    settingsMessage = "正在读取并分析音乐…";
+    updateMusicView();
+  }
+  try {
+    await task;
+    if (signal.aborted) return;
+    if (userChoice) {
+      draft.preferences.musicId = selection.id;
+      draft.preferences.musicName = selection.name;
+      draft.dirty = true;
+      settingsMessage = "已载入预览，保存后生效";
+    }
+    // 已入库的曲目可立刻写缓存；新导入的要等保存时发布后再写。
+    void writeBeatmap(publishedTrackId());
+  } catch (error) {
+    if (signal.aborted) return;
+    musicError = error instanceof Error ? error.message : "无法载入音乐";
+    settingsMessage = "";
+  } finally {
+    if (!signal.aborted) {
+      musicLoading = false;
+      updateMusicView();
+    }
+  }
+}
+
+function restoreSelection(p: Preferences = config.snapshot().settings.preferences ?? defaultPreferences(), force = false) {
+  selection.cancel();
+  musicLoading = false;
+  musicError = "";
+  if (!force && p.musicId === selection.id && music.durationMs) return;
+  selection.clear();
+  music.clear();
+  if (p.musicId) void loadSelection(() => selection.restore(p.musicId, p.musicName), false);
+}
+
+function cancelLibrary() {
+  if (!beforeMusic) return;
+  draft.preferences.musicId = beforeMusic.musicId;
+  draft.preferences.musicName = beforeMusic.musicName;
+  draft.dirty = beforeMusic.dirty;
+  closeLibrary();
+  restoreSelection(draft.preferences);
+  if (strategyDraft) returnToStrategy(strategyDraft);
+  settingsMessage = "";
+  updateMusicView();
+}
+
+async function deleteMusic() {
+  const ref = parseMusicRef(draft.preferences.musicId);
+  if (!confirmDelete || ref?.source !== "library") return;
+  confirmDelete = false;
+  music.stopPreview();
+  await selection.deleteTrack(ref.id, config.snapshot().settings.preferences?.musicId ?? "");
+  const p = config.snapshot().settings.preferences ?? defaultPreferences();
+  draft.preferences.musicId = p.musicId;
+  draft.preferences.musicName = p.musicName;
+  draft.dirty = beforeMusic?.dirty ?? false;
+  restoreSelection(p);
+  await refreshLibrary();
+  settingsMessage = "已从本机库删除，当前背景音乐未改变";
+}
+
+async function playPreview(index: number) {
+  const bus = previewBus ??= createAudioBus({
+    getVolume: () => draft.settings.audio.masterVolume,
+    isMuted: () => draft.settings.audio.muted || draft.settings.audio.hitMuted, polyphony: 1, retriggerMs: 30,
+  });
+  const id = draft.settings.hitSoundPackId;
+  await bus.unlock();
+  if (previewBus !== bus) return;
+  if (id === config.snapshot().settings.hitSoundPackId && soundSamples.length) {
+    bus.setSamples(soundSamples);
+    previewId = id;
+    previewSamples = soundSamples;
+  } else if (id !== previewId) {
+    previewId = "";
+    await loadHitSoundSample(id, bus);
+  }
+  if (previewBus === bus && id === draft.settings.hitSoundPackId) {
+    drawSample(index);
+    bus.playHit(index);
+  }
+}
+
+function editField(el: HTMLInputElement | HTMLSelectElement) {
+  const key = el.dataset.field;
+  if (!key) return;
+  const value = el.value;
+  const n = Number(value);
+  const checked = el instanceof HTMLInputElement && el.checked;
+  const { settings: s, preferences: p, training: t } = draft;
+  draft.dirty = true;
+  settingsMessage = "";
+  setHud("settings", "有未保存的修改");
+  switch (key) {
+    case "dpi": case "sensitivity": case "crosshairScale": s[key] = n; break;
+    case "volume": s.audio.masterVolume = n; break;
+    case "muted": s.audio.muted = checked; break;
+    case "hitMuted": s.audio.hitMuted = checked; break;
+    case "musicMuted": s.audio.musicMuted = checked; break;
+    case "invertY": s.invertY = checked; break;
+    case "logSampleHz": s.logSampleHz = checked ? 60 : 0; break;
+    case "hitSoundPackId": s.hitSoundPackId = value; drawSample(); break;
+    case "crosshairId":
+      s.crosshairId = value;
+      crosshairPreview = null;
+      crosshairCode = "";
+      crosshairMessage = null;
+      paint("settings");
+      return;
+    case "inner.visible": case "outer.visible":
+    case "inner.lengthPx": case "outer.lengthPx":
+    case "inner.thicknessPx": case "outer.thicknessPx":
+    case "inner.offsetPx": case "outer.offsetPx":
+    case "inner.opacity": case "outer.opacity":
+    case "color": case "outline": {
+      const c = crosshairPreview ??= structuredClone(draftCrosshair());
+      if (c.id === "ch_standard_cyan") { c.id = "ch_custom"; c.name = "自定义准星"; }
+      if (key === "color") c.color = value;
+      const [group, field] = key.split(".");
+      if (group === "inner" || group === "outer") {
+        if (field === "visible") {
+          c[group].visible = checked;
+          for (const control of root.querySelectorAll<HTMLInputElement>(`.pref-lines input[type=number][data-field^="${group}."]`))
+            control.disabled = !checked;
+        } else if (field === "lengthPx" || field === "thicknessPx" || field === "offsetPx" || field === "opacity") {
+          if (!(el instanceof HTMLInputElement) || !value || !el.validity.valid) return;
+          c[group][field] = n;
+        }
+      }
+      if (key === "outline") { c.outline.thicknessPx = n; c.outline.enabled = n > 0; }
+      break;
+    }
+    case "hollow": p.hollow = value === "true"; break;
+    case "rawInput": case "saveHistory": case "marker": case "trail": p[key] = checked; break;
+    case "background": case "targetColor": p[key] = value; break;
+    case "musicVolume": case "brightness": case "beatStep": case "intervalMs": case "leadMs":
+    case "aliveMs": case "aliveLimit": p[key] = n; break;
+    case "aliveMode":
+      p.aliveMode = value as typeof p.aliveMode;
+      paint("settings");
+      return;
+    case "areaW": case "areaH": t[key] = n/100; break;
+    case "radiusPx": case "refreshDelayMs": t[key] = n; break;
+    case "mode": case "position": case "leadMode":
+      if (key === "mode") p.mode = value as typeof p.mode;
+      if (key === "position") p.position = value as typeof p.position;
+      if (key === "leadMode") p.leadMs = value === "auto" ? 0 : Math.min(2000,personalLead());
+      paint("settings");
+      return;
+  }
+  const unit = el.dataset.unit;
+  if (unit !== undefined || el.type === "color") {
+    const output = el.parentElement?.querySelector("output");
+    if (output) output.textContent = unit === "%" ? `${Math.round(n*100)}%` : value + (unit ?? "");
+  }
+  if (section >= 1 && section <= 3) paintCrosshairPreview();
+}
+
+function applyAction(action: string, id?: string): void {
+  if (busy && router.current() === "settings") return;
   switch (action) {
     case "start":
     case "restart":
@@ -675,6 +1274,7 @@ function applyAction(action: string): void {
       router.navigate("home");
       return;
     case "calibrate":
+      if (draft?.dirty && !window.confirm("校准使用已保存的输入设置。放弃当前修改并继续？")) return;
       calibrationRun = null;
       calibrationMessage = null;
       router.navigate("calibration");
@@ -695,6 +1295,70 @@ function applyAction(action: string): void {
       return;
     case "import-hit-sound":
       root.querySelector<HTMLInputElement>("[data-hook='hit-sound-file']")?.click();
+      return;
+    case "import-kill-sequence":
+      root.querySelector<HTMLInputElement>("[data-hook='kill-sequence-files']")?.click();
+      return;
+    case "config-import": case "config-export":
+      document.getElementById(action)?.click();
+      return;
+    case "restore-section":
+      beginSection(section);
+      draft.reset();
+      settingsMessage = "已恢复当前分区默认值，保存后生效";
+      paint("settings");
+      return;
+    case "save-section":
+      if (section === 1) {
+        const invalid = root.querySelector<HTMLInputElement>(".pref-lines input:invalid");
+        if (invalid) { invalid.reportValidity(); return; }
+      }
+      void settingsTask(saveSection, "正在保存…");
+      return;
+    case "music-open": openLibrary(); return;
+    case "music-cancel": cancelLibrary(); return;
+    case "music-reload": beginSection(2); paint("settings"); return;
+    case "music-keep": conflict = false; paint("settings"); return;
+    case "music-retry":
+      void refreshLibrary();
+      if (draft.preferences.musicId && (!music.durationMs || selection.id !== draft.preferences.musicId))
+        restoreSelection(draft.preferences, true);
+      else musicError = "";
+      updateMusicView();
+      return;
+    case "music-pick": {
+      const track = library?.tracks.find(t => t.id === id);
+      if (track) void loadSelection(() => selection.choose(track), true);
+      return;
+    }
+    case "music-migrate":
+      void loadSelection(() => selection.migrate(), true);
+      return;
+    case "music-listen": {
+      const { muted, musicMuted, masterVolume } = draft.settings.audio;
+      music.setVolume(muted || musicMuted ? 0 : masterVolume * draft.preferences.musicVolume);
+      music.listen(updateMusicView);
+      updateMusicView();
+      return;
+    }
+    case "music-dismiss": case "music-delete":
+      confirmDelete = action === "music-delete";
+      updateMusicView();
+      return;
+    case "music-confirm":
+      void settingsTask(deleteMusic, "正在删除…");
+      return;
+    case "remove-image": case "remove-music":
+      if (action === "remove-image") draft.preferences.imageId = "";
+      else {
+        if (!beforeMusic) openLibrary();
+        draft.preferences.musicId = "";
+        draft.preferences.musicName = "";
+        restoreSelection(draft.preferences);
+      }
+      draft.dirty = true;
+      settingsMessage = "已移除，保存后生效";
+      paint("settings");
       return;
     case "reset":
       void config.resetTraining();
@@ -726,26 +1390,9 @@ function applyAction(action: string): void {
 }
 
 function applyControl(el: HTMLInputElement): void {
-  const setting = el.dataset.setting;
   const training = el.dataset.training;
-  if (!setting && !training) return;
-
-  const audio = config.snapshot().settings.audio;
-  if (setting === "invertY") {
-    void config.updateSettings({ invertY: el.checked });
-  } else if (setting === "muted") {
-    void config.updateSettings({ audio: { ...audio, muted: el.checked } });
-  } else if (setting === "volume") {
-    void config.updateSettings({ audio: { ...audio, masterVolume: Number(el.value) } });
-  } else if (setting === "dpi") {
-    void config.updateSettings({ dpi: Math.round(Number(el.value)) });
-  } else if (setting === "sensitivity") {
-    void config.updateSettings({ sensitivity: Number(el.value) });
-  } else if (setting === "hitSoundPackId") {
-    const packId = el.value;
-    void config.updateSettings({ hitSoundPackId: packId });
-    void loadHitSoundSample(packId);
-  } else if (training === "radiusPx") {
+  if (!training) return;
+  if (training === "radiusPx") {
     void config.updateTraining({ radiusPx: Math.round(Number(el.value)) });
   } else if (training === "refreshDelayMs") {
     void config.updateTraining({ refreshDelayMs: Math.round(Number(el.value)) });
@@ -774,6 +1421,7 @@ async function boot(): Promise<void> {
   });
 
   rounds = await store.rounds.list();
+  crosshairPresets = await store.crosshairs.list();
   hitPacks = await store.hitSounds.list();
 
   try {
@@ -793,32 +1441,118 @@ async function boot(): Promise<void> {
 
   audio = createAudioBus({
     getVolume: () => config.snapshot().settings.audio.masterVolume,
-    isMuted: () => config.snapshot().settings.audio.muted,
+    isMuted: () => config.snapshot().settings.audio.muted || config.snapshot().settings.audio.hitMuted,
     polyphony: 8,
     retriggerMs: 30,
   });
   // 首次用户手势解锁音频；之后重复调用是幂等的。
   root.addEventListener("pointerdown", () => {
+    music.unlock();
     void audio?.unlock().then(() => setHud("audio", audioNotice()));
   });
-  void loadHitSoundSample(config.snapshot().settings.hitSoundPackId);
-
-  config.subscribe(() => paint(router.current()));
+  let saved = config.snapshot().settings;
+  void loadHitSoundSample(saved.hitSoundPackId);
+  async function restoreImage() {
+    const next = new TrainingMedia();
+    const id = saved.preferences?.imageId ?? "";
+    try {
+      await next.restore(assetStore, id);
+    } catch (error) {
+      settingsMessage = error instanceof Error ? error.message : "无法读取背景图片";
+    }
+    if (id !== (saved.preferences?.imageId ?? "")) {
+      next.dispose();
+      return;
+    }
+    media.dispose();
+    media = next;
+    if (router.current() === "settings") paintCrosshairPreview();
+  }
+  if (saved.preferences?.imageId) void restoreImage();
+  if (saved.preferences?.musicId) restoreSelection();
+  config.subscribe(({ settings }) => {
+    const previous = saved;
+    saved = settings;
+    if (previous.hitSoundPackId !== settings.hitSoundPackId) {
+      soundSamples = [];
+      void loadHitSoundSample(settings.hitSoundPackId);
+    }
+    const changed = previous.preferences?.musicId !== settings.preferences?.musicId;
+    const editing = router.current() === "settings" && section === 2 && (draft.dirty || musicLoading);
+    if (changed && editing && settings.preferences?.musicId !== draft.preferences.musicId) conflict = true;
+    if (changed && activeSession) deferRestore = true;
+    else if (changed && !editing && !busy) restoreSelection();
+    if (!busy && previous.preferences?.imageId !== settings.preferences?.imageId) void restoreImage();
+    if (router.current() === "settings" && !busy && !draft.dirty && !conflict) beginSection(section);
+    paint(router.current());
+  });
   router.subscribe(paint);
 
   root.addEventListener("click", (event) => {
-    const el = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
-    if (el?.dataset.action) applyAction(el.dataset.action);
+    const el = (event.target as Element | null)?.closest<HTMLElement>("[data-action],[data-section]");
+    if (el?.dataset.section !== undefined && !busy) {
+      const index = Number(el.dataset.section);
+      if (section === index || (draft.dirty && !window.confirm("切换分区将放弃当前未保存的修改，继续？"))) return;
+      beginSection(index);
+      paint("settings");
+      return;
+    }
+    if (router.current() === "settings" && (event.target as Element)?.closest("a[href='#/home']") &&
+        (busy || (draft.dirty && !window.confirm("返回首页将放弃未保存的修改，继续？")))) event.preventDefault();
+    if (el?.dataset.action === "preview-sound") void playPreview(Number(el.dataset.index));
+    else if (el?.dataset.action) applyAction(el.dataset.action, el.dataset.id);
+  });
+
+  root.addEventListener("input", (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.dataset.field) editField(event.target);
+    if (event.target instanceof HTMLTextAreaElement && event.target.dataset.hook === "crosshair-code") {
+      previewValorantCrosshair();
+    }
   });
 
   root.addEventListener("change", (event) => {
+    const control = event.target;
+    if (control instanceof HTMLSelectElement && control.dataset.field) {
+      editField(control);
+      return;
+    }
+    if (control instanceof HTMLInputElement && control.dataset.field) {
+      if (section === 4 && control.type === "number") {
+        const next = render(view("settings")).querySelector("aside");
+        if (next) root.querySelector("aside")?.replaceWith(next);
+      }
+      return;
+    }
+    if (control instanceof HTMLInputElement && control.files?.length &&
+        (control.dataset.hook === "background-music" || control.dataset.hook === "background-image")) {
+      const file = control.files[0];
+      if (control.dataset.hook === "background-music") {
+        if (!beforeMusic) openLibrary();
+        void loadSelection(() => selection.importFile(file, file.name), true);
+      } else void settingsTask(async () => {
+        await pendingMedia.select(file);
+        draft.preferences.imageId = `image_${crypto.randomUUID()}`;
+        draft.dirty = true;
+        settingsMessage = "图片已载入，保存后生效";
+      }, "正在读取图片…");
+      return;
+    }
+    const sequenceInput = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
+      "[data-hook='kill-sequence-files']",
+    );
+    if (sequenceInput) {
+      const files = Array.from(sequenceInput.files ?? []);
+      sequenceInput.value = "";
+      if (files.length) void settingsTask(() => importKillSequenceFiles(files), "");
+      return;
+    }
     const fileInputEl = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
       "[data-hook='hit-sound-file']",
     );
     if (fileInputEl?.files?.[0]) {
       const file = fileInputEl.files[0];
       fileInputEl.value = "";
-      void importHitSoundFile(file);
+      void settingsTask(() => importHitSoundFile(file), "");
       return;
     }
     const el = (event.target as HTMLElement | null)?.closest<HTMLInputElement>(
@@ -852,6 +1586,11 @@ async function boot(): Promise<void> {
     }
     if (event.key !== "Escape") return;
     const current = router.current();
+    if (current === "settings" && beforeMusic && !busy) {
+      if (confirmDelete) applyAction("music-dismiss");
+      else cancelLibrary();
+      return;
+    }
     if (current === "playing") {
       activeSession?.pause();
       router.navigate("paused");
@@ -876,6 +1615,11 @@ async function boot(): Promise<void> {
     if (!file) return;
     const issues = await config.importJson(await file.text());
     if (issues.length > 0) window.alert(issues.map((i) => `${i.path}: ${i.message}`).join("\n"));
+    else if (router.current() === "settings") {
+      beginSection(section);
+      settingsMessage = "已导入配置，旧素材仅在原浏览器中可用，本机曲库按引用读取";
+      paint("settings");
+    }
     fileInput.value = "";
   });
 

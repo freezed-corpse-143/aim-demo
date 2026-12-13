@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createConfigStore, type ConfigSnapshot, type ConfigSource } from "../../src/app/config";
 import { defaultSettings, defaultTraining } from "../../src/store/migrations";
 import type { RoundParams, Settings } from "../../src/model/types";
+import { SettingsDraft } from "../../src/app/settings-draft";
 
 function memorySource(initial?: Partial<ConfigSnapshot>) {
   let settings: Settings = structuredClone(initial?.settings ?? defaultSettings());
@@ -46,6 +47,30 @@ function memorySource(initial?: Partial<ConfigSnapshot>) {
 }
 
 describe("config store", () => {
+  it("分区重置不影响原配置或其他分区，写入失败时保留上次配置", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const prefs = config.snapshot().settings.preferences!;
+    await config.saveSection({ preferences: {...prefs, targetColor:"#001122", background:"#112233"} }, {radiusPx:32});
+    const draft = new SettingsDraft(3, config.snapshot());
+    draft.reset();
+    expect(config.snapshot().training.radiusPx).toBe(32);
+    const patch = draft.changes(config.snapshot());
+    expect(patch.settings.preferences?.background).toBe("#112233");
+    mem.src.saveTraining = async () => { throw new Error("full"); };
+    expect(await config.saveSection(patch.settings, patch.training)).toMatchObject([{path:"$"}]);
+    expect(mem.read().settings.preferences?.targetColor).toBe("#001122");
+    expect(config.snapshot().training.radiusPx).toBe(32);
+  });
+
+  it("音乐模式缺少文件时不落库", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const result = await config.updateSettings({preferences:{...defaultSettings().preferences!,mode:"music"}});
+    expect(result[0]?.path).toBe("musicId");
+    expect(mem.saves).toEqual([]);
+  });
+
   it("exposes the persisted snapshot as source of truth", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);
@@ -69,12 +94,12 @@ describe("config store", () => {
 
   it("merges nested audio instead of replacing it", async () => {
     const mem = memorySource({
-      settings: { ...defaultSettings(), audio: { masterVolume: 0.8, muted: true } },
+      settings: { ...defaultSettings(), audio: { masterVolume: 0.8, muted: true, hitMuted: false, musicMuted: false } },
     });
     const config = await createConfigStore(mem.src);
 
-    await config.updateSettings({ audio: { masterVolume: 0.3, muted: true } });
-    expect(config.snapshot().settings.audio).toEqual({ masterVolume: 0.3, muted: true });
+    await config.updateSettings({ audio: { masterVolume: 0.3, muted: true, hitMuted: false, musicMuted: false } });
+    expect(config.snapshot().settings.audio).toEqual({ masterVolume: 0.3, muted: true, hitMuted: false, musicMuted: false });
   });
 
   it("rejects invalid settings without writing or notifying", async () => {

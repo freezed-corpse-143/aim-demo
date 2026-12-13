@@ -18,7 +18,111 @@ export interface Calibration {
   quality: { samples: number; spreadPct: number };
 }
 
+/** 配置仍保存原始 musicId；解析后的来源决定读取哪个库。 */
+export type MusicRef =
+  | { source: "none" }
+  | { source: "indexeddb"; id: string }
+  | { source: "library"; id: string };
+
+export interface MusicTrack {
+  /** 原始字节的 SHA-256，不含 library: 前缀。 */
+  id: string;
+  displayName: string;
+  format: "mp3" | "wav" | "ogg";
+  sizeBytes: number;
+  durationMs: number;
+  importedAt: string;
+}
+
+export interface MusicLibrary {
+  location: string;
+  tracks: (MusicTrack & {
+    analysis: { status: "rhythm" | "background"; analyzerVersion: string } | null;
+  })[];
+}
+
+export interface MusicStore {
+  list(signal: AbortSignal): Promise<MusicLibrary>;
+  audio(id: string, signal: AbortSignal): Promise<Blob>;
+  upload(file: Blob, name: string, signal: AbortSignal): Promise<MusicTrack>;
+  remove(id: string, signal: AbortSignal): Promise<void>;
+  beatmap(id: string, signal: AbortSignal): Promise<BeatMap | null>;
+  saveBeatmap(id: string, map: BeatMap, signal: AbortSignal): Promise<void>;
+}
+
+export interface MusicLibraryView {
+  library?: MusicLibrary;
+  currentId: string;
+  currentName: string;
+  loading: boolean;
+  error: string;
+  playing: boolean;
+  durationMs: number;
+  waveform: number[];
+  bpm: number;
+  cached: boolean;
+  migrating: boolean;
+  confirming: boolean;
+  ready: boolean;
+}
+
+export interface MusicTimebase {
+  origin: "pcm-start";
+  sampleRate: number;
+  frames: number;
+}
+
+export interface BeatMap {
+  schemaVersion: 1;
+  trackId: string;
+  analyzerVersion: string;
+  timebase: MusicTimebase;
+  segments: {
+    startMs: number;
+    endMs: number;
+    bpm: number;
+    /** 段内网格相位；弱拍可以缺失，不重新编号。 */
+    anchorIndex: number;
+    beats: { index: number; timeMs: number; strength: number; confidence: number }[];
+  }[];
+}
+
+/** 独立于拍谱的历史摘要，不持有音频或整局时间表。 */
+export interface RhythmSnapshot {
+  trackId: string;
+  displayName: string;
+  analyzerVersion: string;
+  targetsShown: number;
+  windowMs: number;
+}
+
+export interface Preferences {
+  rawInput: boolean;
+  background: string;
+  imageId: string;
+  musicId: string;
+  musicName: string;
+  brightness: number;
+  musicVolume: number;
+  targetColor: string;
+  hollow: boolean;
+  marker: boolean;
+  trail: boolean;
+  mode: "afterHit" | "interval" | "music";
+  intervalMs: number;
+  beatStep: number;
+  leadMs: number;
+  /** 跟拍靶点存活策略；time 用 aliveMs，count 用 aliveLimit。 */
+  aliveMode: "sticky" | "time" | "count";
+  aliveMs: number;
+  aliveLimit: number;
+  position: "uniform" | "center";
+  saveHistory: boolean;
+}
+
 export interface Settings {
+  preferences?: Preferences;
+  crosshairScale?: number;
   schemaVersion: 1;
   sensitivity: number;
   dpi: number;
@@ -29,7 +133,8 @@ export interface Settings {
   hitSoundPackId: string;
   hitFxId: string;
   voicePackId: string | null;
-  audio: { masterVolume: number; muted: boolean };
+  /** muted 是总静音；hitMuted 只关命中音，musicMuted 只关背景音乐。 */
+  audio: { masterVolume: number; muted: boolean; hitMuted: boolean; musicMuted: boolean };
   logSampleHz: 0 | 60 | 120;
 }
 
@@ -43,6 +148,7 @@ export interface RoundParams {
 }
 
 export interface Hit {
+  beatOffsetMs?: number;
   /** 0–1，相对画布宽度 */
   x: number;
   /** 0–1，相对画布高度 */
@@ -208,7 +314,15 @@ export interface SpawnerConfig {
   id: string;
   name: string;
   timing: {
-    mode: "afterHit" | "interval" | "manual";
+    mode: "afterHit" | "interval" | "manual" | "music";
+    beatsMs?: number[];
+    /** 音乐模式：目标拍之后多久未命中即到期；缺省 120 ms（旧的单靶行为）。 */
+    expireAfterMs?: number;
+    /** 显式存活策略优先于 expireAfterMs。 */
+    lifetime?: { mode: "sticky" | "time" | "count"; ms?: number; limit?: number };
+    leadMs?: number;
+    initialLeadMs?: number;
+    beatStep?: number;
     delayMs: number;
     jitterMs: number;
     intervalMs: number;
@@ -216,7 +330,7 @@ export interface SpawnerConfig {
   };
   lifetime: { ms: number | null; countsAsMiss: boolean };
   placement: {
-    strategy: "uniform" | "sequence" | "script";
+    strategy: "uniform" | "sequence" | "script" | "center";
     region: { cx: number; cy: number; w: number; h: number };
     minDistancePx: number;
     sequence?: Array<{ x: number; y: number }>;
@@ -239,6 +353,8 @@ export interface TargetView {
   radiusPx: number;
   /** 局内出现时刻 ms（反应时间与 armed 判定的基准） */
   bornAtMs: number;
+  /** 跟拍模式下该靶对应的鼓点时刻 ms；过密被跳过的靶没有这个字段。 */
+  beatMs?: number;
   /** 已累计命中次数（多段靶） */
   hits: number;
 }
@@ -299,6 +415,8 @@ export interface HitSoundPack {
   id: string;
   name: string;
   hit: { assetId: string; gainDb: number; pitchJitterSemitones: number };
+  /** 可选的五段命中循环；第 1/6 次命中取索引 0。 */
+  sequence?: Array<{ assetId: string; gainDb: number }>;
   streak?: { assetId: string; everyN: number };
   polyphony: number;
   retriggerMs: number;

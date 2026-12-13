@@ -266,6 +266,29 @@ export function validateSettings(s: Settings): ValidationIssue[] {
   checkPositive(issues, "yawPerCountDeg", s?.yawPerCountDeg, "yawPerCountDeg");
   checkBoolean(issues, "invertY", s?.invertY, "invertY");
   checkNonEmptyString(issues, "crosshairId", s?.crosshairId, "crosshairId");
+  if (s?.crosshairScale !== undefined) checkNumber(issues, "crosshairScale", s.crosshairScale, 0.25, 4, "准星大小");
+  const p = s?.preferences;
+  if (p !== undefined) {
+    if (!p || typeof p !== "object") return [...issues, { path: "preferences", message: "设置格式错误" }];
+    for (const key of ["rawInput", "hollow", "marker", "trail", "saveHistory"] as const)
+      checkBoolean(issues, key, p[key], key);
+    for (const key of ["background", "targetColor"] as const)
+      if (typeof p[key] !== "string" || !/^#[0-9a-f]{6}$/i.test(p[key])) issues.push({ path: key, message: "颜色格式错误" });
+    for (const key of ["musicId", "imageId", "musicName"] as const)
+      if (typeof p[key] !== "string" || p[key].length > 512) issues.push({ path: key, message: "素材信息错误" });
+    if (!["afterHit", "interval", "music"].includes(p.mode) || !["uniform", "center"].includes(p.position))
+      issues.push({ path: "mode", message: "生成策略无效" });
+    checkNumber(issues, "brightness", p.brightness, 0, 1, "亮度");
+    checkNumber(issues, "musicVolume", p.musicVolume, 0, 1, "音乐音量");
+    checkInt(issues, "intervalMs", p.intervalMs, 100, 10000, "生成间隔");
+    checkInt(issues, "beatStep", p.beatStep, 1, 8, "鼓点间隔");
+    checkInt(issues, "leadMs", p.leadMs, 0, 2000, "出靶提前量");
+    if (!["sticky", "time", "count"].includes(p.aliveMode))
+      issues.push({ path: "aliveMode", message: "靶点存活策略无效" });
+    checkInt(issues, "aliveMs", p.aliveMs, 200, 10000, "靶点存活时长");
+    checkInt(issues, "aliveLimit", p.aliveLimit, 1, 20, "同屏靶点数");
+    if (p.mode === "music" && !p.musicId) issues.push({ path: "musicId", message: "请先在背景中选择音乐并保存" });
+  }
   checkNonEmptyString(issues, "hitSoundPackId", s?.hitSoundPackId, "hitSoundPackId");
   checkNonEmptyString(issues, "hitFxId", s?.hitFxId, "hitFxId");
   if (s?.voicePackId !== null) {
@@ -273,6 +296,8 @@ export function validateSettings(s: Settings): ValidationIssue[] {
   }
   checkNumber(issues, "audio.masterVolume", s?.audio?.masterVolume, 0, 1, "主音量");
   checkBoolean(issues, "audio.muted", s?.audio?.muted, "muted");
+  checkBoolean(issues, "audio.hitMuted", s?.audio?.hitMuted, "hitMuted");
+  checkBoolean(issues, "audio.musicMuted", s?.audio?.musicMuted, "musicMuted");
   if (s?.logSampleHz !== 0 && s?.logSampleHz !== 60 && s?.logSampleHz !== 120) {
     issues.push({ path: "logSampleHz", message: "logSampleHz 只能是 0 / 60 / 120" });
   }

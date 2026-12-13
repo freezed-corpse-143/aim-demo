@@ -5,6 +5,7 @@ import { pausedScreen } from "../../src/ui/screens/paused";
 import { playingScreen } from "../../src/ui/screens/playing";
 import { resultScreen } from "../../src/ui/screens/result";
 import { settingsScreen } from "../../src/ui/screens/settings";
+import { defaultCrosshair, defaultPreferences, defaultSettings, defaultTraining } from "../../src/store/migrations";
 import { calibrationScreen } from "../../src/ui/screens/calibration";
 import { setupScreen } from "../../src/ui/screens/setup";
 import { statsScreen } from "../../src/ui/screens/stats";
@@ -352,91 +353,36 @@ describe("screens", () => {
     expect(text).not.toContain("清空历史");
   });
 
-  it("settings shows input, calibration, crosshair, sound, volume and data clear", () => {
-    const root = settingsScreen({
-      sensitivity: 0.42,
-      dpi: 800,
-      invertY: false,
-      calibration: { pxPer360: 15400, cmPer360: 38.9, spreadPct: 1.8 },
-      crosshairName: "青色十字",
-      crosshairSizePx: 12,
-      crosshairGapPx: 6,
-      crosshairThicknessPx: 1,
-      hitSoundPackName: "短促点击",
-      voicePackName: null,
-      volume: 0.7,
-      muted: false,
-      storedRounds: 12,
-      storageKb: 48,
-    });
+  const settings = {
+    settings: defaultSettings(), training: defaultTraining(), preferences: defaultPreferences(),
+    crosshair: defaultCrosshair(), crosshairOptions: [], crosshairCode: "", storedRounds: 12, historyKb: 48,
+    hitSoundOptions: [{ id: "hs_abc", name: "custom.wav" }], audioNotice: "", leadMs: 330,
+    beats: [], peaks: [], message: "", busy: false,
+  };
 
-    expectScreen(root, "settings");
-    expectText(root, [
-      "设置",
-      "灵敏度",
-      "0.42",
-      "DPI",
-      "800",
-      "360° 校准",
-      "已校准",
-      "38.9 cm/360°",
-      "15400",
-      "1.8%",
-      "重新校准",
-      "准星",
-      "青色十字",
-      "12 px",
-      "命中音",
-      "短促点击",
-      "语音包",
-      "关闭",
-      "主音量",
-      "70%",
-      "静音",
-      "本地已存 12 局",
-      "48 KB",
-      "清空全部数据",
-      "清空不可撤销，含设置",
-    ]);
+  it("只显示选中分区，恢复与保存入口一致", () => {
+    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "生成位置", "custom.wav", "清空全部数据"];
+    panels.forEach((label, section) => {
+      const root = settingsScreen({ ...settings, section });
+      expectScreen(root, "settings");
+      const text = expectText(root, [label, "恢复默认", "保存设置"]);
+      for (const other of panels) if (other !== label) expect(text).not.toContain(other);
+    });
   });
 
-  it("settings offers calibration when none exists", () => {
-    const root = settingsScreen({
-      sensitivity: 0.42,
-      dpi: 800,
-      invertY: true,
-      calibration: null,
-      crosshairName: "青色十字",
-      hitSoundPackName: "短促点击",
-      voicePackName: "默认语音",
-      volume: 0.7,
-      muted: true,
-    });
-
-    expectScreen(root, "settings");
-    expectText(root, ["未校准", "开始校准", "校准后成绩才可横向比较", "默认语音"]);
+  it("曲库离线不冒充空库，草稿与生效曲目可区分", () => {
+    const music = { loading:false, error:"无法连接本机音乐库", currentId:"", currentName:"",
+      confirming:false, playing:false, ready:false, waveform:[], durationMs:0, migrating:false, bpm:0, cached:false };
+    const offline = settingsScreen({ ...settings, section:2, music });
+    expect(expectText(offline, ["无法连接本机音乐库", "重试"])).not.toContain("本机音乐库还是空的");
+    const empty = settingsScreen({ ...settings, section:2, music:{ ...music, error:"",
+      library:{ location:"本机", tracks:[] } } });
+    expectText(empty, ["本机音乐库还是空的", "当前使用", "待保存", "导入本地音乐"]);
   });
 
-  it("settings lists imported hit packs and an import control", () => {
-    const root = settingsScreen({
-      sensitivity: 0.42,
-      dpi: 800,
-      invertY: false,
-      calibration: null,
-      crosshairName: "青色十字",
-      hitSoundPackName: "custom.wav",
-      hitSoundOptions: [
-        { id: "hs_click", name: "内置 · 合成 click" },
-        { id: "hs_abc", name: "custom.wav" },
-      ],
-      hitSoundId: "hs_abc",
-      hitSoundMessage: "已导入 custom.wav（120 ms）",
-      voicePackName: null,
-      volume: 0.7,
-      muted: false,
-    });
-
-    expectText(root, ["custom.wav", "选择文件…", "已导入 custom.wav（120 ms）", "内置 · 合成 click"]);
+  it("节奏模式使用个人提前量并提示缺少音乐", () => {
+    expectText(settingsScreen({ ...settings, section: 4, preferences: { ...settings.preferences, mode: "music" } }),
+      ["鼓点前 330 ms", "请先在背景中保存音乐", "每 2 拍生成 1 个"]);
   });
 });
 

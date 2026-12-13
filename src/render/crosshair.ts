@@ -1,5 +1,25 @@
 import type { CrosshairPreset, LineGroup } from "../model/types";
 
+/** 仅设置页使用：按 sRGB 相对亮度选对比度更高的黑底或白底。 */
+export function crosshairPreviewStyle(preset: CrosshairPreset) {
+  const { inner, outer, dot, outline } = preset;
+  const rgb = Number.parseInt(preset.color.slice(1), 16);
+  const linear = (byte: number) => {
+    const c = byte / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear((rgb >> 8) & 255) + 0.0722 * linear(rgb & 255);
+  const background = (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#FFFFFF";
+  // 200 px 预览框四周至少留 4 px，隐藏线不参与缩放。
+  const extent = Math.max(
+    inner.visible ? inner.offsetPx + inner.lengthPx + inner.thicknessPx / 2 : 0,
+    outer.visible ? outer.offsetPx + outer.lengthPx + outer.thicknessPx / 2 : 0,
+    dot.visible ? dot.thicknessPx / 2 : 0,
+  );
+  const radius = extent + (outline.enabled ? outline.thicknessPx : 0);
+  return { background, zoom: Math.min(12, Math.floor(96 / Math.max(1, radius))) };
+}
+
 /** 一段准星线，坐标均为画布 CSS px（原点左上）。 */
 export interface Segment {
   x1: number;
@@ -48,8 +68,9 @@ export function buildCrosshair(
   center: { x: number; y: number },
   spreadPx = 0,
   viewportH = 1080,
+  zoom = 1,
 ): CrosshairGeometry {
-  const k = preset.scaleWithResolution ? viewportH / 1080 : 1;
+  const k = (preset.scaleWithResolution ? viewportH / 1080 : 1) * zoom;
   const outline: Segment[] = [];
   const body: Segment[] = [];
 

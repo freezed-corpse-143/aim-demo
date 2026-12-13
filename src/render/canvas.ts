@@ -1,5 +1,5 @@
 import type { CrosshairPreset, MotionFx, RenderFrame, Renderer } from "../model/types";
-import { buildCrosshair, type Segment } from "./crosshair";
+import { buildCrosshair, crosshairPreviewStyle, type Segment } from "./crosshair";
 import { DEFAULT_HIT_FX, drawImpacts } from "./fx";
 
 /** 物理像素尺寸：canvas.width/height 只接受整数。 */
@@ -13,7 +13,11 @@ export function computeSurface(w: number, h: number, dpr: number): { pixelW: num
  */
 export function createCanvasRenderer(
   canvas: HTMLCanvasElement,
-  opts: { crosshair: CrosshairPreset; background?: string; reducedMotion?: boolean; motionFx?: MotionFx },
+  opts: {
+    crosshair: CrosshairPreset; background?: string; reducedMotion?: boolean; motionFx?: MotionFx;
+    previewZoom?: number; image?: HTMLImageElement; brightness?: number;
+    targetColor?: string; hollow?: boolean; marker?: boolean; contrast?: boolean;
+  },
 ): Renderer {
   let ctx: CanvasRenderingContext2D | null = canvas.getContext("2d");
   if (!ctx) throw new Error("无法获取 Canvas 2D 上下文");
@@ -63,12 +67,16 @@ export function createCanvasRenderer(
     c.globalCompositeOperation = oldBlend;
   };
 
-  const stroke = (segments: readonly Segment[]): void => {
+  const fx = opts.marker === false
+    ? { ...DEFAULT_HIT_FX, marker: { ...DEFAULT_HIT_FX.marker, enabled: false } }
+    : DEFAULT_HIT_FX;
+  const edge = opts.contrast ? crosshairPreviewStyle(opts.crosshair).background : undefined;
+  const stroke = (segments: readonly Segment[], border?: string): void => {
     if (!ctx) return;
     for (const s of segments) {
-      ctx.globalAlpha = s.opacity;
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.widthPx;
+      ctx.globalAlpha = border ? 1 : s.opacity;
+      ctx.strokeStyle = border ?? s.color;
+      ctx.lineWidth = s.widthPx + (border ? 2 : 0);
       ctx.beginPath();
       ctx.moveTo(s.x1, s.y1);
       ctx.lineTo(s.x2, s.y2);
@@ -89,19 +97,35 @@ export function createCanvasRenderer(
         c.fillStyle = opts.background;
         c.fillRect(0, 0, canvas.width, canvas.height);
       }
+      if (opts.image) {
+        const img = opts.image;
+        const k = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+        const w = img.naturalWidth * k, h = img.naturalHeight * k;
+        c.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+      }
+      if (opts.brightness !== undefined) {
+        const delta = opts.brightness - (opts.image ? 1 : 0.35);
+        c.globalAlpha = Math.abs(delta);
+        c.fillStyle = delta < 0 ? "#000" : "#fff";
+        c.fillRect(0, 0, canvas.width, canvas.height);
+      }
       // 逻辑坐标系固定为 CSS px；DPR 缩放交给变换矩阵。
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       c.globalAlpha = 1;
-      c.fillStyle = "#fff";
+      c.fillStyle = opts.targetColor ?? "#fff";
       for (const target of frame.targets) {
         c.beginPath();
         c.arc(target.x, target.y, target.radiusPx, 0, Math.PI * 2);
-        c.fill();
+        if (opts.hollow) {
+          c.lineWidth = 3;
+          c.strokeStyle = c.fillStyle;
+          c.stroke();
+        } else c.fill();
       }
 
       drawImpacts(c, frame.impacts, frame.nowMs, {
-        fx: DEFAULT_HIT_FX,
+        fx,
         reducedMotion: opts.reducedMotion === true,
       });
 
@@ -133,10 +157,17 @@ export function createCanvasRenderer(
       lastMs = playing ? frame.nowMs : null;
       lastClicks = frame.hud.clicks;
 
-      const geo = buildCrosshair(opts.crosshair, frame.crosshair, spread, frame.canvas.h);
+      const geo = buildCrosshair(opts.crosshair, frame.crosshair, spread, frame.canvas.h, opts.previewZoom);
+      if (edge) stroke(geo.outline.length ? geo.outline : geo.body, edge);
       stroke(geo.outline);
       stroke(geo.body);
       if (geo.dot) {
+        if (edge) {
+          const size = geo.dot.sizePx + 2;
+          c.globalAlpha = 1;
+          c.fillStyle = edge;
+          c.fillRect(geo.dot.x - size / 2, geo.dot.y - size / 2, size, size);
+        }
         c.globalAlpha = geo.dot.opacity;
         c.fillStyle = opts.crosshair.color;
         const half = geo.dot.sizePx / 2;

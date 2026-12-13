@@ -22,6 +22,9 @@ import {
 import { createLogRecorder, type LogRecorder } from "./log";
 
 const STEP_MS = 1000 / 120;
+/** 出靶时刻已过去这么久说明被卡顿拖过，宁可跳过也不补靶。 */
+const LATE_MS = 50;
+const EXPIRE_AFTER_MS = 120;
 const MAX_CATCH_UP_MS = 250;
 
 type ActiveState = "countdown" | "playing";
@@ -40,11 +43,13 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   const specById = new Map<string, TargetSpec>(spawner.targets.map((spec) => [spec.id, spec]));
 
   // 未实现的调度/运动模式必须立即失败，避免静默退化成别的行为。
-  if (spawner.timing.mode !== "afterHit") {
-    throw new Error(`未实现 timing.mode=${spawner.timing.mode}，当前仅支持 afterHit`);
+  const timing = spawner.timing;
+  if (timing.mode === "manual" || (timing.mode === "interval" && !(timing.intervalMs > 0))
+      || (timing.mode === "music" && (!timing.beatsMs?.length || (timing.beatStep ?? 1) < 1))) {
+    throw new Error(`无效的 timing.mode=${timing.mode}`);
   }
-  if (spawner.placement.strategy !== "uniform") {
-    throw new Error(`未实现 placement.strategy=${spawner.placement.strategy}，当前仅支持 uniform`);
+  if (!["uniform", "center"].includes(spawner.placement.strategy)) {
+    throw new Error(`未实现 placement.strategy=${spawner.placement.strategy}`);
   }
   const moving = spawner.targets.find((spec) => spec.motion.kind !== "static");
   if (moving) {
@@ -62,6 +67,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   let hits: Hit[] = [];
   let alive: TargetView[] = [];
   let spawnSeq = 0;
+  let nextIndex = 0;
+  let totalReaction = 0;
   let pendingReloads: Array<{ atMs: number }> = [];
   let result: SessionResult | null = null;
   let endFired = false;
@@ -131,6 +138,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     hits = [];
     alive = [];
     spawnSeq = 0;
+    nextIndex = 0;
+    totalReaction = 0;
     pendingReloads = [];
     result = null;
     endFired = false;
@@ -141,9 +150,11 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     sampleGate = createSampler(logHz);
   }
 
-  function spawnOne(): void {
+  function spawnOne(beatMs?: number): void {
     const spec = pickTargetSpec(spawner, rng);
-    const position = pickSpawnPosition(spawner, rng, canvas, alive);
+    const position = spawner.placement.strategy === "center"
+      ? { x: canvas.w / 2, y: canvas.h / 2 }
+      : pickSpawnPosition(spawner, rng, canvas, alive);
     spawnSeq++;
     alive.push({
       id: `t${spawnSeq}`,
@@ -152,6 +163,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       y: position.y,
       radiusPx: currentRadiusPx(spec, 0),
       bornAtMs: elapsedMs,
+      ...(beatMs === undefined ? {} : { beatMs }),
       hits: 0,
     });
     targetsSeen++;
@@ -164,7 +176,62 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     });
   }
 
-  /** 命中或到期后按 afterHit 时序补位；其他模式不在本切片调度。 */
+  function expireScheduled(): void {
+    const previous = alive.pop();
+    if (!previous) return;
+    misses++;
+    recorder?.event({ t: elapsedMs, type: "miss", targetId: previous.id });
+  }
+
+  /** count 策略：新靶挤掉最老的未命中靶。 */
+  function evictOldest(): void {
+    const oldest = alive.shift();
+    if (!oldest) return;
+    misses++;
+    recorder?.event({ t: elapsedMs, type: "miss", targetId: oldest.id });
+  }
+
+  /** 跟拍：出靶在拍前，过期在拍后；过密与被卡顿拖过的拍直接跳过，不压缩提前量、不补靶。 */
+  function scheduledSpawn(): void {
+    if (timing.mode === "afterHit") return;
+    if (timing.mode === "music") {
+      const step = timing.beatStep ?? 1;
+      const lead = timing.leadMs || (hits.length ? totalReaction / hits.length : timing.initialLeadMs ?? 280);
+      for (;;) {
+        const nextBeat = timing.beatsMs?.[nextIndex];
+        if (nextBeat === undefined || nextBeat >= durationMs) return;
+        const due = nextBeat - lead;
+        if (elapsedMs + 1e-6 < due) return;
+        if (due < elapsedMs - LATE_MS) {
+          // 这一拍已被卡顿拖过：跳过，不补靶。
+          nextIndex += step;
+          continue;
+        }
+        const lifetime = timing.lifetime;
+        if (!lifetime && alive.length) {
+          // 未配置存活策略时保持旧的单靶行为：整拍跳过，绝不压缩提前量。
+          nextIndex += step;
+          continue;
+        }
+        if (lifetime?.mode === "count" && alive.length >= (lifetime.limit ?? 3)) evictOldest();
+        nextIndex += step;
+        spawnOne(nextBeat);
+        return;
+      }
+    }
+    const due = timing.delayMs + nextIndex * timing.intervalMs;
+    if (elapsedMs + 1e-6 < due || due >= durationMs) return;
+    // 固定间隔：新靶替换旧靶，旧靶记漏球。
+    expireScheduled();
+    nextIndex += 1;
+    spawnOne();
+  }
+
+  function firstSpawn(): void {
+    if (timing.mode === "afterHit") spawnOne();
+    else scheduledSpawn();
+  }
+
   function scheduleReload(): void {
     const timing = spawner.timing;
     if (timing.mode !== "afterHit") return;
@@ -194,6 +261,22 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   function expireTargets(): void {
     for (let i = alive.length - 1; i >= 0; i--) {
       const view = alive[i];
+      if (timing.mode === "music") {
+        const policy = timing.lifetime;
+        if (policy?.mode === "time") {
+          if (elapsedMs < view.bornAtMs + (policy.ms ?? 1200)) continue;
+        } else if (policy) {
+          // count 只在出靶时 FIFO 淘汰；sticky 一直留到命中。
+          continue;
+        } else if (view.beatMs === undefined
+          || elapsedMs < view.beatMs + (timing.expireAfterMs ?? EXPIRE_AFTER_MS)) {
+          continue;
+        }
+        alive.splice(i, 1);
+        misses++;
+        recorder?.event({ t: elapsedMs, type: "miss", targetId: view.id });
+        continue;
+      }
       const spec = specById.get(view.specId);
       if (!spec || spec.lifetimeMs === null) continue;
       if (elapsedMs - view.bornAtMs < spec.lifetimeMs) continue;
@@ -208,6 +291,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   }
 
   function finish(): void {
+    if (timing.mode !== "afterHit") while (alive.length) expireScheduled();
     state = "result";
     result = {
       durationMs: elapsedMs,
@@ -233,7 +317,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
         countdownRemainingMs = 0;
         state = "playing";
         elapsedMs = 0;
-        spawnOne();
+        firstSpawn();
       }
       return;
     }
@@ -246,7 +330,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       return;
     }
     expireTargets();
-    flushReloads();
+    if (timing.mode === "afterHit") flushReloads();
+    else scheduledSpawn();
 
     if (recorder && sampleGate.due(elapsedMs)) {
       const view = alive[0] ?? null;
@@ -267,7 +352,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     loop.setPaused(false);
     if (config.countdownMs <= 0) {
       state = "playing";
-      spawnOne();
+      firstSpawn();
     } else {
       countdownRemainingMs = config.countdownMs;
     }
@@ -341,7 +426,9 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     if (!spec) return false;
 
     const age = elapsedMs - view.bornAtMs;
+    totalReaction += age;
     hits.push({
+      ...(view.beatMs === undefined ? {} : { beatOffsetMs: Math.round(elapsedMs - view.beatMs) }),
       x: crosshair.x / canvas.w,
       y: crosshair.y / canvas.h,
       rt: Math.max(1, Math.round(age)),

@@ -9,6 +9,7 @@
 | `design/` | [`prototype.md`](design/prototype.md) | 页面/组件清单、设计源文件、设计↔代码映射 | 改 UI 前 |
 | `architecture/` | [`data-model.md`](architecture/data-model.md) | 持久化实体、存储布局、不变量 | 改数据/落库 |
 | | [`runtime-model.md`](architecture/runtime-model.md) | 准星、输入映射、动效、生成、音频、日志 | 改运行时 |
+| | [`music-integration.md`](architecture/music-integration.md) | M18 二期接入设计：现状、上传选曲、播放、分析、出靶、验收 | 音乐库与训练联调前 |
 | | [`tech-stack.md`](architecture/tech-stack.md) | 选型决策、目录、性能预算、spike 结果 | 引入依赖/排性能 |
 | `development/` | [`roadmap.md`](development/roadmap.md) | 里程碑、当前焦点、证据、下一步 | **每次开工先读** |
 | | [`agent-workflow.md`](development/agent-workflow.md) | 角色、通信拓扑、切片所有权、门禁 | 派活/并行前 |

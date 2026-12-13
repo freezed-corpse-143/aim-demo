@@ -3,6 +3,7 @@ import {
   MAX_HIT_SOUND_BYTES,
   SoundImportError,
   importHitSound,
+  importKillSequence,
   normalizationGainDb,
   sha256Hex,
   sniffAudioFormat,
@@ -145,6 +146,34 @@ describe("importHitSound", () => {
         deps({ decode: async () => decoded([new Float32Array([0])], 0) }),
       ),
     ).rejects.toMatchObject({ code: "decode" });
+  });
+});
+
+describe("importKillSequence", () => {
+  const sounds = [1, 2, 3, 4, 5].map((n) => {
+    const bytes = new Uint8Array(riff());
+    bytes[43] = n;
+    return file(bytes.buffer, `Gaia's Vengeance Kill ${n}.wav`);
+  });
+
+  it("按 Kill 编号排序五段并生成可轮播的单个音效包", async () => {
+    const { pack, imports } = await importKillSequence(
+      [sounds[4]!, sounds[2]!, sounds[0]!, sounds[3]!, sounds[1]!],
+      deps({ digest: sha256Hex }),
+    );
+    expect(imports).toHaveLength(5);
+    expect(imports[0]!.asset.sha256).toBe(await sha256Hex(await sounds[0]!.arrayBuffer()));
+    expect(imports[4]!.asset.sha256).toBe(await sha256Hex(await sounds[4]!.arrayBuffer()));
+    expect(pack.sequence?.map((part) => part.assetId)).toEqual(imports.map((part) => part.asset.id));
+    expect(pack.hit).toMatchObject(pack.sequence![0]!);
+    expect(pack.name).toContain("Kill 1–5");
+  });
+
+  it("文件缺失、重复编号或音频损坏时整体拒绝", async () => {
+    await expect(importKillSequence(sounds.slice(0, 4), deps())).rejects.toThrow(/5/);
+    await expect(importKillSequence([...sounds.slice(0, 4), sounds[0]!], deps())).rejects.toThrow(/重复|编号/);
+    await expect(importKillSequence([...sounds.slice(0, 4), file(new Uint8Array(20).buffer, "Kill 5.wav")], deps()))
+      .rejects.toThrow(/wav|mp3|ogg/);
   });
 });
 

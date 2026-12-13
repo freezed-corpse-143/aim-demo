@@ -1,0 +1,202 @@
+import { ANALYZER_VERSION, beatsOf, type Analysis } from './beats';
+import { isBeatMap } from '../model/music-library';
+import type { BeatMap, MusicTimebase } from '../model/types';
+
+export interface LoadOptions {
+  trackId?: string;
+  cached?: BeatMap | null;
+  onProgress?: (fraction: number) => void;
+}
+
+/** 分块送 Worker：一次只复制约 2 秒单声道，播放器始终持有完整缓冲。 */
+async function analyze(channel: Float32Array, rate: number, frames: number, signal: AbortSignal,
+  onProgress?: (fraction: number) => void): Promise<Analysis> {
+  const worker = new Worker(new URL('./music.worker.ts', import.meta.url), { type: 'module' });
+  const { promise, resolve, reject } = Promise.withResolvers<Analysis>();
+  const abort = () => reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    worker.onmessage = ({ data }) => resolve(data as Analysis);
+    worker.onerror = () => reject(new Error('音乐分析失败'));
+    worker.postMessage({ type: 'start', rate });
+    const chunk = Math.round(rate * 2);
+    for (let at = 0; at < frames; at += chunk) {
+      const samples = channel.slice(at, Math.min(frames, at + chunk));
+      worker.postMessage({ type: 'chunk', samples }, [samples.buffer]);
+      if (at % (chunk * 10) === 0) onProgress?.(at / frames);
+    }
+    worker.postMessage({ type: 'finish', frames });
+    const result = await promise;
+    signal.throwIfAborted();
+    onProgress?.(1);
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+    worker.terminate();
+  }
+}
+
+export class TrainingMusic {
+  beatsMs: number[] = [];
+  /** 未缓存时由 Worker 产出，缓存命中时直接来自拍谱。 */
+  analysis: Analysis = { bpm: 0, segments: [] };
+  timebase?: MusicTimebase;
+  cachedBeatmap = false;
+  waveform: number[] = [];
+  private context?: AudioContext;
+  private gain?: GainNode;
+  private source?: AudioBufferSourceNode;
+  private buffer?: AudioBuffer;
+  private started = 0;
+  private volume = 1;
+
+  private audio() {
+    if (!this.context) {
+      this.context = new AudioContext();
+      this.gain = this.context.createGain();
+      this.gain.gain.value = this.volume;
+      this.gain.connect(this.context.destination);
+    }
+    return this.context;
+  }
+
+  get durationMs() { return (this.buffer?.duration ?? 0) * 1000; }
+
+  /** 缓存键含曲目、算法版本与本次解码基准；任一不符就重算。 */
+  async load(blob: Blob, signal: AbortSignal, options: LoadOptions = {}) {
+    if (!blob.size || blob.size > 64 * 1024 ** 2) throw new Error('音乐为空或超过 64 MiB');
+    const bytes = await blob.arrayBuffer();
+    signal.throwIfAborted();
+    this.clear();
+    const buffer = await this.audio().decodeAudioData(bytes).catch(() => {
+      throw new Error('音乐无法解码，请选择其他文件');
+    });
+    signal.throwIfAborted();
+    if (buffer.duration < 0.2 || buffer.duration > 900) throw new Error('请选择时长 0.2 秒至 15 分钟的音乐');
+    if (buffer.length * buffer.numberOfChannels * 4 > 352 * 1024 ** 2) throw new Error('音乐解码后过大，请选择较短的曲目');
+    const timebase: MusicTimebase = { origin: 'pcm-start', sampleRate: buffer.sampleRate, frames: buffer.length };
+    const cached = options.trackId && options.cached
+      && isBeatMap(options.cached, options.trackId, ANALYZER_VERSION, timebase) ? options.cached : null;
+    const channel = buffer.getChannelData(0);
+    const peaks = Array<number>(72).fill(0);
+    const stride = Math.max(1, Math.ceil(channel.length / (peaks.length * 64)));
+    for (let i = 0; i < channel.length; i += stride) {
+      const bin = Math.min(peaks.length - 1, Math.floor(i / channel.length * peaks.length));
+      peaks[bin] = Math.max(peaks[bin], Math.abs(channel[i]));
+    }
+    this.analysis = cached
+      ? { bpm: cached.segments[0]?.bpm ?? 0, segments: cached.segments }
+      : await analyze(channel, buffer.sampleRate, buffer.length, signal, options.onProgress);
+    signal.throwIfAborted();
+    this.buffer = buffer;
+    this.waveform = peaks;
+    this.timebase = timebase;
+    this.cachedBeatmap = !!cached;
+    this.beatsMs = beatsOf(this.analysis);
+  }
+
+  private audition?: AudioBufferSourceNode;
+  private offset = 0;
+  private auditionStart = 0;
+
+  get listening() { return !!this.audition; }
+
+  listen(onEnd: () => void) {
+    const ctx = this.context;
+    if (!this.buffer || !ctx || !this.gain) throw new Error('音乐尚未准备好');
+    if (this.audition) {
+      this.offset = (ctx.currentTime - this.auditionStart) % this.buffer.duration;
+      this.audition.onended = null;
+      this.audition.stop();
+      this.audition = undefined;
+      return;
+    }
+    this.unlock();
+    const source = this.audition = ctx.createBufferSource();
+    source.buffer = this.buffer;
+    source.connect(this.gain);
+    source.onended = () => {
+      this.audition = undefined;
+      this.offset = 0;
+      onEnd();
+    };
+    this.auditionStart = ctx.currentTime - this.offset;
+    source.start(0, this.offset);
+  }
+
+  stopPreview() {
+    if (this.audition) {
+      this.audition.onended = null;
+      this.audition.stop();
+      this.audition = undefined;
+    }
+    this.offset = 0;
+  }
+
+  preview(lead: number, step: number) {
+    if (!this.buffer || !this.beatsMs.length) return [];
+    const buffer = this.buffer;
+    const beat = this.beatsMs.find((ms, i) => i % step === 0 && ms > lead) ?? this.beatsMs[0];
+    const span = lead / 0.37;
+    const samples = buffer.getChannelData(0);
+    const bins = Array<number>(100).fill(0);
+    const start = Math.round((beat - span * 0.64) * buffer.sampleRate / 1000);
+    const width = Math.ceil(span * buffer.sampleRate / 1000 / bins.length);
+    for (let b = 0; b < bins.length; b++) {
+      const first = start + b * width;
+      for (let i = Math.max(0, first); i < Math.min(samples.length, first + width); i++)
+        bins[b] = Math.max(bins[b], Math.abs(samples[i]));
+    }
+    return bins;
+  }
+
+  // 短曲重复播放，出靶时间轴也按相同的采样长度展开。
+  timeline(durationMs: number) {
+    const times: number[] = [];
+    if (!this.buffer || !this.beatsMs.length) return times;
+    for (let start = 0; start < durationMs; start += this.buffer.duration * 1000) {
+      for (const beat of this.beatsMs) {
+        if (start + beat >= durationMs) break;
+        times.push(Math.round(start + beat));
+      }
+    }
+    return times;
+  }
+
+  unlock() {
+    if (this.context?.state === 'suspended') void this.context.resume();
+  }
+
+  setVolume(volume: number) {
+    this.volume = volume;
+    if (this.gain) this.gain.gain.value = volume;
+  }
+
+  sync(elapsedMs: number, playing: boolean) {
+    const ctx = this.context;
+    if (!ctx || !this.buffer || !this.gain) return;
+    const offset = elapsedMs / 1000;
+    if (this.source && playing && Math.abs(ctx.currentTime - this.started - offset) < 0.065) return;
+    this.source?.stop();
+    this.source = undefined;
+    if (!playing || ctx.state !== 'running') return;
+    const source = ctx.createBufferSource();
+    source.buffer = this.buffer;
+    source.loop = true;
+    source.connect(this.gain);
+    this.started = ctx.currentTime - offset;
+    source.start(0, offset % this.buffer.duration);
+    this.source = source;
+  }
+
+  clear() {
+    this.stopPreview();
+    this.sync(0, false);
+    this.buffer = undefined;
+    this.beatsMs = [];
+    this.waveform = [];
+    this.analysis = { bpm: 0, segments: [] };
+    this.timebase = undefined;
+    this.cachedBeatmap = false;
+  }
+}

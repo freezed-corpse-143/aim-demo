@@ -3,6 +3,7 @@ import { h } from "../dom";
 
 export interface ResultModel {
   stats: RoundStats;
+  beatOffsetMs?: number;
   durationSec: number;
   radiusPx: number;
   /** 例如 "标准难度" */
@@ -52,6 +53,8 @@ export function resultScreen(m: ResultModel): VNode {
       h("p", { class: "card__label" }, "准确率"),
       h("p", { class: "result-accuracy" }, pct(s.accuracy)),
       h("p", { class: "result-counts" }, `命中 ${s.hits} · 点击 ${s.clicks}`),
+      ...(m.beatOffsetMs === undefined ? [] : [h("p", { class: "note" },
+        `平均节奏偏差：${m.beatOffsetMs < 0 ? "偏早" : m.beatOffsetMs > 0 ? "偏晚" : "同步"} ${Math.abs(m.beatOffsetMs)} ms`)]),
       ...(s.accuracy === null
         ? [h("p", { class: "note" }, "旧局未记录到期漏球数，准确率无法还原")]
         : []),

@@ -20,6 +20,7 @@ export interface ConfigStore {
   subscribe(fn: (snapshot: ConfigSnapshot) => void): () => void;
   updateSettings(patch: Partial<Settings>): Promise<ValidationIssue[]>;
   updateTraining(patch: Partial<RoundParams>): Promise<ValidationIssue[]>;
+  saveSection(settings: Partial<Settings>, training: Partial<RoundParams>): Promise<ValidationIssue[]>;
   resetTraining(): Promise<void>;
   exportJson(): string;
   importJson(text: string): Promise<ValidationIssue[]>;
@@ -80,22 +81,33 @@ export async function createConfigStore(src: ConfigSource): Promise<ConfigStore>
       return () => listeners.delete(fn);
     },
 
-    async updateSettings(patch) {
-      const next = mergeSettings(current.settings, patch);
-      const issues = validateSettings(next);
-      if (issues.length > 0) return issues;
-      await src.saveSettings(next);
-      current = { ...current, settings: next };
-      emit();
-      return [];
-    },
+    updateSettings: (patch) => store.saveSection(patch, {}),
+    updateTraining: (patch) => store.saveSection({}, patch),
 
-    async updateTraining(patch) {
-      const next: RoundParams = { ...current.training, ...patch };
-      const issues = validateTraining(next);
-      if (issues.length > 0) return issues;
-      await src.saveTraining(next);
-      current = { ...current, training: next };
+    async saveSection(patch, params) {
+      const settings = mergeSettings(current.settings, patch);
+      const training = { ...current.training, ...params };
+      const issues = [...validateSettings(settings), ...validateTraining(training)];
+      if (issues.length) return issues;
+      const changed = !same(settings, current.settings);
+      let savedSettings = false;
+      try {
+        if (changed) {
+          await src.saveSettings(settings);
+          savedSettings = true;
+        }
+        if (!same(training, current.training)) await src.saveTraining(training);
+      } catch {
+        if (savedSettings) {
+          try { await src.saveSettings(current.settings); }
+          catch {
+            await refresh();
+            return [{ path: "$", message: "部分设置写入失败，已重新读取本地配置" }];
+          }
+        }
+        return [{ path: "$", message: "本地写入失败，请检查存储空间与权限" }];
+      }
+      current = { settings, training };
       emit();
       return [];
     },
@@ -137,11 +149,7 @@ export async function createConfigStore(src: ConfigSource): Promise<ConfigStore>
 
       const settings = obj.settings as Settings;
       const training = obj.training as RoundParams;
-      await src.saveSettings(settings);
-      await src.saveTraining(training);
-      current = { settings, training };
-      emit();
-      return [];
+      return store.saveSection(settings, training);
     },
 
     dispose() {

@@ -1,0 +1,32 @@
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  server: {
+    strictPort: true,
+    fs: {
+      // 自定义 deny 会替换 Vite 的默认规则；同时拦住 /@fs 和带查询串的服务端文件。
+      deny: [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**", "**/server/**"],
+    },
+  },
+  plugins: [{
+    name: "browser-only",
+    configureServer(vite) {
+      vite.middlewares.use((req, res, next) => {
+        const path = req.url?.split("?", 1)[0] ?? "";
+        // 启动器已在 Vite 之前接管 API；单独运行 vite 不能把 index.html 当作曲库响应。
+        if (path.startsWith("/api/music")) {
+          res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          res.end('{"code":"unavailable"}');
+          return;
+        }
+        try {
+          if (!/(^|[/\\])server([/\\]|$)/i.test(decodeURIComponent(path))) return next();
+        } catch {
+          res.writeHead(400).end();
+          return;
+        }
+        res.writeHead(403).end();
+      });
+    },
+  }],
+});

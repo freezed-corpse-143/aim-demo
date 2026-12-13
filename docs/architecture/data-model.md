@@ -36,6 +36,8 @@ interface Settings {
   invertY: boolean;
   calibration: Calibration | null; // 实测 pxPer360（runtime-model §2），null = 未校准
   crosshairId: string;      // → CrosshairPreset（runtime-model.md §1）
+  crosshairScale?: number;
+  preferences?: Preferences; // 完整定义见 src/model/types.ts；音乐字段见 §3.1
   hitSoundPackId: string;   // → HitSoundPack（§6）
   hitFxId: string;          // → HitFx（§7）
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
@@ -59,6 +61,7 @@ interface Hit {
   x: number;   // 0 – 1，相对画布宽度
   y: number;   // 0 – 1，相对画布高度
   rt: number;  // ms，目标出现 → 命中，整数
+  beatOffsetMs?: number; // 跟拍命中时相对目标拍的有符号偏差，负早正晚
   targetId?: string;      // 运行时实例 id，与行为日志对齐
   targetSpecId?: string;  // 命中靶点属性 → TargetSpec.id
   tMs?: number;           // 局内时间戳，重放/热图排序用
@@ -145,6 +148,26 @@ interface Meta {
 容量上限：写入新局时若超过 200 条，从尾部（最旧）丢弃；`durationMs` 未完成的局不写入。
 
 > // ponytail: 单键数组 + 封顶 200。升级信号：需要分页/超过 5 MB/多设备同步时换 IndexedDB（`rounds` 表 + `startedAt` 索引）。
+
+### 3.1 M18 曲目与拍谱（共享契约）
+
+[共享类型](../../src/model/types.ts)定义 `MusicRef`、`MusicTrack`、`MusicLibrary`、`MusicTimebase`、`BeatMap` 和 `RhythmSnapshot`。[纯校验](../../src/model/music-library.ts)只判断引用和数据是否合法，不访问磁盘或改变已保存的配置。服务接入时另验原始媒体；合法摘要不能证明文件可解码。
+
+现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。继续复用字段，不把播放器、路径或文件字节放入设置。
+
+| 数据 | 归属与最小字段 | 约束 |
+|---|---|---|
+| 曲目引用 | 浏览器配置 `musicId` | 空串为未选；一期 `music_<UUID>` 读原来源 IndexedDB；二期 `library:<64 位小写十六进制 SHA-256>` 读本机库。`musicName` 仅为显示快照，不以文件名回退匹配。 |
+| 曲目摘要 | 本机 `meta.json`：`id, displayName, format, sizeBytes, durationMs, importedAt` | `id` 只含哈希，`importedAt` 为带毫秒的 UTC ISO 字符串，非空显示名至多 512 个 UTF-16 码元。以实际内容为准，大小、时长及目录见 [技术选型 §1.1](tech-stack.md)。 |
+| 曲库列表 | `MusicLibrary`：`location, tracks[]` | `location` 只用于展示。每首摘要附 `analysis`：`null` 待分析，或 `analyzerVersion` 与 `status`（`rhythm` 可跟拍、`background` 仅配乐）。状态从有效缓存派生，不回写 `meta.json`。 |
+| 拍谱 | `beats-v1.json`：`schemaVersion: 1, trackId, analyzerVersion, timebase, segments[]` | `timebase` 为 `origin: "pcm-start"`、`sampleRate`（Hz）、`frames`（单遍帧数）。时间以可播放 PCM 第 0 帧为原点；浏览器复用前对照实际缓冲，不猜固定 MP3 偏移。 |
+| 拍谱段 | `startMs, endMs, bpm, anchorIndex, beats[]`；每拍 `index, timeMs, strength, confidence` | 段有序不重叠，拍号为非负整数、段内严格递增，允许跳号；时间有限、严格递增且在 `[startMs,endMs)` 内。以 `(index − anchorIndex) mod beatStep = 0` 选拍，不以数组位置取模。强度和置信度按版本归一到 0–1，不等于实验门限。 |
+| 对局快照 | `RhythmSnapshot`：`trackId, displayName, analyzerVersion, targetsShown, windowMs` | 阶段 5 随迁移、校验和回读一起接入可选 `Round.rhythm`，仅节奏局写入。策略、抽拍步长与初始提前量复用 `spawner.timing`。`targetsShown` 只统计真正显示过的靶。每次命中沿用 `Hit.beatOffsetMs`。曲库删除或缓存重建不改变历史。 |
+
+- 旧拍谱、算法参数或解码基准不符时，缓存失效，音乐仍可播放。无拍的合法结果用空 `segments`，区别于未分析、失败或取消。`beatStep`、用户提前量、设备偏移不参与单曲缓存键。
+- 运行时的整局展开时间表不再随新局写入 `localStorage`；在组局时生成独立持久化快照，不修改会话对象。既有 `timing.beatsMs` 仍可读取，不能当作二期严格跟拍谱。逐靶诊断事件随可选行为日志保留，禁用日志也能计算核心指标。
+- 配置 JSON 仅导出选择引用，不导出曲库、凭据和绝对路径。导入后重新检查引用是否可解析；不自动访问配置提供的 URL 或路径。旧局缺字段不推断曲名、目标数量或偏差；未知节奏指标显示 `—`。
+- 二期合拍率 = `|beatOffsetMs| ≤ windowMs` 的命中数 ÷ `targetsShown`。无已显示靶或记录不完整时为 `—`；有靶而零命中为 `0%`。早晚中位数与绝对偏差 P90 仅取有偏差记录的命中。一次命中、空枪、漏球的空间统计仍按 §4。
 
 ## 4. 派生值（不落库）
 

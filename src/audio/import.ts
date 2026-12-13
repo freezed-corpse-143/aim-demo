@@ -93,6 +93,42 @@ export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** 校验五段用户文件，按文件名 Kill 1–5 排序；全部解码成功才生成音效包。 */
+export async function importKillSequence(
+  files: readonly AudioFileLike[],
+  deps: ImportDeps,
+): Promise<{ pack: HitSoundPack; imports: ImportedHitSound[] }> {
+  if (files.length !== 5) throw new SoundImportError("unsupported", "必须选择 Kill 1–5 共 5 个文件");
+  const ordered: AudioFileLike[] = [];
+  for (const file of files) {
+    const match = /\bkill[\s_-]*([1-5])(?=\D|$)/i.exec(file.name);
+    if (!match) throw new SoundImportError("unsupported", `文件名须包含 Kill 1–5：${file.name}`);
+    const index = Number(match[1]) - 1;
+    if (ordered[index]) throw new SoundImportError("unsupported", `Kill ${index + 1} 编号重复`);
+    ordered[index] = file;
+  }
+  const imports = await Promise.all(ordered.map((file) => importHitSound(file, deps)));
+  const ids = imports.map((item) => item.asset.sha256).join(":");
+  const bytes = new TextEncoder().encode(ids);
+  const digest = await deps.digest(bytes.buffer as ArrayBuffer);
+  const sequence = imports.map((item) => ({
+    assetId: item.asset.id,
+    gainDb: item.asset.gainDb,
+  }));
+  return {
+    pack: {
+      schemaVersion: 1,
+      id: `hs_seq_${digest.slice(0, 12)}`,
+      name: "自定义 Kill 1–5",
+      hit: { ...imports[0]!.pack.hit },
+      sequence,
+      polyphony: 8,
+      retriggerMs: 30,
+    },
+    imports,
+  };
+}
+
 export async function importHitSound(
   file: AudioFileLike,
   deps: ImportDeps,

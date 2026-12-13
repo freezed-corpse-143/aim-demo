@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit",
+    "dev": "node server/launch.ts",
+    "start": "node server/launch.ts --production",
+    "build": "tsc --noEmit && tsc --noEmit -p server/tsconfig.json && vite build",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p server/tsconfig.json",
+    "test:server": "vitest run tests/server",
     "test": "vitest run",
     "test:model": "vitest run tests/model",
     "test:store": "vitest run tests/store",
@@ -14,6 +16,7 @@
     "test:app": "vitest run tests/app"
   },
   "devDependencies": {
+    "@types/node": "24",
     "fake-indexeddb": "^6.2.9",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",

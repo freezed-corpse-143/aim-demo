@@ -50,7 +50,7 @@ function createValueStore<T>(
       return normalize(readJson(storage, key));
     },
     async save(value: T): Promise<void> {
-      writeJson(storage, key, value);
+      storage.setItem(key, JSON.stringify(value));
     },
   };
 }
@@ -79,7 +79,7 @@ function createSettingsStore(storage: StorageLike): SettingsStore {
       return migrateSettings(readJson(storage, STORAGE_KEYS.settings));
     },
     async save(s: Settings) {
-      writeJson(storage, STORAGE_KEYS.settings, s);
+      storage.setItem(STORAGE_KEYS.settings, JSON.stringify(s));
     },
   };
 }

@@ -407,11 +407,174 @@ describe("暂停、记录精度与失败快", () => {
     expect(result?.misses).toBe(1);
   });
 
+  it("固定时刻独立出靶，替换未命中的靶，暂停不推进", () => {
+    const { fc, session } = setup({ spawner: spawner({
+      timing: { mode: "interval", delayMs: 100, jitterMs: 0, intervalMs: 300, maxAlive: 1 },
+    }) });
+    session.start();
+    settle(fc);
+    expect(session.click()).toBe(false);
+    pump(fc, 140);
+    expect(session.click()).toBe(true);
+    session.pause();
+    pump(fc, 500);
+    session.resume();
+    expect(session.click()).toBe(false);
+    pump(fc, 1000);
+    expect(session.snapshot().result).toMatchObject({ targetsSeen: 3, misses: 2 });
+  });
+
+  it("音乐按选定拍数提前出靶，记录命中与鼓点的时间差", () => {
+    const { fc, session } = setup({ spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [300, 550, 800], beatStep: 2, leadMs: 120 },
+    }) });
+    session.start();
+    settle(fc);
+    pump(fc, 140);
+    expect(session.click()).toBe(false);
+    pump(fc, 180);
+    expect(session.click()).toBe(true);
+    pump(fc, 250);
+    expect(session.click()).toBe(false);
+    pump(fc, 500);
+    const result = session.snapshot().result!;
+    expect(result.targetsSeen).toBe(2);
+    expect(result.hits[0].beatOffsetMs).toBeGreaterThan(0);
+  });
+
+  it("自动提前量从历史均值切换到本局命中耗时，中心位置不随随机数变化", () => {
+    const { fc, session } = setup({ spawner: spawner({
+      placement: { ...spawner().placement, strategy: "center" },
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [400, 900], initialLeadMs: 300, leadMs: 0 },
+    }) }, {rng: () => 0});
+    session.start();
+    settle(fc);
+    pump(fc, 80);
+    expect(session.click()).toBe(false);
+    pump(fc, 120);
+    expect(session.click()).toBe(true);
+    pump(fc, 500);
+    expect(session.click()).toBe(false);
+    pump(fc, 150);
+    expect(session.click()).toBe(true);
+  });
+
+  it("跟拍：出靶在拍前，命中记录相对鼓点的偏差", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000], beatStep: 1, leadMs: 200 },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 780);
+    expect(session.click()).toBe(false);
+    pump(fc, 190);
+    expect(session.click()).toBe(true);
+    pump(fc, 1400);
+    const hit = session.snapshot().result!.hits[0];
+    expect(Math.abs(hit.beatOffsetMs ?? 99)).toBeLessThan(60);
+    expect(hit.beatOffsetMs).toBeLessThan(0);
+  });
+
+  it("跟拍：拍后 120 ms 未命中即漏球，不等下一次出靶", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000], beatStep: 1, leadMs: 200 },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 810);
+    pump(fc, 320);
+    expect(session.click()).toBe(false);
+    pump(fc, 1100);
+    expect(session.snapshot().result).toMatchObject({ targetsSeen: 1, misses: 1 });
+  });
+
+  it("跟拍：鼓点过密时整拍跳过，不压缩提前量", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000, 1150, 1300, 1450, 1600], beatStep: 1, leadMs: 200 },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 810);
+    pump(fc, 450);
+    expect(session.click()).toBe(true);
+    pump(fc, 1000);
+    const result = session.snapshot().result!;
+    // 第一靶过期漏球；第二靶被命中后让出位置，第三拍（1600）照常按拍前 200 出现。
+    expect(result.targetsSeen).toBe(3);
+    expect(result.hits[0].beatOffsetMs).toBeLessThan(-150);
+    // 第一靶拍后到期漏球；局末仍在场的第三靶同样算未命中。
+    expect(result.misses).toBe(2);
+  });
+
+  it("跟拍：暂停不推进拍，恢复后仍按原窗口判定", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000], beatStep: 1, leadMs: 200 },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 810);
+    session.pause();
+    pump(fc, 600);
+    session.resume();
+    pump(fc, 180);
+    expect(session.click()).toBe(true);
+  });
+
+  it("跟拍存活：固定时长从出现起算，超时记漏球", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000], beatStep: 1, leadMs: 200, lifetime: { mode: "time", ms: 400 } },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 810);
+    pump(fc, 400);
+    expect(session.click()).toBe(false);
+    pump(fc, 1100);
+    expect(session.snapshot().result).toMatchObject({ targetsSeen: 1, misses: 1 });
+  });
+
+  it("跟拍存活：保持数量时新靶挤掉最老的未命中靶", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 3,
+        beatsMs: [1000, 1500, 2000], beatStep: 1, leadMs: 200, lifetime: { mode: "count", limit: 2 } },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 2300);
+    const result = session.snapshot().result!;
+    expect(result.targetsSeen).toBe(3);
+    // 第 3 靶出现时挤掉第 1 靶；局末仍在场的两靶同样算漏球。
+    expect(result.misses).toBe(3);
+    expect(result.hits).toEqual([]);
+  });
+
+  it("跟拍存活：一直存活时不因时间或下一拍消失", () => {
+    const { fc, session } = setup({ durationMs: 2200, spawner: spawner({
+      timing: { mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [1000], beatStep: 1, leadMs: 200, lifetime: { mode: "sticky" } },
+      }) });
+    session.start();
+    settle(fc);
+    pump(fc, 810);
+    pump(fc, 1200);
+    expect(session.click()).toBe(true);
+    pump(fc, 300);
+    const result = session.snapshot().result!;
+    expect(result.hits[0].beatOffsetMs).toBeGreaterThan(900);
+  });
+
   it("未实现的调度/放置/运动模式立即抛错", () => {
     expect(() =>
       setup({
         spawner: spawner({
-          timing: { mode: "interval", delayMs: 0, jitterMs: 0, intervalMs: 100, maxAlive: 1 },
+          timing: { mode: "manual", delayMs: 0, jitterMs: 0, intervalMs: 100, maxAlive: 1 },
         }),
       }),
     ).toThrow(/timing.mode/);

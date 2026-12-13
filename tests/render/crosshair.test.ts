@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCrosshair } from "../../src/render/crosshair";
+import { buildCrosshair, crosshairPreviewStyle } from "../../src/render/crosshair";
 import type { CrosshairPreset, LineGroup } from "../../src/model/types";
 
 const S2 = Math.SQRT1_2;
@@ -35,6 +35,28 @@ function preset(over: Partial<CrosshairPreset> = {}): CrosshairPreset {
     ...over,
   };
 }
+
+describe("准星预览", () => {
+  it("一像素黑点在白底居中放大，隐藏线不占空间", () => {
+    const p = preset({
+      color: "#000000",
+      inner: group({ visible: false, offsetPx: 40, lengthPx: 40 }),
+      dot: { visible: true, thicknessPx: 1, opacity: 1 },
+    });
+    const { background, zoom } = crosshairPreviewStyle(p);
+    expect(background).toBe("#FFFFFF");
+    expect(buildCrosshair(p, { x: 100, y: 100 }, 0, 1080, zoom).dot?.sizePx).toBeGreaterThanOrEqual(10);
+  });
+
+  it("按亮度而非红色通道选底色，大间隙线端不越界", () => {
+    const p = preset({ color: "#00FFFF", inner: group({ offsetPx: 40, lengthPx: 40 }) });
+    const { background, zoom } = crosshairPreviewStyle(p);
+    expect(background).toBe("#000000");
+    expect(80 * zoom).toBeLessThan(100);
+    expect(crosshairPreviewStyle(preset({ color: "#440000" })).background).toBe("#FFFFFF");
+    expect(crosshairPreviewStyle(preset({ color: "#FFFFFF" })).background).toBe("#000000");
+  });
+});
 
 describe("buildCrosshair 线段方向", () => {
   const center = { x: 50, y: 50 };

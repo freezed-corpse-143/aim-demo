@@ -126,6 +126,21 @@ describe("computeSurface", () => {
 });
 
 describe("createCanvasRenderer", () => {
+  it("预览可将一像素中心点放大，同时不改变训练画布的原始尺寸", () => {
+    const p = preset();
+    p.dot = { visible: true, thicknessPx: 1, opacity: 1 };
+    p.inner.visible = false;
+    const preview = fakeCanvas();
+    createCanvasRenderer(preview.canvas, { crosshair: p, previewZoom: 6 })
+      .render(frame({ canvas: { w: 200, h: 200 }, crosshair: { x: 100, y: 100 } }));
+    expect(ops(preview.calls, "fillRect")).toContainEqual([97, 97, 6, 6]);
+
+    const training = fakeCanvas();
+    createCanvasRenderer(training.canvas, { crosshair: p })
+      .render(frame({ canvas: { w: 200, h: 200 }, crosshair: { x: 100, y: 100 } }));
+    expect(ops(training.calls, "fillRect")).toContainEqual([99.5, 99.5, 1, 1]);
+  });
+
   it("resize 按 devicePixelRatio 设置物理尺寸", () => {
     Object.defineProperty(globalThis, "devicePixelRatio", { value: 2, configurable: true });
     const { canvas, size } = fakeCanvas();

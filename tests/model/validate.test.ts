@@ -79,7 +79,7 @@ function makeSettings(over: Partial<Settings> = {}): Settings {
     hitSoundPackId: "hs_click",
     hitFxId: "fx_standard",
     voicePackId: null,
-    audio: { masterVolume: 0.8, muted: false },
+    audio: { masterVolume: 0.8, muted: false, hitMuted: false, musicMuted: false },
     logSampleHz: 60,
     ...over,
   };
@@ -197,11 +197,19 @@ describe("validateSettings", () => {
     expect(paths(validateSettings(makeSettings({ sensitivity: 6 })))).toContain("sensitivity");
     expect(paths(validateSettings(makeSettings({ dpi: 50 })))).toContain("dpi");
     expect(paths(validateSettings(makeSettings({ dpi: 800.5 })))).toContain("dpi");
-    const badAudio = makeSettings({ audio: { masterVolume: 1.5, muted: false } });
+    const badAudio = makeSettings({ audio: { masterVolume: 1.5, muted: false, hitMuted: false, musicMuted: false } });
     expect(paths(validateSettings(badAudio))).toContain("audio.masterVolume");
     expect(
       paths(validateSettings({ ...makeSettings(), logSampleHz: 30 as unknown as 60 })),
     ).toContain("logSampleHz");
+  });
+
+  it("命中音与背景音乐的静音各自校验", () => {
+    const base = makeSettings();
+    for (const key of ["hitMuted", "musicMuted"] as const) {
+      const bad = { ...base, audio: { ...base.audio, [key]: "yes" as unknown as boolean } };
+      expect(paths(validateSettings(bad))).toContain(`audio.${key}`);
+    }
   });
 
   it("空 id 与非法校准被拒绝", () => {

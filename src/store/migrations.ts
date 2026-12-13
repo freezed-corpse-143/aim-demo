@@ -8,6 +8,7 @@ import type {
   Calibration,
   CrosshairPreset,
   Hit,
+  Preferences,
   Round,
   RoundParams,
   Settings,
@@ -96,19 +97,31 @@ export function migrateTraining(raw: unknown): RoundParams {
 }
 
 /** 出厂设置。每次返回新对象，避免调用方改到共享状态。 */
+export function defaultPreferences(): Preferences {
+  return {
+    rawInput: true, background: "#101929", imageId: "", musicId: "", musicName: "",
+    brightness: 0.35, musicVolume: 0.6, targetColor: "#FF8067", hollow: false,
+    marker: true, trail: false, mode: "afterHit", intervalMs: 1000, beatStep: 2,
+    leadMs: 0, aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
+    position: "uniform", saveHistory: true,
+  };
+}
+
 export function defaultSettings(): Settings {
   return {
     schemaVersion: 1,
+    preferences: defaultPreferences(),
+    crosshairScale: 1,
     sensitivity: 0.42,
     dpi: 800,
     yawPerCountDeg: 0.07,
     invertY: false,
     calibration: null,
     crosshairId: "ch_standard_cyan",
-    hitSoundPackId: "hs_click",
+    hitSoundPackId: "hs_gaia",
     hitFxId: "fx_standard",
     voicePackId: null,
-    audio: { masterVolume: 0.8, muted: false },
+    audio: { masterVolume: 0.8, muted: false, hitMuted: false, musicMuted: false },
     logSampleHz: 60,
   };
 }
@@ -142,6 +155,8 @@ export function migrateSettings(raw: unknown): Settings {
   const audio = isObj(raw.audio) ? raw.audio : {};
   return {
     schemaVersion: 1,
+    preferences: { ...defaultPreferences(), ...(isObj(raw.preferences) ? raw.preferences : {}) },
+    crosshairScale: num(raw.crosshairScale, 1),
     sensitivity: num(raw.sensitivity, d.sensitivity),
     dpi: int(raw.dpi, d.dpi),
     yawPerCountDeg: num(raw.yawPerCountDeg, d.yawPerCountDeg),
@@ -154,6 +169,8 @@ export function migrateSettings(raw: unknown): Settings {
     audio: {
       masterVolume: num(audio.masterVolume, d.audio.masterVolume),
       muted: bool(audio.muted, d.audio.muted),
+      hitMuted: bool(audio.hitMuted, d.audio.hitMuted),
+      musicMuted: bool(audio.musicMuted, d.audio.musicMuted),
     },
     logSampleHz: oneOf(raw.logSampleHz, [0, 60, 120] as const, d.logSampleHz),
   };
@@ -262,7 +279,11 @@ function migrateSpawner(v: unknown): SpawnerConfig {
     id: str(o.id, "sp_default"),
     name: str(o.name, "默认 · 命中即刷"),
     timing: {
-      mode: oneOf(timing.mode, ["afterHit", "interval", "manual"] as const, "afterHit"),
+      mode: oneOf(timing.mode, ["afterHit", "interval", "manual", "music"] as const, "afterHit"),
+      ...(timing.mode === "music" ? {
+        beatsMs: Array.isArray(timing.beatsMs) ? timing.beatsMs.filter(Number.isFinite) : [],
+        leadMs: int(timing.leadMs, 0), initialLeadMs: int(timing.initialLeadMs, 280), beatStep: int(timing.beatStep, 1),
+      } : {}),
       delayMs: int(timing.delayMs, 0),
       jitterMs: int(timing.jitterMs, 0),
       intervalMs: int(timing.intervalMs, 0),
@@ -275,7 +296,7 @@ function migrateSpawner(v: unknown): SpawnerConfig {
     placement: {
       strategy: oneOf(
         placement.strategy,
-        ["uniform", "sequence", "script"] as const,
+        ["uniform", "sequence", "script", "center"] as const,
         "uniform",
       ),
       region: {
@@ -324,7 +345,8 @@ function migrateParams(v: unknown): RoundParams {
 
 function migrateHit(v: unknown): Hit {
   const o = isObj(v) ? v : {};
-  return { x: num(o.x, 0), y: num(o.y, 0), rt: int(o.rt, 0) };
+  return { x: num(o.x, 0), y: num(o.y, 0), rt: int(o.rt, 0),
+    ...(typeof o.beatOffsetMs === "number" ? { beatOffsetMs: o.beatOffsetMs } : {}) };
 }
 
 /**
