@@ -92,6 +92,43 @@ describe("screens", () => {
       "开始训练",
       "恢复默认参数",
     ]);
+    expect(JSON.stringify(root)).not.toContain("setup-message");
+  });
+
+  it("setup preview reflects radius and area, and surfaces an app message", () => {
+    const root = setupScreen({
+      durationSec: 60,
+      radiusPx: 10,
+      areaWPct: 40,
+      areaHPct: 50,
+      refreshDelayMs: 0,
+      preset: "custom",
+      message: "恢复默认参数失败：本地写入失败",
+    });
+
+    const preview = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "setup-grid",
+    )?.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "setup-side",
+    )?.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "preview",
+    );
+    expect(preview?.props?.style).toContain("--preview-diameter:20px");
+    expect(preview?.props?.style).toContain("--preview-area-w:40%");
+    expect(preview?.props?.style).toContain("--preview-area-h:50%");
+    const area = preview?.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "preview__area",
+    );
+    expect(area?.children?.some(
+      (node) => typeof node !== "string" && node.props?.class === "preview__ball",
+    )).toBe(true);
+    expectText(root, ["参数预览", "松手后生效，参数随本局保存"]);
+
+    const message = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.["data-hook"] === "setup-message",
+    );
+    expect(message?.props?.role).toBe("status");
+    expect(textOf(message!)).toBe("恢复默认参数失败：本地写入失败");
   });
 
   it("playing shows HUD counters, timer and live accuracy", () => {
@@ -152,6 +189,12 @@ describe("screens", () => {
     };
     walk(root);
     expect(circles.map(c => [c.props?.cx, c.props?.cy])).toEqual([["500.0", "300.0"], ["250.0", "450.0"]]);
+    const hitmap = root.children?.find(
+      (node): node is VNode => typeof node !== "string" && node.props?.class === "card result-distribution",
+    )?.children?.find((node): node is VNode => typeof node !== "string" && node.tag === "svg");
+    expect(hitmap?.props?.viewBox).toBe("0 0 1000 600");
+    expect(hitmap?.props?.style).toContain("--hitmap-w:1000");
+    expect(hitmap?.props?.style).toContain("--hitmap-h:600");
     expect(JSON.stringify(root)).toContain('"data-hits":"2"');
     expect(textOf(root)).not.toContain("占位");
   });
@@ -317,7 +360,7 @@ describe("screens", () => {
       "点击",
       "准确率",
       "平均反应",
-      "较上局",
+      "较上局（百分点）",
       "12-11 20:31",
       "点小球",
       "60 s",
@@ -326,11 +369,13 @@ describe("screens", () => {
       "97",
       "86.6%",
       "342 ms",
-      "+2.1%",
+      "+2.1",
+      "-1.2",
       "共 2 局",
       "最早 12-01",
       "清空历史",
     ]);
+    expect(textOf(root)).not.toContain("+2.1%");
     const svg = root.children?.find(
       (node): node is VNode => typeof node !== "string" && node.tag === "div" && node.props?.class === "card stats-chart",
     )?.children?.find((node): node is VNode => typeof node !== "string" && node.tag === "svg");

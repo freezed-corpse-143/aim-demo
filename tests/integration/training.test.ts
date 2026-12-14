@@ -64,6 +64,8 @@ describe("training to history", () => {
     expect(built.issues).toEqual([]);
     const data = new Map<string, string>();
     const storage: StorageLike = {
+      get length() { return data.size; },
+      key: (index) => [...data.keys()][index] ?? null,
       getItem: (key) => data.get(key) ?? null,
       setItem: (key, value) => { data.set(key, value); },
       removeItem: (key) => { data.delete(key); },

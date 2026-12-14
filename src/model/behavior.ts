@@ -25,6 +25,7 @@ export function computeBehavior(log: RoundLog): BehaviorStats | null {
   let distToTargetCount = 0;
   let prevVx: number | null = null;
   let prevVy = 0;
+  let prevSpeed = 0;
 
   for (let i = 1; i < n; i++) {
     const dtMs = log.columns.t[i] - log.columns.t[i - 1];
@@ -43,11 +44,14 @@ export function computeBehavior(log: RoundLog): BehaviorStats | null {
 
     const vx = dx / dtMs;
     const vy = dy / dtMs;
-    if (prevVx !== null && prevVx * vx + prevVy * vy < 0 && speed > REVERSAL_SPEED) {
+    // 两端口径：上一步与当前步都必须超过阈值，静止/亚像素抖动不构成反转。
+    if (prevVx !== null && prevSpeed > REVERSAL_SPEED
+      && prevVx * vx + prevVy * vy < 0 && speed > REVERSAL_SPEED) {
       reversals++;
     }
     prevVx = vx;
     prevVy = vy;
+    prevSpeed = speed;
 
     const tx = log.columns.tx[i];
     const ty = log.columns.ty[i];

@@ -79,6 +79,22 @@ export class MusicSelection {
     await this.importFile(this.file, this.name);
   }
 
+  /**
+   * 切换失败后回到当前已加载的曲目：保留原 id/name，只用保留的 Blob 或已保存引用重新解码。
+   * 不改变选择、不递归；是否重试由调用方决定一次。
+   */
+  async reloadCurrent() {
+    // 没有本地 Blob 时与 restore 完全同路；未保存的本地曲目只需重新解码保留的文件。
+    if (!this.file) {
+      await this.restore(this.id, this.name);
+      return;
+    }
+    this.cancel();
+    const signal = this.signal;
+    await this.decode(this.file, signal, { cached: null, onProgress: this.onProgress });
+    signal.throwIfAborted();
+  }
+
   async persist() {
     const ref = parseMusicRef(this.id);
     if (ref?.source !== "library") return;

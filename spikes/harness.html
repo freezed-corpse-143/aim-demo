@@ -23,7 +23,7 @@
 <p>整个页面离线可跑。自动项点按钮即可；指针项需要<b>真实鼠标</b>（合成事件测不出 OS 加速与硬件报点率）。</p>
 
 <h2>1. 指针原始增量（需真实鼠标）</h2>
-<p>点击框获取 Pointer Lock，然后做 3 次<b>同样幅度的水平划动</b>（每次约 10 cm），每次之间停 0.3 秒以上。页面按停顿切分每一次划动。</p>
+<p>点击框获取 Pointer Lock，然后做 3 次<b>同样幅度的水平划动</b>（每次约 10 cm），每次之间停 0.6 秒以上。页面按超过 0.5 秒的停顿切分每一次划动。</p>
 <div id="pad">点击这里锁定指针</div>
 <div class="row">
   <button id="lock">请求指针锁定</button>
@@ -31,6 +31,7 @@
   <button id="stop">结束并分析</button>
 </div>
 <pre id="pout">等待测量…</pre>
+<p id="pstat">未锁定</p>
 
 <h2>2. 音频（自动）</h2>
 <button id="audio">运行音频 spike</button>
@@ -82,12 +83,44 @@ pad.addEventListener('pointerrawupdate', (e) => {
   if (P.hzWindow.length > 240) P.hzWindow.shift();
 });
 
+/** 等待锁定状态落定；不返回 Promise 的浏览器只能靠 pointerlockchange 确认。 */
+function waitLock(ms = 1000) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      document.removeEventListener('pointerlockchange', check);
+      document.removeEventListener('pointerlockerror', fail);
+      resolve(document.pointerLockElement === pad);
+    };
+    const check = () => finish();
+    const fail = () => finish();
+    const timer = setTimeout(finish, ms);
+    document.addEventListener('pointerlockchange', check);
+    document.addEventListener('pointerlockerror', fail);
+  });
+}
+
 async function lockRaw() {
-  try { await pad.requestPointerLock({ unadjustedMovement: true }); P.unadjusted = 'granted'; }
-  catch (e) {
-    P.lockErrors.push(String(e));
-    try { await pad.requestPointerLock(); P.unadjusted = 'fallback'; }
-    catch (e2) { P.lockErrors.push(String(e2)); P.unadjusted = 'failed'; }
+  P.unadjusted = 'pending';
+  let req;
+  try { req = pad.requestPointerLock({ unadjustedMovement: true }); }
+  catch (e) { P.lockErrors.push(String(e)); P.unadjusted = 'failed'; return; }
+  if (req && typeof req.then === 'function') {
+    try { await req; P.unadjusted = 'granted'; }
+    catch (e) {
+      P.lockErrors.push(String(e));
+      try {
+        const fallback = pad.requestPointerLock();
+        if (fallback && typeof fallback.then === 'function') await fallback;
+        P.unadjusted = 'fallback';
+      } catch (e2) { P.lockErrors.push(String(e2)); P.unadjusted = 'failed'; }
+    }
+  } else {
+    // 返回值不是 Promise 时无法确认已锁定，更无法确认未加速，不能报 granted。
+    P.unadjusted = (await waitLock()) ? 'locked-unconfirmed' : 'failed';
+  }
+  if (P.unadjusted !== 'failed' && document.pointerLockElement !== pad && !(await waitLock())) {
+    P.unadjusted = 'failed';
   }
 }
 document.getElementById('lock').onclick = lockRaw;
@@ -117,8 +150,13 @@ document.getElementById('stop').onclick = () => {
 
 /* ---------------- 2. audio ---------------- */
 async function runAudio() {
-  const t0 = now();
   const ctx = new AudioContext({ latencyHint: 'interactive' });
+  try { return await audioSpike(ctx); }
+  finally { await ctx.close().catch(() => {}); }
+}
+
+async function audioSpike(ctx) {
+  const t0 = now();
   if (ctx.state === 'suspended') await withTimeout(ctx.resume(), 2000, 'resume-timeout').catch(() => {});
   const decodes = {};
   let wavBuf = null;
@@ -203,11 +241,12 @@ document.getElementById('export').onclick = async () => {
 };
 
 /* live hz display */
+const pstat = document.getElementById('pstat');
 setInterval(() => {
-  if (!P.locked) return;
+  if (!P.locked) { pstat.textContent = '未锁定'; return; }
   const w = P.hzWindow;
   const hz = w.length > 1 ? w.length / ((w.at(-1) - w[0]) / 1000) : 0;
-  pout.textContent = `锁定中 · 事件 ${P.events} · 约 ${hz.toFixed(0)} Hz · 已切分 ${P.sweeps.length} 次划动`;
+  pstat.textContent = `锁定中 · 事件 ${P.events} · 约 ${hz.toFixed(0)} Hz · 已切分 ${P.sweeps.length} 次划动`;
 }, 250);
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('spike:results') || 'null'); } catch { return null; } })();

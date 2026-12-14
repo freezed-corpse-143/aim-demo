@@ -3,6 +3,16 @@ import { once } from "node:events";
 import { request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 
+/**
+ * 测试可用环境变量压低超时，但只在 `--test-library` 隔离模式下生效，
+ * 且必须是不超过默认值的正整数：正常运行时不许被环境改长或改短。
+ */
+export function deadline(name: string, fallback: number) {
+  if (!process.argv.includes("--test-library")) return fallback;
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value > 0 && value <= fallback ? value : fallback;
+}
+
 export async function listen(server: Server, port: number): Promise<number> {
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
@@ -38,7 +48,10 @@ export function json(res: ServerResponse, status: number, value: unknown) {
 
 export type Backend = { port: number; secret: string; root?: string };
 
-export function gateway(port: number, backend: () => Promise<Backend | undefined>) {
+/** 同源入口：非 API 请求交给页面处理器，API 请求代理到子进程。 */
+export type GatewayHandler = (req: IncomingMessage, res: ServerResponse, page: () => void) => Promise<void>;
+
+export function gateway(port: number, backend: () => Promise<Backend | undefined>): GatewayHandler {
   const suffix = port === 80 ? "" : `:${port}`;
   const tokens = new Map(["localhost", "127.0.0.1"].map(host => [host + suffix, randomBytes(32).toString("hex")]));
 

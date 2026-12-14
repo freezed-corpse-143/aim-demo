@@ -31,6 +31,7 @@ const ID = /^[0-9a-f]{64}$/;
 const TEMP = /^\.aim-(upload|delete)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OWNED = /^(source\.(tmp|mp3|ogg|wav)|meta\.json|beats-v1\.json)$/;
 const MAX_BYTES = 64 * 1024 ** 2;
+const MAX_BEATMAP = 4 * 1024 ** 2;
 
 function diskError(error: unknown) {
   if (error instanceof LibraryError) return error;
@@ -108,6 +109,23 @@ async function discard(dir: string) {
   await rmdir(dir);
 }
 
+/**
+ * 只回收本库自己写的拍谱临时文件：精确文件名 + 普通文件 + 单链接 + 大小上限；其余一律不动。
+ * 缺失即返回；链接、非普通文件、权限等异常照常上报，不吞无关错误。
+ */
+async function discardBeatmapTemp(dir: string) {
+  const temp = join(dir, "beats-v1.tmp");
+  let size: bigint;
+  try {
+    size = (await checked(temp, "file")).size;
+  } catch (error) {
+    if (diskError(error).code === "not_found") return;
+    throw error;
+  }
+  if (size > BigInt(MAX_BEATMAP)) return;
+  await unlink(temp);
+}
+
 async function receive(path: string, input: AsyncIterable<Uint8Array>, signal: AbortSignal) {
   const file = await open(path, "wx", 0o600);
   const hash = createHash("sha256");
@@ -166,6 +184,7 @@ export async function openLibrary(path: string): Promise<DiskLibrary> {
   const pending = new Set<Promise<unknown>>();
   const readers = new Map<ReadStream, string>();
   const deleting = new Set<string>();
+  const saving = new Set<string>();
   let publishing: { id: string; result: Promise<ImportResult> } | undefined;
   let uploads = 0;
   let closing: Promise<void> | undefined;
@@ -197,7 +216,7 @@ export async function openLibrary(path: string): Promise<DiskLibrary> {
   async function readBeatmap(id: string, durationMs: number): Promise<BeatMap | null> {
     let handle;
     try {
-      handle = await readHandle(join(root, id, "beats-v1.json"), 4 * 1024 ** 2);
+      handle = await readHandle(join(root, id, "beats-v1.json"), MAX_BEATMAP);
     } catch (error) {
       if (diskError(error).code === "not_found") return null;
       throw error;
@@ -304,26 +323,42 @@ export async function openLibrary(path: string): Promise<DiskLibrary> {
       return readBeatmap(id, track.durationMs);
     }),
     saveBeatmap: (id, raw) => operation(async () => {
-      const track = await trackInfo(id);
-      if (!isBeatMap(raw, id, ANALYZER_VERSION) || !durationMatches(raw.timebase.frames,
-        raw.timebase.sampleRate, track.durationMs)) throw new LibraryError("invalid", 400);
-      const body = Buffer.from(JSON.stringify(raw));
-      if (body.length > 4 * 1024 ** 2) throw new LibraryError("invalid", 413);
-      const dir = join(root, id);
-      const temp = join(dir, "beats-v1.tmp");
-      const handle = await open(temp, "wx", 0o600).catch(error => {
-        throw diskError(error);
-      });
+      // 同一首曲的保存与删除都在同步段登记：先到者生效，另一方拿 409 而不是互相踩。
+      if (deleting.has(id) || saving.has(id)) throw new LibraryError("busy", 409);
+      saving.add(id);
       try {
-        await handle.writeFile(body);
-        await handle.sync();
+        // 先确认是本库曲目，再按需回收上一次写失败的残片。
+        const track = await trackInfo(id);
+        if (!isBeatMap(raw, id, ANALYZER_VERSION) || !durationMatches(raw.timebase.frames,
+          raw.timebase.sampleRate, track.durationMs)) throw new LibraryError("invalid", 400);
+        const body = Buffer.from(JSON.stringify(raw));
+        if (body.length > MAX_BEATMAP) throw new LibraryError("invalid", 413);
+        const dir = join(root, id);
+        const temp = join(dir, "beats-v1.tmp");
+        await discardBeatmapTemp(dir);
+        // open 独占创建在清理 try 之外：EEXIST 说明残片无法确认归属，绝不能删它。
+        const handle = await open(temp, "wx", 0o600).catch(error => {
+          throw diskError(error);
+        });
+        let committed = false;
+        try {
+          try {
+            await handle.writeFile(body);
+            await handle.sync();
+          } finally {
+            await handle.close();
+          }
+          await rename(temp, join(dir, "beats-v1.json"));
+          committed = true;
+        } catch (error) {
+          throw diskError(error);
+        } finally {
+          // 只清本次 open 成功、由自己创建的文件；写入/同步/关闭/改名失败都不留残片。
+          if (!committed) await unlink(temp).catch(() => undefined);
+        }
       } finally {
-        await handle.close();
+        saving.delete(id);
       }
-      await rename(temp, join(dir, "beats-v1.json")).catch(async error => {
-        await unlink(temp).catch(() => undefined);
-        throw diskError(error);
-      });
     }),
     list: () => operation(async () => {
       const tracks: MusicLibrary["tracks"] = [];
@@ -355,13 +390,14 @@ export async function openLibrary(path: string): Promise<DiskLibrary> {
       return { stream, format, sizeBytes };
     }),
     remove: id => operation(async () => {
-      if (deleting.has(id) || publishing?.id === id || Array.from(readers.values()).includes(id)) {
+      if (deleting.has(id) || saving.has(id) || publishing?.id === id || Array.from(readers.values()).includes(id)) {
         throw new LibraryError("busy", 409);
       }
       deleting.add(id);
       try {
         const track = await trackInfo(id);
         const dir = join(root, id);
+        await discardBeatmapTemp(dir);
         const names = await ownedFiles(dir);
         const source = `source.${track.format}`;
         if (names.some(name => name !== source && name !== "meta.json" && name !== "beats-v1.json")) {

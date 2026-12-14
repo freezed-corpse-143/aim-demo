@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { CrosshairPreset, Round, StorageLike } from "../../src/model/types";
-import { clearLocalData, createLocalStore, STORAGE_KEYS } from "../../src/store/local";
+import { clearLocalData, createLocalStore, ROUND_CAP, STORAGE_KEYS } from "../../src/store/local";
 import { defaultSettings, defaultTarget } from "../../src/store/migrations";
 
-function mem(): { storage: StorageLike; data: Map<string, string> } {
+function mem(reverseKeys = false): { storage: StorageLike; data: Map<string, string> } {
   const data = new Map<string, string>();
   return {
     data,
     storage: {
+      get length() {
+        return data.size;
+      },
+      key(index) {
+        const keys = [...data.keys()];
+        if (reverseKeys) keys.reverse();
+        return keys[index] ?? null;
+      },
       getItem: (key) => data.get(key) ?? null,
       setItem: (key, value) => {
         data.set(key, value);
@@ -15,6 +23,21 @@ function mem(): { storage: StorageLike; data: Map<string, string> } {
       removeItem: (key) => {
         data.delete(key);
       },
+    },
+  };
+}
+
+/** 读失败之外只让 setItem 抛错，用于验证写入错误冒泡。 */
+function denied(storage: StorageLike): StorageLike {
+  return {
+    get length() {
+      return storage.length;
+    },
+    key: (index) => storage.key(index),
+    getItem: (key) => storage.getItem(key),
+    removeItem: (key) => storage.removeItem(key),
+    setItem: () => {
+      throw new Error("storage denied");
     },
   };
 }
@@ -90,10 +113,15 @@ function makeCrosshair(id: string): CrosshairPreset {
   };
 }
 
+const roundKey = (id: string) => `${STORAGE_KEYS.rounds}:${id}`;
+const presetKey = (id: string) => `${STORAGE_KEYS.crosshairs}:${id}`;
+
 describe("local store · full reset", () => {
-  it("removes only this app's keys, preserving other origin data", () => {
+  it("removes only this app's keys, including per-record entries", () => {
     const { storage, data } = mem();
     for (const key of Object.values(STORAGE_KEYS)) data.set(key, "saved");
+    data.set(roundKey("r1"), "null");
+    data.set(presetKey("c1"), "{}");
     data.set("other-app", "keep");
     clearLocalData(storage);
     expect([...data.keys()]).toEqual(["other-app"]);
@@ -173,15 +201,126 @@ describe("local store · rounds", () => {
     expect((await rounds.list()).map((r) => r.id)).toEqual(["r2", "r1"]);
   });
 
+  it("同一 tick 两个独立 store 的 add 都不会丢失", async () => {
+    const { storage } = mem();
+    const a = createLocalStore(storage);
+    const b = createLocalStore(storage);
+    await Promise.all([a.rounds.add(makeRound("a")), b.rounds.add(makeRound("b"))]);
+    expect((await a.rounds.list()).map((r) => r.id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("两个独立 store 各并发 20 条，重读全在", async () => {
+    const { storage } = mem();
+    const a = createLocalStore(storage);
+    const b = createLocalStore(storage);
+    await Promise.all([
+      ...Array.from({ length: 20 }, (_, i) => a.rounds.add(makeRound(`a${i}`))),
+      ...Array.from({ length: 20 }, (_, i) => b.rounds.add(makeRound(`b${i}`))),
+    ]);
+    const ids = (await a.rounds.list()).map((r) => r.id);
+    expect(ids).toHaveLength(40);
+    expect(new Set(ids)).toEqual(new Set([
+      ...Array.from({ length: 20 }, (_, i) => `a${i}`),
+      ...Array.from({ length: 20 }, (_, i) => `b${i}`),
+    ]));
+  });
+
+  it("旧数组只读合并，新局在前且旧顺序不变", async () => {
+    const { storage, data } = mem();
+    const legacyJson = JSON.stringify([makeRound("r2"), makeRound("r1")]);
+    data.set(STORAGE_KEYS.rounds, legacyJson);
+    const rounds = createLocalStore(storage).rounds;
+    await rounds.add(makeRound("r3"));
+    expect((await rounds.list()).map((r) => r.id)).toEqual(["r3", "r2", "r1"]);
+    expect(data.get(STORAGE_KEYS.rounds)).toBe(legacyJson);
+  });
+
+  it("同 id 覆盖旧数组记录并置顶", async () => {
+    const { storage, data } = mem();
+    data.set(STORAGE_KEYS.rounds, JSON.stringify([makeRound("r2"), makeRound("r1")]));
+    const rounds = createLocalStore(storage).rounds;
+    await rounds.add({ ...makeRound("r1"), clicks: 9 });
+    const list = await rounds.list();
+    expect(list.map((r) => r.id)).toEqual(["r1", "r2"]);
+    expect(list[0].clicks).toBe(9);
+  });
+
+  it("枚举顺序不影响新局排序", async () => {
+    const { storage } = mem(true);
+    const rounds = createLocalStore(storage).rounds;
+    await rounds.add(makeRound("r1"));
+    await rounds.add(makeRound("r2"));
+    await rounds.add(makeRound("r3"));
+    expect((await rounds.list()).map((r) => r.id)).toEqual(["r3", "r2", "r1"]);
+  });
+
+  it("键 id 与记录 id 不一致时忽略该记录", async () => {
+    const { storage, data } = mem();
+    data.set(roundKey("wrong"), JSON.stringify({ order: 99, value: makeRound("actual") }));
+    expect(await createLocalStore(storage).rounds.list()).toEqual([]);
+  });
+
+  it("存储超过 200 时 list 逻辑封顶", async () => {
+    const { storage, data } = mem();
+    for (let i = 0; i < ROUND_CAP + 1; i++) {
+      data.set(roundKey(`r${i}`), JSON.stringify({ order: i + 1, value: makeRound(`r${i}`) }));
+    }
+    const list = await createLocalStore(storage).rounds.list();
+    expect(list).toHaveLength(ROUND_CAP);
+    expect(list[0].id).toBe(`r${ROUND_CAP}`);
+  });
+
+  it("未超额时 add 不逐条解析已有记录", async () => {
+    const { storage } = mem();
+    await createLocalStore(storage).rounds.add(makeRound("r1"));
+    let reads = 0;
+    const counted: StorageLike = {
+      get length() { return storage.length; },
+      key: (index) => storage.key(index),
+      getItem: (key) => {
+        reads++;
+        return storage.getItem(key);
+      },
+      setItem: (key, value) => storage.setItem(key, value),
+      removeItem: (key) => storage.removeItem(key),
+    };
+    await createLocalStore(counted).rounds.add(makeRound("r2"));
+    // 只读旧数组键判断是否需要淘汰，不逐条读取 r1。
+    expect(reads).toBe(1);
+  });
+
   it("caps history at 200 and drops the oldest", async () => {
     const { storage } = mem();
     const rounds = createLocalStore(storage).rounds;
-    for (let i = 0; i < 205; i++) await rounds.add(makeRound(`r${i}`));
+    for (let i = 0; i < ROUND_CAP + 5; i++) await rounds.add(makeRound(`r${i}`));
     const stored = await rounds.list();
-    expect(stored).toHaveLength(200);
-    expect(stored[0].id).toBe("r204");
-    expect(stored[199].id).toBe("r5");
+    expect(stored).toHaveLength(ROUND_CAP);
+    expect(stored[0].id).toBe(`r${ROUND_CAP + 4}`);
+    expect(stored.at(-1)!.id).toBe("r5");
     expect(stored.some((r) => r.id === "r0")).toBe(false);
+  });
+
+  it("200 封顶淘汰最旧旧记录并写墓碑", async () => {
+    const { storage, data } = mem();
+    const legacy = Array.from({ length: ROUND_CAP }, (_, i) => makeRound(`r${ROUND_CAP - 1 - i}`));
+    data.set(STORAGE_KEYS.rounds, JSON.stringify(legacy));
+    const rounds = createLocalStore(storage).rounds;
+    await rounds.add(makeRound("new"));
+    const stored = await rounds.list();
+    expect(stored).toHaveLength(ROUND_CAP);
+    expect(stored[0].id).toBe("new");
+    expect(stored.at(-1)!.id).toBe("r1");
+    expect(stored.some((r) => r.id === "r0")).toBe(false);
+    expect(data.get(roundKey("r0"))).toBe("null");
+  });
+
+  it("普通超额只删逐条键，不写墓碑", async () => {
+    const { storage, data } = mem();
+    const rounds = createLocalStore(storage).rounds;
+    for (let i = 0; i < ROUND_CAP + 1; i++) await rounds.add(makeRound(`r${i}`));
+    expect(data.get(roundKey("r0"))).toBeUndefined();
+    expect(data.get(roundKey("r1"))).toBeDefined();
+    expect(await rounds.list()).toHaveLength(ROUND_CAP);
   });
 
   it("returns [] for corrupt history and keeps writing", async () => {
@@ -203,16 +342,16 @@ describe("local store · rounds", () => {
     expect(list.map((r) => r.id)).toEqual(["r1"]);
   });
 
-  it("surfaces a denied history write instead of pretending deletion succeeded", async () => {
-    const { storage, data } = mem();
-    const original = JSON.stringify([makeRound("r1")]);
-    data.set(STORAGE_KEYS.rounds, original);
-    const denied: StorageLike = {
-      ...storage,
-      setItem: () => { throw new Error("storage denied"); },
-    };
-    await expect(createLocalStore(denied).rounds.clear()).rejects.toThrow("storage denied");
-    expect(data.get(STORAGE_KEYS.rounds)).toBe(original);
+  it("rejects a denied round write instead of reporting success", async () => {
+    const { storage } = mem();
+    await expect(createLocalStore(denied(storage)).rounds.add(makeRound("r1")))
+      .rejects.toThrow("本地存储写入失败");
+  });
+
+  it("rejects a denied preset write so the settings page can report it", async () => {
+    const { storage } = mem();
+    await expect(createLocalStore(denied(storage)).crosshairs.put(makeCrosshair("a")))
+      .rejects.toThrow("本地存储写入失败");
   });
 
   it("rejects unsafe legacy miss counts instead of reporting fabricated accuracy", async () => {
@@ -223,12 +362,19 @@ describe("local store · rounds", () => {
     expect((await createLocalStore(storage).rounds.list())[0].misses).toBeNull();
   });
 
-  it("clears history", async () => {
-    const { storage } = mem();
+  it("清空历史只删 rounds 范围，逆序枚举也不漏键", async () => {
+    const { storage, data } = mem(true);
+    data.set(STORAGE_KEYS.rounds, JSON.stringify([makeRound("old")]));
+    data.set(roundKey("old"), "null");
+    data.set(roundKey("r1"), JSON.stringify({ order: 1, value: makeRound("r1") }));
+    data.set(roundKey("r2"), JSON.stringify({ order: 2, value: makeRound("r2") }));
+    data.set(STORAGE_KEYS.crosshairs, JSON.stringify([makeCrosshair("keep")]));
     const rounds = createLocalStore(storage).rounds;
-    await rounds.add(makeRound("r1"));
     await rounds.clear();
     expect(await rounds.list()).toEqual([]);
+    expect(data.has(STORAGE_KEYS.rounds)).toBe(false);
+    expect([...data.keys()].some((key) => key.startsWith(`${STORAGE_KEYS.rounds}:`))).toBe(false);
+    expect(data.has(STORAGE_KEYS.crosshairs)).toBe(true);
   });
 });
 
@@ -248,6 +394,75 @@ describe("local store · presets", () => {
 
     await crosshairs.remove("a");
     expect((await crosshairs.list()).map((p) => p.id)).toEqual(["b"]);
+  });
+
+  it("枚举顺序不影响预设顺序", async () => {
+    const { storage } = mem(true);
+    const { crosshairs } = createLocalStore(storage);
+    await crosshairs.put(makeCrosshair("a"));
+    await crosshairs.put(makeCrosshair("b"));
+    expect((await crosshairs.list()).map((p) => p.id)).toEqual(["a", "b"]);
+  });
+
+  it("预设键 id 与记录 id 不一致时忽略该记录", async () => {
+    const { storage, data } = mem();
+    data.set(presetKey("wrong"), JSON.stringify({ order: 1, value: makeCrosshair("actual") }));
+    expect(await createLocalStore(storage).crosshairs.list()).toEqual([]);
+  });
+
+  it("两个独立 store 各并发 20 个预设，重读全在", async () => {
+    const { storage } = mem();
+    const a = createLocalStore(storage);
+    const b = createLocalStore(storage);
+    await Promise.all([
+      ...Array.from({ length: 20 }, (_, i) => a.crosshairs.put(makeCrosshair(`a${i}`))),
+      ...Array.from({ length: 20 }, (_, i) => b.crosshairs.put(makeCrosshair(`b${i}`))),
+    ]);
+    const ids = (await a.crosshairs.list()).map((p) => p.id);
+    expect(ids).toHaveLength(40);
+    expect(new Set(ids)).toEqual(new Set([
+      ...Array.from({ length: 20 }, (_, i) => `a${i}`),
+      ...Array.from({ length: 20 }, (_, i) => `b${i}`),
+    ]));
+  });
+
+  it("旧数组只读合并，覆盖旧 id 保持原位置", async () => {
+    const { storage, data } = mem();
+    const legacyJson = JSON.stringify([makeCrosshair("old1"), makeCrosshair("old2")]);
+    data.set(STORAGE_KEYS.crosshairs, legacyJson);
+    const { crosshairs } = createLocalStore(storage);
+    await crosshairs.put({ ...makeCrosshair("old1"), name: "新名" });
+    const list = await crosshairs.list();
+    expect(list.map((p) => p.id)).toEqual(["old1", "old2"]);
+    expect(list[0].name).toBe("新名");
+    expect(data.get(STORAGE_KEYS.crosshairs)).toBe(legacyJson);
+  });
+
+  it("删除旧数组里的预设写墓碑且不复活", async () => {
+    const { storage, data } = mem();
+    data.set(STORAGE_KEYS.crosshairs, JSON.stringify([makeCrosshair("a"), makeCrosshair("b")]));
+    const { crosshairs } = createLocalStore(storage);
+    await crosshairs.remove("a");
+    expect((await crosshairs.list()).map((p) => p.id)).toEqual(["b"]);
+    expect((await crosshairs.list()).map((p) => p.id)).toEqual(["b"]);
+    expect(data.get(presetKey("a"))).toBe("null");
+  });
+
+  it("删除逐条预设只删键，不写墓碑", async () => {
+    const { storage, data } = mem();
+    const { crosshairs } = createLocalStore(storage);
+    await crosshairs.put(makeCrosshair("a"));
+    await crosshairs.remove("a");
+    expect((await crosshairs.list()).map((p) => p.id)).toEqual([]);
+    expect(data.has(presetKey("a"))).toBe(false);
+  });
+
+  it("新预设追加在旧数组之后", async () => {
+    const { storage, data } = mem();
+    data.set(STORAGE_KEYS.crosshairs, JSON.stringify([makeCrosshair("old")]));
+    const { crosshairs } = createLocalStore(storage);
+    await crosshairs.put(makeCrosshair("new"));
+    expect((await crosshairs.list()).map((p) => p.id)).toEqual(["old", "new"]);
   });
 
   it("keeps preset categories in separate keys", async () => {

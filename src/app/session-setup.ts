@@ -1,6 +1,7 @@
 import type { Preferences, RoundParams, SessionConfig } from "../model/types";
 import { ANALYZER_VERSION, parseMusicRef } from "../model/music-library";
 import { spawnerFromParams } from "./round";
+import { clampAutoLeadMs } from "./lead";
 
 export interface SessionSetupInput {
   training: RoundParams;
@@ -45,7 +46,8 @@ export function buildSessionSetup(input: SessionSetupInput): SessionSetup {
     }
     timing.beatsMs = input.beats;
     timing.leadMs = prefs.leadMs;
-    timing.initialLeadMs = input.personalLeadMs;
+    const initialLead = clampAutoLeadMs(input.personalLeadMs);
+    if (initialLead !== null) timing.initialLeadMs = initialLead;
     timing.beatStep = prefs.beatStep;
     timing.lifetime = { mode: prefs.aliveMode, ms: prefs.aliveMs, limit: prefs.aliveLimit };
     const ref = parseMusicRef(prefs.musicId);

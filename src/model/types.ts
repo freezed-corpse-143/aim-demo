@@ -547,6 +547,9 @@ export interface ValidationIssue {
 /* ------------------------------------------------------------------ 存储 */
 
 export interface StorageLike {
+  /** 键总数；与 key(index) 一起用于枚举本应用的键。 */
+  readonly length: number;
+  key(index: number): string | null;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;

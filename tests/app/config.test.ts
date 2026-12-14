@@ -238,6 +238,18 @@ describe("config store", () => {
     expect(mixedIssues.some((issue) => issue.path === "trailMode")).toBe(false);
   });
 
+  it("rejects non-numeric areaW/areaH instead of persisting a string", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    for (const bad of [{ areaW: "0.5" }, { areaH: true }]) {
+      const text = JSON.stringify({ settings: defaultSettings(), training: { ...defaultTraining(), ...bad } });
+      const issues = await config.importJson(text);
+      expect(issues.some((i) => i.path === "training.areaW" || i.path === "training.areaH")).toBe(true);
+    }
+    expect(mem.saves).toEqual([]);
+    expect(config.snapshot().training).toEqual(defaultTraining());
+  });
+
   it("rejects malformed or incomplete config files", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);
@@ -267,5 +279,18 @@ describe("config store", () => {
     expect(mem.hasWatcher).toBe(true);
     config.dispose();
     expect(mem.hasWatcher).toBe(false);
+  });
+});
+
+describe("resetTraining failure", () => {
+  it("写盘失败时返回页面问题并保留内存快照", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    await config.updateTraining({ durationSec: 120 });
+    mem.src.saveTraining = async () => { throw new Error("denied"); };
+    const issues = await config.resetTraining();
+    expect(issues[0]?.message).toContain("恢复默认参数失败");
+    expect(config.snapshot().training.durationSec).toBe(120);
+    expect(mem.read().training.durationSec).toBe(120);
   });
 });

@@ -156,14 +156,15 @@ export function createCanvasRenderer(
         c.fillStyle = opts.background;
         c.fillRect(0, 0, canvas.width, canvas.height);
       }
-      if (opts.image) {
-        const img = opts.image;
+      const img = opts.image;
+      const cover = !!img && img.naturalWidth > 0 && img.naturalHeight > 0;
+      if (img && cover) {
         const k = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
         const w = img.naturalWidth * k, h = img.naturalHeight * k;
         c.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
       }
       if (opts.brightness !== undefined) {
-        const delta = opts.brightness - (opts.image ? 1 : 0.35);
+        const delta = opts.brightness - (cover ? 1 : 0.35);
         c.globalAlpha = Math.abs(delta);
         c.fillStyle = delta < 0 ? "#000" : "#fff";
         c.fillRect(0, 0, canvas.width, canvas.height);

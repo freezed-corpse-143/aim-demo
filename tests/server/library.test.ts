@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { toBeatMap } from "../../src/model/music-library.ts";
 import type { DiskLibrary } from "../../server/library.ts";
 import { openLibrary } from "../../server/library.ts";
 import { mediaTool } from "../../server/media.ts";
@@ -131,4 +132,90 @@ it("拒绝根目录联接、非哈希 ID、音频硬链接与曲目联接", asyn
   await expect(library.remove(id)).rejects.toMatchObject({ code: "forbidden" });
   expect((await library.list()).tracks).toEqual([]);
   expect(await readdir(outside)).toContain("source.wav");
+});
+
+function beatMap(id: string, durationMs: number) {
+  return toBeatMap(id, { origin: "pcm-start", sampleRate: 48000, frames: durationMs * 48 }, { segments: [] });
+}
+
+it("拍谱写入失败回收临时文件，重启只清自己那一个残片，曲目仍可删除", async () => {
+  const { track } = await upload(await sample());
+  const id = track.id;
+  const dir = join(root, id);
+  const map = beatMap(id, track.durationMs);
+  // 会话内残留的严格普通文件：再次保存必须接管，而不是永久 409。
+  await writeFile(join(dir, "beats-v1.tmp"), "fragment");
+  await library.saveBeatmap(id, map);
+  expect(await readdir(dir)).not.toContain("beats-v1.tmp");
+  expect(JSON.parse(await readFile(join(dir, "beats-v1.json"), "utf8"))).toMatchObject({ trackId: id });
+  // 目标被目录占位：rename 必然失败，临时文件也必须回收，否则本曲永久 403/409。
+  await rm(join(dir, "beats-v1.json"));
+  await mkdir(join(dir, "beats-v1.json"));
+  await expect(library.saveBeatmap(id, map)).rejects.toThrow();
+  expect(await readdir(dir)).not.toContain("beats-v1.tmp");
+  await rm(join(dir, "beats-v1.json"), { recursive: true, force: true });
+  await library.saveBeatmap(id, map);
+  expect(JSON.parse(await readFile(join(dir, "beats-v1.json"), "utf8"))).toMatchObject({ trackId: id });
+
+  // 上次写入中断留下的严格普通文件：启动不扫全库，delete 时按需回收后照常删除。
+  await writeFile(join(dir, "beats-v1.tmp"), "fragment");
+  await library.close();
+  library = await openLibrary(root);
+  expect(await readdir(dir)).toContain("beats-v1.tmp");
+  await library.remove(id);
+  expect(await readdir(root)).not.toContain(id);
+
+  // 同名但非本库写法的残片不删：目录占位的 beats-v1.tmp 必须保留并继续拒绝删除。
+  const { track: other } = await upload(await sample("wav", 0.7));
+  const otherDir = join(root, other.id);
+  await mkdir(join(otherDir, "beats-v1.tmp"));
+  await expect(library.remove(other.id)).rejects.toMatchObject({ code: "forbidden" });
+  expect(await readdir(otherDir)).toContain("beats-v1.tmp");
+});
+
+it("并发保存同一首曲只有一方生效，不产生残片", async () => {
+  const { track } = await upload(await sample());
+  const id = track.id;
+  const map = beatMap(id, track.durationMs);
+  const results = await Promise.allSettled([library.saveBeatmap(id, map), library.saveBeatmap(id, map)]);
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(results.find(result => result.status === "rejected")?.reason?.code).toBe("busy");
+  expect(await readdir(join(root, id))).not.toContain("beats-v1.tmp");
+  expect(JSON.parse(await readFile(join(root, id, "beats-v1.json"), "utf8"))).toMatchObject({ trackId: id });
+});
+
+it("超大与硬链接残片不被删除，保存失败后原文件仍在", async () => {
+  const { track } = await upload(await sample());
+  const id = track.id;
+  const dir = join(root, id);
+  const map = beatMap(id, track.durationMs);
+  const oversized = Buffer.alloc(4 * 1024 ** 2 + 1, 0x61);
+  await writeFile(join(dir, "beats-v1.tmp"), oversized);
+  await expect(library.saveBeatmap(id, map)).rejects.toMatchObject({ code: "busy" });
+  expect(await readFile(join(dir, "beats-v1.tmp"))).toEqual(oversized);
+  await unlink(join(dir, "beats-v1.tmp"));
+  const pinned = join(sandbox, "pinned.bin");
+  await writeFile(pinned, "keep");
+  await link(pinned, join(dir, "beats-v1.tmp"));
+  await expect(library.saveBeatmap(id, map)).rejects.toMatchObject({ code: "forbidden" });
+  expect(await readFile(join(dir, "beats-v1.tmp"), "utf8")).toBe("keep");
+  expect(await readFile(pinned, "utf8")).toBe("keep");
+  expect(await readdir(dir)).not.toContain("beats-v1.json");
+});
+
+it("拍谱保存与删除并发时一方被拒，不留残片也不报 500", async () => {
+  const { track } = await upload(await sample());
+  const id = track.id;
+  const map = beatMap(id, track.durationMs);
+  await library.saveBeatmap(id, map);
+  const results = await Promise.allSettled([library.saveBeatmap(id, map), library.remove(id)]);
+  expect(results.some(result => result.status === "fulfilled")).toBe(true);
+  for (const result of results) {
+    if (result.status === "rejected") expect(["busy", "not_found"]).toContain(result.reason?.code);
+  }
+  if ((await readdir(root)).includes(id)) {
+    expect(await readdir(join(root, id))).not.toContain("beats-v1.tmp");
+    await library.remove(id);
+  }
+  expect(await readdir(root)).not.toContain(id);
 });

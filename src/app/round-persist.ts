@@ -18,16 +18,22 @@ export interface RoundPersistInput {
   session: SessionConfig;
   settings: Settings;
   canvas: { w: number; h: number; dpr: number };
+  /** 真实开局时间；缺省时 buildRound 会取当前时刻（仅测试/旧调用）。 */
+  startedAt?: string;
   logs: LogStore | null;
   rounds: RoundStore;
   log: Logger;
 }
 
+/** saved=false 的原因：用户主动关闭、校验失败或存储写入失败。 */
+export type RoundSaveOutcome = "saved" | "user-disabled" | "validation-failed" | "write-failed";
+
 export interface RoundPersist {
   round: Round;
   behavior: BehaviorStats | null;
-  /** 是否真正写入历史；校验失败或用户关闭保存时为 false。 */
+  /** 是否真正写入历史；校验失败、写入失败或用户关闭保存时为 false。 */
   saved: boolean;
+  outcome: RoundSaveOutcome;
 }
 
 /**
@@ -40,9 +46,14 @@ export async function persistRound(input: RoundPersistInput): Promise<RoundPersi
     session: input.session,
     settings: input.settings,
     canvas: input.canvas,
+    startedAt: input.startedAt,
   });
   const behavior = built.log ? computeBehavior(built.log) : null;
-  const wanted = built.issues.length === 0 && input.settings.preferences?.saveHistory !== false;
+  const disabled = input.settings.preferences?.saveHistory === false;
+  const wanted = built.issues.length === 0 && !disabled;
+  let outcome: RoundSaveOutcome = built.issues.length > 0
+    ? "validation-failed"
+    : disabled ? "user-disabled" : "saved";
   let round = built.round;
 
   if (wanted) {
@@ -57,7 +68,13 @@ export async function persistRound(input: RoundPersistInput): Promise<RoundPersi
         round = { ...round, logId: null };
       }
     }
-    await input.rounds.add(round);
+    try {
+      await input.rounds.add(round);
+    } catch (error) {
+      // 成绩写失败不打断结算：结果仍展示，由调用方告知未写入历史。
+      outcome = "write-failed";
+      input.log.error("round.save_failed", { roundId: round.id, error: errorText(error) });
+    }
   }
-  return { round, behavior, saved: wanted };
+  return { round, behavior, saved: outcome === "saved", outcome };
 }

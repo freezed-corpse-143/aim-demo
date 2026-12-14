@@ -10,6 +10,8 @@ export interface SetupModel {
   areaHPct: number;
   refreshDelayMs: number;
   preset: SetupPreset;
+  /** 恢复默认参数等失败时由 app 传入；成功不传。 */
+  message?: string;
 }
 
 const DURATIONS = [30, 60, 120] as const;
@@ -32,6 +34,7 @@ function controlRow(label: string, value: string, control?: VNode): VNode {
 
 export function setupScreen(m: SetupModel): VNode {
   const selected = PRESETS.find((preset) => preset.id === m.preset);
+  const previewStyle = `--preview-diameter:${m.radiusPx * 2}px;--preview-area-w:${m.areaWPct}%;--preview-area-h:${m.areaHPct}%`;
 
   return h(
     "section",
@@ -42,6 +45,9 @@ export function setupScreen(m: SetupModel): VNode {
       h("h1", { class: "screen__title" }, "训练配置"),
       h("a", { class: "link", href: "#/" }, "← 返回首页"),
     ),
+    ...(m.message
+      ? [h("p", { class: "note setup-message", role: "status", "data-hook": "setup-message" }, m.message)]
+      : []),
     h(
       "div",
       { class: "setup-grid" },
@@ -124,7 +130,7 @@ export function setupScreen(m: SetupModel): VNode {
               "aria-label": "刷新延迟",
             }),
           ),
-          h("p", { class: "note" }, "拖动即生效，参数随本局保存"),
+          h("p", { class: "note" }, "松手后生效，参数随本局保存"),
         ),
         h(
           "div",
@@ -154,11 +160,11 @@ export function setupScreen(m: SetupModel): VNode {
         { class: "setup-side" },
         h(
           "div",
-          { class: "preview", "aria-hidden": "true" },
-          h("span", { class: "preview__ball" }),
+          { class: "preview", "aria-hidden": "true", style: previewStyle },
+          h("span", { class: "preview__area" }, h("span", { class: "preview__ball" })),
           h("span", { class: "preview__crosshair" }),
         ),
-        h("p", { class: "preview__label" }, "实时预览"),
+        h("p", { class: "preview__label" }, "参数预览"),
         h("p", { class: "note" }, "预计每局点击 ≈ 90 次 · 命中率 ≥ 85% 视为稳定"),
         h(
           "button",

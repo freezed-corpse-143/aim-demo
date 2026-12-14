@@ -100,6 +100,20 @@ describe("persistRound", () => {
     expect(sink.entries[0]).toMatchObject({ level: "warn", event: "round.log_persist_failed" });
   });
 
+  it("成绩写失败时返回 write-failed，但结果照样返回", async () => {
+    const rounds = memoryRounds();
+    rounds.add = async () => { throw new Error("storage denied"); };
+    const sink = memorySink();
+    const persisted = await persistRound({ result, session, settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 }, logs: memoryLogs(), rounds, log: createLogger(sink) });
+
+    expect(persisted.saved).toBe(false);
+    expect(persisted.outcome).toBe("write-failed");
+    expect(persisted.round.id).toBeTruthy();
+    expect(persisted.round.clicks).toBe(3);
+    expect(sink.entries[0]).toMatchObject({ level: "error", event: "round.save_failed" });
+  });
+
   it("关闭保存历史时既不写成绩也不写日志", async () => {
     const rounds = memoryRounds();
     const logs = memoryLogs();
@@ -108,6 +122,7 @@ describe("persistRound", () => {
       canvas: { w: 800, h: 600, dpr: 1 }, logs, rounds, log: createLogger(memorySink()) });
 
     expect(persisted.saved).toBe(false);
+    expect(persisted.outcome).toBe("user-disabled");
     expect(rounds.added).toEqual([]);
     expect(logs.puts).toEqual([]);
   });
@@ -119,7 +134,17 @@ describe("persistRound", () => {
       canvas: { w: 800, h: 600, dpr: 1 }, logs: memoryLogs(), rounds, log: createLogger(memorySink()) });
 
     expect(persisted.saved).toBe(false);
+    expect(persisted.outcome).toBe("validation-failed");
     expect(rounds.added).toEqual([]);
     expect(persisted.round.clicks).toBe(-1);
   });
+});
+
+it("按真实开局时间写 startedAt，并用它组成 id 前缀", async () => {
+  const startedAt = "2026-12-12T10:00:00.000Z";
+  const persisted = await persistRound({ result, session, settings: settings(),
+    canvas: { w: 800, h: 600, dpr: 1 }, startedAt, logs: memoryLogs(),
+    rounds: memoryRounds(), log: createLogger(memorySink()) });
+  expect(persisted.round.startedAt).toBe(startedAt);
+  expect(persisted.round.id.startsWith(String(Date.parse(startedAt)))).toBe(true);
 });

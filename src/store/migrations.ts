@@ -18,6 +18,7 @@ import type {
   TargetSizeCurve,
   TargetSpec,
 } from "../model/types";
+import { deriveMisses } from "../model/metrics";
 
 type Obj = Record<string, unknown>;
 
@@ -376,14 +377,15 @@ export function migrateRound(raw: unknown): Round {
   const input = isObj(o.input) ? o.input : {};
   const defaults = defaultSettings();
   const spawner = migrateSpawner(o.spawner);
-  // 旧记录若可能有到期漏球，缺失计数不可反推；不要当作 0。
-  const misses = Number.isSafeInteger(o.misses) && (o.misses as number) >= 0
-    ? o.misses as number
-    : o.misses === undefined && !spawner.targets.some(
-      (target) => target.countsAsMiss && target.lifetimeMs !== null,
-    )
-      ? 0
-      : null;
+  // 旧记录若可能有到期漏球，缺失计数不可反推；不要当作 0。推断规则与 metrics 共用。
+  let misses: number | null;
+  if (typeof o.misses === "number" && Number.isSafeInteger(o.misses) && o.misses >= 0) {
+    misses = o.misses;
+  } else if (o.misses === undefined) {
+    misses = deriveMisses({ misses: undefined, spawner });
+  } else {
+    misses = null;
+  }
   return {
     id: str(o.id, ""),
     schemaVersion: 1,

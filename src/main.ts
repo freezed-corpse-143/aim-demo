@@ -23,10 +23,12 @@ import { computeStats, summarize } from "./model/metrics";
 import { validateCrosshair } from "./model/validate";
 import { parseValorantPrimary } from "./model/valorant-code";
 import { mulberry32 } from "./model/prng";
-import { clearLocalData, createLocalStore, STORAGE_KEYS } from "./store/local";
+import { clearLocalData, createLocalStore, STORAGE_KEYS, type LocalStore } from "./store/local";
 import { clearBinaryData, createAssetStore, createLogStore, openDb } from "./store/idb";
 import { defaultCrosshair, defaultPreferences } from "./store/migrations";
 import { SettingsDraft } from "./app/settings-draft";
+import { autoLeadMs, averageReactionMs } from "./app/lead";
+import { canWriteBeatmap } from "./app/music-state";
 import { TrainingMedia } from "./app/training-media";
 import { MusicSelection } from "./app/music-selection";
 import { TrainingMusic } from "./audio/music";
@@ -52,7 +54,7 @@ import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
 import { hitVolumeGain } from "./audio/hit-gain";
 import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
-import { render } from "./ui/dom";
+import { h, render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
 import { homeScreen } from "./ui/screens/home";
 import { setupScreen, type SetupPreset } from "./ui/screens/setup";
@@ -67,9 +69,9 @@ const app = document.getElementById("app");
 if (!app) throw new Error("#app missing");
 const root: HTMLElement = app;
 
-const store = createLocalStore(window.localStorage);
-const log = createLogger();
+let store: LocalStore;
 let config: ConfigStore;
+const log = createLogger();
 let rounds: Round[] = [];
 let logStore: LogStore | null = null;
 let binaryDb: IDBDatabase | null = null;
@@ -82,6 +84,8 @@ const rafClock: Clock = {
 
 let activeSession: SessionController | null = null;
 let activeConfig: SessionConfig | null = null;
+let activeRoundStartedAt: string | null = null;
+let roundPreparedAt = "";
 let activeInput: PointerInput | null = null;
 let activeRenderer: Renderer | null = null;
 let audio: AudioBus | null = null;
@@ -116,6 +120,7 @@ let libraryRequest: AbortController | undefined;
 let libraryError = "";
 let musicError = "";
 let musicLoading = false;
+let selectionLoadId = 0;
 let confirmDelete = false;
 let conflict = false;
 let strategyDraft: SettingsDraft | undefined;
@@ -124,6 +129,7 @@ let deferRestore = false;
 let restoring: Promise<void> | null = null;
 let busy = false;
 let settingsMessage = "";
+let setupMessage: string | null = null;
 let lastResult: Round | null = null;
 let previewBus: AudioBus | null = null;
 let soundSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
@@ -144,16 +150,14 @@ function previewHitGain(): number {
   return hitVolumeGain(audio, musicGain);
 }
 
-function personalLead() {
-  let sum = 0;
-  let count = 0;
-  for (const round of rounds) {
-    for (const hit of round.hits) {
-      sum += hit.rt;
-      if (++count === 100) return Math.round(sum / count);
+function personalLead(): number {
+  function* reactionTimes(): Generator<number> {
+    for (const round of rounds) {
+      for (const hit of round.hits) yield hit.rt;
     }
   }
-  return count ? Math.round(sum / count) : 280;
+  // 自动值只取有效反应时间；长存活靶等异常样本剔除后钳制到可用区间。
+  return autoLeadMs(averageReactionMs(reactionTimes()));
 }
 
 function beginSection(index: number) {
@@ -184,6 +188,7 @@ function draftCrosshair() {
 let crosshairMessage: string | null = null;
 let lastFrame: RenderFrame | null = null;
 let lastBehavior: BehaviorStats | null = null;
+let lastHistoryNotice: string | null = null;
 let lastPainted: RouteId | null = null;
 let statsRange: StatsRange = "all";
 let statsMessage: string | null = null;
@@ -320,6 +325,7 @@ function view(route: RouteId): VNode {
 
     case "setup":
       return setupScreen({
+        message: setupMessage ?? undefined,
         durationSec: t.durationSec,
         radiusPx: t.radiusPx,
         areaWPct: Math.round(t.areaW * 100),
@@ -358,6 +364,7 @@ function view(route: RouteId): VNode {
         presetLabel: PRESET_LABEL[p?.preset ?? t.preset] ?? "自定义",
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
         behavior: lastBehavior,
+        historyNotice: lastHistoryNotice ?? undefined,
         ...(last ? { hits: last.hits.map(hit => ({ x: hit.x, y: hit.y })), area: last.canvas } : {}),
       });
     }
@@ -604,12 +611,16 @@ async function finishRound(result: SessionResult): Promise<void> {
       h: session.canvas.h,
       dpr: window.devicePixelRatio || 1,
     },
+    startedAt: activeRoundStartedAt ?? roundPreparedAt,
     logs: logStore,
     rounds: store.rounds,
     log,
   });
   lastBehavior = persisted.behavior;
   lastResult = persisted.round;
+  lastHistoryNotice = persisted.outcome === "write-failed"
+    ? "本局成绩未能写入历史：本地存储不可用，请检查存储空间与权限。"
+    : null;
   rounds = await store.rounds.list();
   disposeSession();
   if (!flow.send("finish")) flow.sync("result");
@@ -626,11 +637,14 @@ function mountSession(): void {
     return;
   }
 
+  activeRoundStartedAt = null;
+  roundPreparedAt = new Date().toISOString();
   const { settings, training } = config.snapshot();
   const prefs = settings.preferences ?? defaultPreferences();
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const rect = canvas.getBoundingClientRect();
   lastBehavior = null;
+  lastHistoryNotice = null;
   const setup = buildSessionSetup({
     training,
     preferences: prefs,
@@ -661,6 +675,9 @@ function mountSession(): void {
       clock: rafClock,
       rng: mulberry32(seed),
       onFrame: (frame) => {
+        if (frame.hud.state === "playing" && activeRoundStartedAt === null) {
+          activeRoundStartedAt = new Date().toISOString();
+        }
         lastFrame = frame;
         music.sync(frame.nowMs, frame.hud.state === "playing");
         activeRenderer?.render(frame);
@@ -1059,6 +1076,7 @@ async function saveSection() {
   if (section === 2 && p?.mode === "music" && !p.musicId)
     throw new Error("请先将生成模式切换为非音乐模式，再移除背景音乐");
   await restoring?.catch(() => {});
+  if ((section === 2 || section === 4) && p?.mode === "music" && musicError) throw new Error(musicError);
   if (p?.mode === "music" && (section === 4 || section === 2)) {
     if (p.musicId !== selection.id || !music.beatsMs.length)
       throw new Error("没有可用鼓点，请换歌或先将生成策略切回普通模式");
@@ -1107,13 +1125,22 @@ function publishedTrackId() {
 }
 
 /** 命中缓存时不动盘；首次分析或版本失效时才写回。 */
-async function writeBeatmap(trackId: string | null) {
-  if (!trackId || !music.timebase || music.cachedBeatmap) return;
+async function writeBeatmap(trackId: string | null, loadId = selectionLoadId) {
+  // 旧曲分析结果不得写到新曲缓存：请求必须最新，且 selection 与实际解码曲目一致。
+  if (!canWriteBeatmap({
+    trackId,
+    selectionId: selection.id,
+    requestId: loadId,
+    currentRequestId: selectionLoadId,
+  }) || trackId === null) return;
+  if (!music.timebase || music.cachedBeatmap) return;
+  const signal = selection.signal;
   try {
-    await libraryStore.saveBeatmap(trackId, toBeatMap(trackId, music.timebase, music.analysis), selection.signal);
+    await libraryStore.saveBeatmap(trackId, toBeatMap(trackId, music.timebase, music.analysis), signal);
     await refreshLibrary();
   } catch (error) {
-    if (selection.signal.aborted) return;
+    // 请求已过期或已被新选择取代：不得用旧错误覆盖当前提示。
+    if (signal.aborted || loadId !== selectionLoadId) return;
     log.warn("beatmap.save_failed", { trackId, error: errorText(error) });
     settingsMessage = "拍谱未能写入本机库，下次打开会重新分析";
   }
@@ -1173,17 +1200,20 @@ function openLibrary() {
 
 async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
   music.stopPreview();
+  const loadId = ++selectionLoadId;
   musicLoading = true;
   musicError = "";
   const task = start();
   const signal = selection.signal;
+  // 只让最新一次请求改状态；旧请求即使晚到也不能覆盖新曲或错误。
+  const isLatest = () => loadId === selectionLoadId;
   if (userChoice) {
     settingsMessage = "正在读取并分析音乐…";
     updateMusicView();
   }
   try {
     await task;
-    if (signal.aborted) return;
+    if (!isLatest() || signal.aborted) return;
     if (userChoice) {
       draft.preferences.musicId = selection.id;
       draft.preferences.musicName = selection.name;
@@ -1191,14 +1221,26 @@ async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
       settingsMessage = "已载入预览，保存后生效";
     }
     // 已入库的曲目可立刻写缓存；新导入的要等保存时发布后再写。
-    void writeBeatmap(publishedTrackId());
+    void writeBeatmap(publishedTrackId(), loadId);
   } catch (error) {
-    if (signal.aborted) return;
+    if (!isLatest() || signal.aborted) return;
     log.error("music.load_failed", { error: errorText(error), userChoice });
     musicError = error instanceof Error ? error.message : "无法载入音乐";
     settingsMessage = "";
+    // 若 music.load 已清掉旧状态，顺序恢复一次：用保留的 Blob/已保存引用，避免同时驻留两份 PCM。
+    // 不递归调用 loadSelection，也不覆盖更新的请求。
+    if (userChoice && selection.id && music.durationMs === 0) {
+      try {
+        await selection.reloadCurrent();
+      } catch (restoreError) {
+        if (isLatest()) log.warn("music.restore_failed", { error: errorText(restoreError) });
+      }
+      if (!isLatest()) return;
+      // 恢复时 onProgress 会写分析进度；失败提示由 musicError 单独展示。
+      settingsMessage = "";
+    }
   } finally {
-    if (!signal.aborted) {
+    if (isLatest()) {
       musicLoading = false;
       updateMusicView();
     }
@@ -1211,16 +1253,17 @@ function restoreSelection(p: Preferences = config.snapshot().settings.preference
   musicError = "";
   restoring = null;
   if (!force && p.musicId === selection.id && music.durationMs) return;
-  selection.clear();
-  music.clear();
-  if (p.musicId) {
-    // 切换分区会触发重载；保存前须等它完成，否则会误报「没有可用鼓点」。
-    const task = loadSelection(() => selection.restore(p.musicId, p.musicName), false);
-    restoring = task;
-    void task.finally(() => {
-      if (restoring === task) restoring = null;
-    });
+  // 非用户主动换歌：清掉与已保存选择不匹配的旧曲，避免未保存曲目继续作为训练 BGM。
+  if (!p.musicId || p.musicId !== selection.id) {
+    selection.clear();
+    music.clear();
   }
+  if (!p.musicId) return;
+  const task = loadSelection(() => selection.restore(p.musicId, p.musicName), false);
+  restoring = task;
+  void task.finally(() => {
+    if (restoring === task) restoring = null;
+  });
 }
 
 function cancelLibrary() {
@@ -1480,7 +1523,7 @@ function applyAction(action: string, id?: string): void {
       paint("settings");
       return;
     case "reset":
-      void config.resetTraining();
+      void resetTraining();
       return;
     case "clear":
       if (router.current() === "stats") void clearHistory();
@@ -1499,11 +1542,13 @@ function applyAction(action: string, id?: string): void {
   }
   if (action.startsWith("duration-")) {
     const durationSec = Number(action.slice("duration-".length));
+    setupMessage = null;
     if (Number.isInteger(durationSec)) void config.updateTraining({ durationSec, preset: "custom" });
     return;
   }
   if (action.startsWith("preset-")) {
     const preset = PRESET_VALUES[action.slice("preset-".length)];
+    setupMessage = null;
     if (preset) void config.updateTraining(preset);
   }
 }
@@ -1511,6 +1556,7 @@ function applyAction(action: string, id?: string): void {
 function applyControl(el: HTMLInputElement): void {
   const training = el.dataset.training;
   if (!training) return;
+  setupMessage = null;
   if (training === "radiusPx") {
     void config.updateTraining({ radiusPx: Math.round(Number(el.value)) });
   } else if (training === "refreshDelayMs") {
@@ -1523,6 +1569,7 @@ function applyControl(el: HTMLInputElement): void {
 }
 
 async function boot(): Promise<void> {
+  store = createLocalStore(window.localStorage);
   config = await createConfigStore({
     load: async () => ({
       settings: await store.settings.load(),
@@ -1732,8 +1779,9 @@ async function boot(): Promise<void> {
     // 失败走设置页提示区：阻塞弹窗会打断训练，也让无头环境无法验证。
     const imported = await importConfigFile(file, config, log);
     if (imported.ok && router.current() === "settings") beginSection(section);
-    settingsMessage = imported.message;
     if (!imported.ok && router.current() !== "settings") router.navigate("settings");
+    // 进入设置页会重置草稿提示，文案必须在导航之后写回。
+    settingsMessage = imported.message;
     paint(router.current());
     fileInput.value = "";
   });
@@ -1741,4 +1789,22 @@ async function boot(): Promise<void> {
   router.start();
 }
 
-void boot();
+function showBootError(error: unknown): void {
+  log.error("boot.failed", { error: errorText(error) });
+  root.replaceChildren(render(h("section", { class: "screen screen--home", "data-screen": "boot-error" },
+    h("h1", { class: "screen__title" }, "应用初始化失败"),
+    h("p", { class: "note", role: "alert", "data-hook": "boot-error" },
+      error instanceof Error && error.message ? error.message : "请刷新页面重试。"),
+    h("p", { class: "note" }, "本地存储不可用或页面资源加载失败，请检查浏览器设置后刷新。"))));
+}
+
+async function resetTraining(): Promise<void> {
+  setupMessage = null;
+  const issues = await config.resetTraining();
+  if (issues.length === 0) return;
+  log.warn("setup.reset_failed", { issues: issues.map((issue) => issue.path) });
+  setupMessage = issues[0]!.message;
+  if (router.current() === "setup") paint("setup");
+}
+
+void boot().catch(showBootError);

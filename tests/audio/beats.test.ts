@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { ANALYZER_VERSION, analyzeMusic, BeatAnalyzer, beatsOf } from "../../src/audio/beats";
+import { isBeatMap, toBeatMap } from "../../src/model/music-library";
 
 const rate = 48000;
 
@@ -61,10 +62,14 @@ it("长曲不因周期量化漂移而丢掉半数拍", () => {
 it("静音或纯噪声不虚构拍点", () => {
   expect(analyzeMusic(new Float32Array(rate * 4), rate)).toEqual({ bpm: 0, segments: [] });
   const noise = new Float32Array(rate * 4);
+  // Math.imul 保证 32 位整数乘法；旧写法乘积超过 2^53 会在双精度里丢位，
+  // 生成的序列带周期性，修好 FFT 后会被当成真实节拍，已不再是白噪声。
   let seed = 7;
   for (let i = 0; i < noise.length; i++) {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    noise[i] = (seed / 2147483648 - 0.5) * 0.02;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    noise[i] = (((t ^ (t >>> 14)) >>> 0) / 4294967296 - 0.5) * 0.02;
   }
   expect(analyzeMusic(noise, rate).segments).toEqual([]);
 });
@@ -77,4 +82,42 @@ it("慢速曲目不会被误判成倍速", () => {
 
 it("版本号随算法变化，供缓存失效", () => {
   expect(ANALYZER_VERSION).toMatch(/^stft-\d+$/);
+});
+
+/** 指定时刻的底鼓；用于刻意跳过个别拍槽、制造段内缺拍。 */
+function kicks(timesMs: readonly number[], seconds: number) {
+  const samples = new Float32Array(Math.round(seconds * rate));
+  for (const at of timesMs) {
+    const start = Math.round((at / 1000) * rate);
+    for (let i = 0; i < Math.round(0.05 * rate) && start + i < samples.length; i++) {
+      const time = i / rate;
+      samples[start + i] += Math.sin(2 * Math.PI * 70 * time) * Math.exp(-time * 45)
+        + Math.sin(2 * Math.PI * 900 * time) * Math.exp(-time * 120) * 0.4;
+    }
+  }
+  return samples;
+}
+
+it("段内缺拍时非末段 endMs 对齐下一段起点，结果能通过 isBeatMap", () => {
+  // 500 ms 周期；1.75 s、2.75 s 两槽缺失，3.75 s 后隔 2 s 再出拍以强制分段。
+  const samples = kicks([250, 750, 1250, 2250, 3250, 3750, 5750, 6250, 6750, 7250], 8);
+  const result = analyzeMusic(samples, rate);
+  const timebase = { origin: "pcm-start" as const, sampleRate: rate, frames: samples.length };
+  const track = "a".repeat(64);
+  expect(result.segments.length).toBeGreaterThan(1);
+  for (const segment of result.segments) {
+    expect(segment.beats[segment.beats.length - 1]!.timeMs).toBeLessThan(segment.endMs);
+  }
+  expect(result.segments[0]!.endMs).toBe(result.segments[1]!.startMs);
+  expect(isBeatMap(toBeatMap(track, timebase, result), track, ANALYZER_VERSION, timebase)).toBe(true);
+});
+
+it("FFT 位反转表是完整置换且不截断索引", () => {
+  for (const [hz, size] of [[48000, 1024], [96000, 2048]] as const) {
+    const bits = (new BeatAnalyzer(hz) as unknown as { bits: ArrayLike<number> }).bits;
+    expect(bits).toBeInstanceOf(Uint16Array);
+    expect(bits.length).toBe(size);
+    expect(new Set(Array.from({ length: size }, (_, i) => bits[i]!)).size).toBe(size);
+    expect(bits[1]).toBe(size / 2);
+  }
 });

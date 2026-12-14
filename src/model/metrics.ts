@@ -1,15 +1,23 @@
 import type { Round, RoundStats } from "./types";
 
+/**
+ * 旧局缺失 misses 时的推断：只有 afterHit 且没有会到期计漏的靶才能确认 0。
+ * interval/music 在局末会把剩余靶计漏（session.finish），旧记录无法还原，返回 null。
+ */
+export function deriveMisses(round: Pick<Round, "misses" | "spawner">): number | null {
+  if (round.misses !== undefined) return round.misses;
+  if (round.spawner.timing.mode !== "afterHit") return null;
+  return round.spawner.targets.some((target) => target.countsAsMiss && target.lifetimeMs !== null)
+    ? null
+    : 0;
+}
+
 /** 单局派生指标；只读原始量，不落库（docs/architecture/data-model.md §4）。 */
 export function computeStats(round: Round): RoundStats {
   const hits = round.hits;
   const n = hits.length;
   const clicks = round.clicks;
-  const misses = round.misses === undefined
-    ? round.spawner.targets.some((target) => target.countsAsMiss && target.lifetimeMs !== null)
-      ? null
-      : 0
-    : round.misses;
+  const misses = deriveMisses(round);
 
   let sum = 0;
   let min = Infinity;
@@ -54,11 +62,7 @@ export function summarize(rounds: Round[]): {
   let hits = 0;
   let rtSum = 0;
   for (const r of rounds) {
-    const misses = r.misses === undefined
-      ? r.spawner.targets.some((target) => target.countsAsMiss && target.lifetimeMs !== null)
-        ? null
-        : 0
-      : r.misses;
+    const misses = deriveMisses(r);
     if (misses === null) unknownMisses = true;
     else attempts += r.clicks + misses;
     for (const h of r.hits) {

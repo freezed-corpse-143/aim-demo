@@ -8,30 +8,92 @@ export interface LoadOptions {
   onProgress?: (fraction: number) => void;
 }
 
+/** 媒体元数据预检：只用来提前拦住明确越界的时长；取不到就交给解码后精检。 */
+const PROBE_TIMEOUT_MS = 5000;
+/** 预检容差：容器时长可与解码时长差约 1%（编码器补白），所以预检只拦明确越界的；
+ *  0.1 s 是下限 0.2 s 的一半，909 s 是 900 s 放宽 1%，精确判定仍留给解码后精检。 */
+const PRE_MIN_SEC = 0.1;
+const PRE_MAX_SEC = 909;
+
+function mediaDuration(blob: Blob, signal: AbortSignal): Promise<number | null> {
+  if (typeof Audio !== 'function' || typeof URL?.createObjectURL !== 'function')
+    return Promise.resolve<number | null>(null);
+  let url: string;
+  try {
+    url = URL.createObjectURL(blob);
+  } catch {
+    return Promise.resolve<number | null>(null);
+  }
+  const audio = new Audio();
+  const { promise, resolve, reject } = Promise.withResolvers<number | null>();
+  const cleanup = () => {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    audio.onloadedmetadata = null;
+    audio.onerror = null;
+    audio.removeAttribute('src');
+    // 仅摘 src 不会中止已发起的加载，load() 才会真正让元素回到 NETWORK_EMPTY。
+    audio.load();
+    URL.revokeObjectURL(url);
+  };
+  const finish = (value: number | null) => {
+    cleanup();
+    resolve(value);
+  };
+  const onAbort = () => {
+    cleanup();
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => finish(null), PROBE_TIMEOUT_MS);
+  audio.preload = 'metadata';
+  audio.onloadedmetadata = () =>
+    finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : null);
+  audio.onerror = () => finish(null);
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  else audio.src = url;
+  return promise;
+}
+
+/** 让出事件循环一帧；用于分块复制期间接收中断/失败与绘制进度。 */
+function nextTick(): Promise<void> {
+  return new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
 /** 分块送 Worker：一次只复制约 2 秒单声道，播放器始终持有完整缓冲。 */
 async function analyze(channel: Float32Array, rate: number, frames: number, signal: AbortSignal,
   onProgress?: (fraction: number) => void): Promise<Analysis> {
   const worker = new Worker(new URL('./music.worker.ts', import.meta.url), { type: 'module' });
-  const { promise, resolve, reject } = Promise.withResolvers<Analysis>();
-  const abort = () => reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
+  /* 单一结算值 Analysis|Error：不 reject，避免共享 promise 被拒绝后无人 await 的未处理拒绝。
+     abort 时 resolve(signal.reason)，随后由 throwIfAborted() 抛出用户原始 reason。 */
+  const { promise, resolve } = Promise.withResolvers<Analysis | Error>();
+  const onAbort = () => resolve(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
     worker.onmessage = ({ data }) => resolve(data as Analysis);
-    worker.onerror = () => reject(new Error('音乐分析失败'));
+    worker.onerror = () => resolve(new Error('音乐分析失败'));
     worker.postMessage({ type: 'start', rate });
     const chunk = Math.round(rate * 2);
     for (let at = 0; at < frames; at += chunk) {
+      signal.throwIfAborted();
       const samples = channel.slice(at, Math.min(frames, at + chunk));
       worker.postMessage({ type: 'chunk', samples }, [samples.buffer]);
-      if (at % (chunk * 10) === 0) onProgress?.(at / frames);
+      // 每 10 块让出一次：整曲复制期间中断、Worker 失败与进度 UI 都能生效。
+      if (at % (chunk * 10) === 0) {
+        onProgress?.(at / frames);
+        const outcome = await Promise.race([promise, nextTick().then(() => null)]);
+        if (outcome instanceof Error) throw outcome;
+        signal.throwIfAborted();
+      }
     }
     worker.postMessage({ type: 'finish', frames });
-    const result = await promise;
+    const outcome = await promise;
+    if (outcome instanceof Error) throw outcome;
     signal.throwIfAborted();
     onProgress?.(1);
-    return result;
+    return outcome;
   } finally {
-    signal.removeEventListener('abort', abort);
+    signal.removeEventListener('abort', onAbort);
     worker.terminate();
   }
 }
@@ -65,6 +127,11 @@ export class TrainingMusic {
   /** 缓存键含曲目、算法版本与本次解码基准；任一不符就重算。 */
   async load(blob: Blob, signal: AbortSignal, options: LoadOptions = {}) {
     if (!blob.size || blob.size > 64 * 1024 ** 2) throw new Error('音乐为空或超过 64 MiB');
+    // 解码前预检：明确超过 15 分钟的文件不先分配整段 PCM；其他问题留给解码后精检。
+    const probed = await mediaDuration(blob, signal);
+    signal.throwIfAborted();
+    if (probed !== null && (probed < PRE_MIN_SEC || probed > PRE_MAX_SEC))
+      throw new Error('请选择时长 0.2 秒至 15 分钟的音乐');
     const bytes = await blob.arrayBuffer();
     signal.throwIfAborted();
     this.clear();

@@ -2,14 +2,18 @@ import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
 import { ANALYZER_VERSION } from "../../src/model/music-library";
 
-function start(script: string, ...args: string[]) {
-  const child = fork(`server/${script}.ts`, ["--test-library", ...args], {
-    silent: true, execArgv: [], env: { ...process.env, AIM_MUSIC_DIR: "invalid-relative-directory" },
+function start(script: string, args: string[] = [], env: Record<string, string> = {}, root = ".") {
+  const child = fork(join(root, "server", `${script}.ts`), ["--test-library", ...args], {
+    silent: true, execArgv: [], env: { ...process.env, AIM_MUSIC_DIR: "invalid-relative-directory", ...env },
   });
   const closed = once(child, "exit");
   let errors = "";
@@ -24,12 +28,67 @@ function start(script: string, ...args: string[]) {
 }
 
 async function launch(...args: string[]) {
-  const app = start("launch", "--port", "0", ...args);
+  return launchWith({}, ...args);
+}
+
+async function launchWith(env: Record<string, string>, ...args: string[]) {
+  return launchIn(".", env, ...args);
+}
+
+/** 从指定目录（仓库外副本或链接路径）启动启动器，用于发行页面路径的验证。 */
+async function launchIn(root: string, env: Record<string, string>, ...args: string[]) {
+  const app = start("launch", ["--port", "0", ...args], env, root);
   for await (const line of createInterface({ input: app.child.stdout! })) {
     const match = /^http:\/\/localhost:(\d+)\/$/.exec(line);
     if (match) return { ...app, port: Number(match[1]), origin: `http://127.0.0.1:${match[1]}` };
   }
   throw new Error(app.errors() || "启动器未报告页面端口");
+}
+
+async function freePort() {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  if (!address || typeof address === "string") throw new Error("无法取得空闲端口");
+  return address.port;
+}
+
+/**
+ * 端口状态：状态码、"refused"（尚未监听）或 "hang"（连上但永不回应）。
+ * 这里的定时器只用来判定"连上但无响应"，跨进程网络无法用假时钟驱动，故必须用真实时间。
+ */
+function probe(port: number) {
+  const { promise, resolve } = Promise.withResolvers<number | "hang" | "refused">();
+  const req = request({ host: "127.0.0.1", port, path: "/", headers: { Host: `localhost:${port}` } }, res => {
+    res.resume();
+    resolve(res.statusCode ?? 0);
+  });
+  req.on("error", () => resolve("refused"));
+  req.end();
+  const timer = setTimeout(() => {
+    req.destroy();
+    resolve("hang");
+  }, 1_500);
+  return promise.finally(() => clearTimeout(timer));
+}
+
+const START_DEADLINE_MS = 10_000;
+
+/**
+ * 等端口给出可接受应答：未监听时每 15 ms 重试一次（跨进程启动无法用假时钟），
+ * 总时长有上限；只有"连上但永不应答"和超时才算失败。
+ */
+async function waitForStatus(port: number, accept: (status: number) => boolean) {
+  const deadline = Date.now() + START_DEADLINE_MS;
+  while (Date.now() < deadline) {
+    const status = await probe(port);
+    if (status === "hang") return status;
+    if (status !== "refused" && accept(status)) return status;
+    await new Promise<void>(done => setTimeout(done, 15));
+  }
+  return "timeout" as const;
 }
 
 // 直接发送原始路径与 Host，避免 fetch 在发出请求前做规范化。
@@ -90,7 +149,7 @@ it("临时库与页面独立启停，释放端口、清理目录，非法路径�
     location = library.location;
     expect(library.tracks).toEqual([]);
     expect(existsSync(location)).toBe(true);
-    const occupied = start("launch", "--production", "--port", String(port));
+    const occupied = start("launch", ["--production", "--port", String(port)]);
     expect((await occupied.closed)[0]).not.toBe(0);
     expect(occupied.errors()).toContain(String(port));
     expect(await get(port, "/api/music/tracks")).toBe(200);
@@ -99,6 +158,147 @@ it("临时库与页面独立启停，释放端口、清理目录，非法路径�
   }
   expect(existsSync(location)).toBe(false);
   await expect(get(app.port, "/api/music/tracks")).rejects.toThrow();
+});
+
+it("子进程不完成 IPC 握手时请求立刻 503，退出仍干净", async () => {
+  const app = await launchWith({ AIM_HANDSHAKE_MS: "1" }, "--production");
+  try {
+    expect(await get(app.port!, "/api/music/tracks")).toBe(503);
+    expect(await get(app.port!, "/api/music/tracks")).toBe(503);
+  } finally {
+    await app.stop();
+  }
+  await expect(get(app.port!, "/api/music/tracks")).rejects.toThrow();
+});
+
+it("强制停子进程后仍清理自报的临时根并释放端口", async () => {
+  const app = await launchWith({ AIM_STOP_MS: "1" }, "--production");
+  let location: string;
+  try {
+    location = (await (await fetch(`${app.origin}/api/music/tracks`)).json()).location;
+    expect(existsSync(location)).toBe(true);
+  } finally {
+    await app.stop();
+  }
+  expect(existsSync(location)).toBe(false);
+  await expect(get(app.port!, "/api/music/tracks")).rejects.toThrow();
+});
+
+it("端口一开放就应答，启动窗口里的请求不会挂住", async () => {
+  const port = await freePort();
+  const app = start("launch", ["--port", String(port)]);
+  // 开发模式要先起 Vite，listen 与 request 处理器之间的窗口最长，最容易复现挂起。
+  try {
+    // 首答是窗口期的 503 还是已就绪的 200 都合格；不合格的是"连上但永不应答"。
+    const first = await waitForStatus(port, () => true);
+    expect([200, 503]).toContain(first);
+    expect(await waitForStatus(port, status => status === 200)).toBe(200);
+  } finally {
+    await app.stop();
+  }
+});
+
+it("验音内部超时回 503，不把可解码的文件判成损坏", async () => {
+  const app = await launchWith({ AIM_VERIFY_MS: "1" }, "--production");
+  try {
+    const { origin } = app;
+    const { token } = await (await fetch(`${origin}/api/music/session`)).json();
+    const response = await fetch(`${origin}/api/music/tracks`, {
+      method: "POST",
+      headers: { origin, "x-music-token": token, "x-music-name": "wav.wav" },
+      body: wav250(),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ code: "unavailable" });
+  } finally {
+    await app.stop();
+  }
+});
+
+it("500 诊断只写固定操作与错误码，不带库路径或令牌", async () => {
+  const audio = wav250();
+  const app = await launch("--production");
+  let location = "";
+  let token = "";
+  try {
+    const { origin } = app;
+    ({ token } = await (await fetch(`${origin}/api/music/session`)).json());
+    const url = `${origin}/api/music/tracks`;
+    const headers = { origin, "x-music-token": token, "x-music-name": "wav.wav" };
+    const id = createHash("sha256").update(audio).digest("hex");
+    expect((await fetch(url, { method: "POST", headers, body: audio })).status).toBe(201);
+    // 超过 4 MiB 的拍谱缓存 → readHandle 抛 io/500，确定的 5xx 路径。
+    ({ location } = await (await fetch(url)).json());
+    await writeFile(join(location, id, "beats-v1.json"), Buffer.alloc(4 * 1024 ** 2 + 1, 0x61));
+    const response = await fetch(`${url}/${id}/beatmap`);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ code: "io" });
+  } finally {
+    await app.stop();
+  }
+  // 停服务后等 stdio 关闭再检查已收集诊断，等不到就按时限失败，不会无限挂住。
+  if (!app.child.stderr!.closed) await once(app.child.stderr!, "close", { signal: AbortSignal.timeout(5_000) });
+  expect(app.errors()).toContain("曲库读取失败：io（500）");
+  expect(app.errors()).not.toContain(location);
+  expect(app.errors()).not.toContain(token);
+});
+
+/** 仓库外最小副本：只带运行 server 需要的文件，绝不碰项目 dist。 */
+async function copyApp(root: string) {
+  for (const dir of ["server", "src/model", "dist"]) await mkdir(join(root, dir), { recursive: true });
+  for (const name of await readdir(join(resolve(import.meta.dirname, "..", ".."), "server"))) {
+    if (name.endsWith(".ts")) {
+      await copyFile(join(resolve(import.meta.dirname, "..", ".."), "server", name), join(root, "server", name));
+    }
+  }
+  for (const name of ["music-library.ts", "types.ts"]) {
+    await copyFile(join(resolve(import.meta.dirname, "..", ".."), "src/model", name), join(root, "src/model", name));
+  }
+  await copyFile(join(resolve(import.meta.dirname, "..", ".."), "package.json"), join(root, "package.json"));
+  await writeFile(join(root, "dist", "index.html"), "<!doctype html><title>dist</title>");
+  await writeFile(join(root, "dist", "page.html"), "<!doctype html><title>page</title>");
+}
+
+it("发行页面按项目根解析：dist 及其内部链接都不放行", async () => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), "aim-dist-"));
+  try {
+    const app = join(base, "app");
+    await copyApp(app);
+    // Windows 上文件软链接需要特权，改用子目录 junction 指向自造的外部目录。
+    await mkdir(join(base, "outside"));
+    await writeFile(join(base, "outside", "leak.html"), "<!doctype html><title>outside</title>");
+    await symlink(join(base, "outside"), join(app, "dist", "leak"), "junction");
+
+    const served = await launchIn(app, {}, "--production");
+    try {
+      expect(await get(served.port, "/")).toBe(200);
+      expect(await get(served.port, "/page.html")).toBe(200);
+      expect(await get(served.port, "/leak/leak.html")).toBe(404);
+    } finally {
+      await served.stop();
+    }
+
+    // 祖先目录是链接：解析项目根之后仍能正常服务。
+    await symlink(app, join(base, "alias"), "junction");
+    const aliased = await launchIn(join(base, "alias"), {}, "--production");
+    try {
+      expect(await get(aliased.port, "/")).toBe(200);
+    } finally {
+      await aliased.stop();
+    }
+
+    // dist 自身是链接：必须拒绝，不能顺着链接放行。
+    await rename(join(app, "dist"), join(app, "real-dist"));
+    await symlink(join(app, "real-dist"), join(app, "dist"), "junction");
+    const linked = await launchIn(app, {}, "--production");
+    try {
+      expect(await get(linked.port, "/")).toBe(404);
+    } finally {
+      await linked.stop();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 it("经同源入口流式导入合成音频、去重、读回原字节并删除", async () => {

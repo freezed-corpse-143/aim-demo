@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultSettings, migrateRound, migrateSettings } from "../../src/store/migrations";
+import { defaultSettings, defaultTarget, migrateRound, migrateSettings } from "../../src/store/migrations";
 
 const rhythm = { trackId: "a".repeat(64), displayName: "鼓点.wav", analyzerVersion: "stft-1", targetsShown: 24, windowMs: 80 };
 
@@ -29,5 +29,27 @@ describe("migrateRound 节奏快照", () => {
     ]) {
       expect(migrateRound({ id: "x", rhythm: broken }).rhythm).toBeUndefined();
     }
+  });
+});
+
+describe("migrateRound 旧局 misses 推断", () => {
+  it("非 afterHit 旧局无法还原漏球时保留 null", () => {
+    for (const mode of ["interval", "music"] as const) {
+      expect(migrateRound({ id: "x", spawner: { timing: { mode } } }).misses).toBeNull();
+    }
+  });
+
+  it("afterHit 旧局无漏球靶时补 0", () => {
+    expect(migrateRound({ id: "x", spawner: { timing: { mode: "afterHit" } } }).misses).toBe(0);
+  });
+
+  it("afterHit 旧局含漏球靶时保留 null", () => {
+    expect(migrateRound({
+      id: "x",
+      spawner: {
+        timing: { mode: "afterHit" },
+        targets: [{ ...defaultTarget(), lifetimeMs: 100, countsAsMiss: true }],
+      },
+    }).misses).toBeNull();
   });
 });

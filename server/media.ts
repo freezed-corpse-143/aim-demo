@@ -5,10 +5,12 @@ import type { FileHandle } from "node:fs/promises";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import type { MusicTrack } from "../src/model/types.ts";
+import { deadline } from "./http.ts";
 import { LibraryError } from "./library-error.ts";
 
 type Tool = "ffmpeg" | "ffprobe";
 const verified = new Map<Tool, { stamp: string; sha256: string }>();
+const VERIFY_MS = deadline("AIM_VERIFY_MS", 60_000);
 
 /** 首次使用或文件更换时重新流式计算；不把数百 MiB 的工具读入内存。 */
 export async function pinTool(name: Tool, path: string, signal?: AbortSignal) {
@@ -116,7 +118,8 @@ function container(json: string): MusicTrack["format"] {
 }
 
 export async function verifyMedia(openInput: () => Promise<FileHandle>, cancel: AbortSignal) {
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(60_000)]);
+  const timeout = AbortSignal.timeout(VERIFY_MS);
+  const signal = AbortSignal.any([cancel, timeout]);
   try {
     async function inspect(tool: Tool) {
       const file = await openInput();
@@ -133,7 +136,9 @@ export async function verifyMedia(openInput: () => Promise<FileHandle>, cancel: 
     if (frames < 9600 || frames > 43_200_000) throw new LibraryError("duration", 422);
     return { format, durationMs: frames / 48 };
   } catch (error) {
-    if (signal.aborted) throw new LibraryError(cancel.aborted ? "invalid" : "decode", 422);
+    // 客户端放弃上传不是文件问题；内部超时是工具/服务不可用，别把能解码的文件判成损坏。
+    if (cancel.aborted) throw new LibraryError("invalid", 400);
+    if (timeout.aborted) throw new LibraryError("unavailable", 503);
     throw error;
   }
 }

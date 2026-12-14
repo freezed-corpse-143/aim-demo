@@ -456,3 +456,15 @@ describe("createCanvasRenderer", () => {
     expect(canvas.width).toBe(0);
   });
 });
+
+describe("破图背景", () => {
+  it("complete 但无自然尺寸时不绘制背景图，且仍画背景色与亮度", () => {
+    const { canvas, calls } = fakeCanvas();
+    const image = { complete: true, naturalWidth: 0, naturalHeight: 0 } as unknown as HTMLImageElement;
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#101010", brightness: 0.8, image });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    expect(ops(calls, "drawImage")).toHaveLength(0);
+    expect(ops(calls, "fillRect")).toHaveLength(2);
+  });
+});

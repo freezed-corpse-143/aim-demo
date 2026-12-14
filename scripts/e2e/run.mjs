@@ -10,10 +10,15 @@ const existing = (await listTaskSpaces()).find(
 );
 const task = existing ? await taskSpace(existing.id) : await taskSpace("aim-demo training acceptance");
 const page = task.page("p1");
+const readRounds = () => page.evaluate(async () => {
+  const { createLocalStore } = await import("/src/store/local.ts");
+  const rounds = await createLocalStore(localStorage).rounds.list();
+  return { count: rounds.length, round: rounds[0] };
+});
 try {
   await page.goto("http://localhost:5176/#/home");
   await page.waitForSelector('[data-screen="home"]');
-  const before = await page.evaluate(() => JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]").length);
+  const before = await readRounds();
   const settings = {
     schemaVersion: 1, sensitivity: 0.42, dpi: 800, yawPerCountDeg: 0.07,
     invertY: false, calibration: null, crosshairId: "ch_standard_cyan",
@@ -40,17 +45,15 @@ try {
   await page.click('[data-action="quit"]');
   await page.acceptDialog();
   await page.waitForSelector('[data-screen="home"]');
-  assert(before === await page.evaluate(() => JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]").length),
+  assert(before.count === (await readRounds()).count,
     "abandoned round was written to history");
   await page.click('loc=role:link[name="调整参数 ›"]');
   await page.waitForSelector('[data-screen="setup"]');
   await page.click('[data-action="start"]');
   await page.waitForSelector('[data-screen="result"]', { timeout: 20_000 });
-  const after = await page.evaluate(() => {
-    const rounds = JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]");
-    return { count: rounds.length, round: rounds[0] };
-  });
-  assert(after.count === Math.min(200, before + 1), "round was not saved");
+  const after = await readRounds();
+  assert(after.count === Math.min(200, before.count + 1), "round was not saved");
+  assert(after.round?.id && after.round.id !== before.round?.id, "new round id missing at cap");
   assert(after.round.durationMs === 10_000 && after.round.misses === 0, "round snapshot is incomplete");
   await page.click('a[href="#/"]');
   await page.waitForSelector('[data-screen="home"]');
@@ -67,12 +70,12 @@ try {
   const screenshot = await page.screenshot({ path: join(tmpdir(), "aim-demo-stats-e2e.png") });
   await page.click('[data-action="clear"]');
   await page.dismissDialog();
-  assert(after.count === await page.evaluate(() => JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]").length),
+  assert(after.count === (await readRounds()).count,
     "cancelling clear removed history");
   await page.click('[data-action="clear"]');
   await page.acceptDialog();
   await page.waitForSelector('[data-screen="stats"] .empty');
-  const remaining = await page.evaluate(() => JSON.parse(localStorage.getItem("aim:v0:rounds") ?? "[]").length);
+  const remaining = (await readRounds()).count;
   assert(remaining === 0, "confirmed clear did not remove history");
   const logs = await page.evaluate(() => new Promise((resolve, reject) => {
     const open = indexedDB.open("aim-v0");

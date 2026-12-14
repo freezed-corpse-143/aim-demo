@@ -13,8 +13,11 @@ function audioHarness() {
   const gains: number[] = [];
   const fades: number[] = [];
   let synthetic: AudioBuffer | null = null;
+  let constructions = 0;
+  let throwOnStart = false;
 
   class FakeAudioContext {
+    constructor() { constructions++; }
     state = "running";
     sampleRate = 1000;
     currentTime = 0;
@@ -31,7 +34,10 @@ function audioHarness() {
         stopAt: null as number | null,
         onended: null as (() => void) | null,
         connect: () => {},
-        start: () => { sources.push(source); },
+        start: () => {
+          if (throwOnStart) throw new TypeError("start failed");
+          sources.push(source);
+        },
         stop: (at = 0) => { source.stopped = true; source.stopAt = at; },
       };
       return source;
@@ -54,7 +60,12 @@ function audioHarness() {
   }
 
   vi.stubGlobal("window", { AudioContext: FakeAudioContext });
-  return { sources, gains, fades, get synthetic() { return synthetic; } };
+  return {
+    sources, gains, fades,
+    get synthetic() { return synthetic; },
+    get constructions() { return constructions; },
+    set throwOnStart(value: boolean) { throwOnStart = value; },
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -156,4 +167,54 @@ describe("createAudioBus", () => {
     expect(audio.sources).toHaveLength(3);
     bus.dispose();
   });
+});
+
+it("dispose 后迟到的解码请求不复活 AudioContext", async () => {
+  const audio = audioHarness();
+  const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+  await bus.unlock();
+  expect(audio.constructions).toBe(1);
+
+  bus.dispose();
+  await expect(bus.decodeAudioData(new ArrayBuffer(8))).rejects.toThrow("AudioContext 不可用");
+  expect(audio.constructions).toBe(1);
+});
+
+it("acquire 后 start 抛错：释放名额且旧声继续，下一次命中正常", async () => {
+  const audio = audioHarness();
+  const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+  await bus.unlock();
+  bus.playHit(0);
+  const first = audio.sources[0]!;
+
+  audio.throwOnStart = true;
+  expect(() => bus.playHit(1)).not.toThrow();
+  expect(() => bus.playHit(2)).not.toThrow();
+  expect(first.stopped).toBe(false);
+  expect(bus.stats()).toEqual({ played: 1, blocked: 0, active: 1 });
+
+  audio.throwOnStart = false;
+  bus.playHit(3);
+  expect(bus.stats()).toEqual({ played: 2, blocked: 0, active: 1 });
+  bus.dispose();
+});
+
+it("非法增益不抛错：NaN/±Inf 一致回落 0 dB", async () => {
+  const audio = audioHarness();
+  const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+  const imported = {} as AudioBuffer;
+  await bus.unlock();
+
+  bus.setSamples([{ buffer: imported, gainDb: Number.NaN }]);
+  expect(() => bus.playHit(0)).not.toThrow();
+  expect(audio.gains.at(-1)).toBe(1);
+
+  bus.setSamples([{ buffer: imported, gainDb: Number.POSITIVE_INFINITY }]);
+  expect(() => bus.playHit(1)).not.toThrow();
+  expect(audio.gains.at(-1)).toBe(1);
+
+  bus.setSamples([{ buffer: imported, gainDb: Number.NEGATIVE_INFINITY }]);
+  expect(() => bus.playHit(2)).not.toThrow();
+  expect(audio.gains.at(-1)).toBe(1);
+  bus.dispose();
 });

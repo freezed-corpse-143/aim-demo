@@ -105,22 +105,30 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     }
 
     const id = acquired.id;
-    const source = ctx.createBufferSource();
-    source.buffer = playback;
-    const gain = ctx.createGain();
-    gain.gain.value = volume * (selected === undefined ? 1 : Math.pow(10, selected.gainDb / 20));
-    source.connect(gain);
-    gain.connect(ctx.destination);
     const previous = current;
-    const voice: Voice = { id, source, gain };
-    current = voice;
-    source.onended = () => {
-      if (current !== voice) return;
-      current = null;
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = playback;
+      const gain = ctx.createGain();
+      /* gainDb 本身非有限（NaN/±Inf）一律按 0 dB；换算只在成功起声的路径内进行。 */
+      const gainDb = selected?.gainDb ?? 0;
+      gain.gain.value = volume * (Number.isFinite(gainDb) ? Math.pow(10, gainDb / 20) : 1);
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      const voice: Voice = { id, source, gain };
+      source.onended = () => {
+        if (current !== voice) return;
+        current = null;
+        limiter.release(id);
+      };
+      source.start();
+      current = voice;
+      played++;
+    } catch {
+      /* 起声失败：名额归还、current 不动，旧声继续；异常不穿透到输入/渲染路径。 */
       limiter.release(id);
-    };
-    source.start();
-    played++;
+      return;
+    }
     /* 新声已成功发声，旧声才淡出；避免连击硬切或叠放，也不触碰音乐。 */
     if (previous !== null) {
       limiter.release(previous.id);
@@ -129,6 +137,8 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   }
 
   function ensureContext(): AudioContext | null {
+    // dispose 之后保持惰性：迟到的 decode 不再复活一个无人关闭的上下文。
+    if (disposed) return null;
     if (ctx !== null) return ctx;
     const Ctor = audioCtor();
     if (Ctor === null) return null;

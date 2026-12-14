@@ -37,17 +37,6 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
-/** 当前最大的插入序号（0 = 空库）。索引的 getAllKeys 返回主键，取序号必须走游标 key。 */
-function lastSeq(index: IDBIndex): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const cursor = index.openKeyCursor(null, "prev");
-    cursor.onsuccess = () => {
-      resolve(cursor.result ? Number(cursor.result.key) : 0);
-    };
-    cursor.onerror = () => reject(cursor.error);
-  });
-}
-
 export function openDb(
   factory: IDBFactory = globalThis.indexedDB,
 ): Promise<IDBDatabase> {
@@ -106,13 +95,17 @@ export function createAssetStore(db: IDBDatabase): AssetStore {
 export function createLogStore(db: IDBDatabase): LogStore {
   return {
     async put(roundId: string, buf: ArrayBuffer): Promise<void> {
-      // 先只读取序号，再开写事务：await 之后原事务已提交，
-      // 继续在同一事务里 put 会在真实 Chromium 抛 TransactionInactiveError。
-      const read = db.transaction(STORE_LOGS, "readonly");
-      const last = await lastSeq(read.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX));
+      // 读最大 seq 与写入必须在同一 readwrite 事务内：跨事务先读后写会让并发 put
+      // 读到同一个 last，撞 seq 唯一索引。游标 onsuccess 里同步发起 put，事务保持活跃。
       const tx = db.transaction(STORE_LOGS, "readwrite");
-      tx.objectStore(STORE_LOGS).put({ roundId, buf, seq: last + 1 } satisfies LogRecord);
-      await done(tx);
+      const completed = done(tx);
+      // 游标 onsuccess 内同步 put，事务保持活跃；请求失败由 done 的 abort/error 传播。
+      const cursor = tx.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX).openKeyCursor(null, "prev");
+      cursor.onsuccess = () => {
+        const last = cursor.result ? Number(cursor.result.key) : 0;
+        tx.objectStore(STORE_LOGS).put({ roundId, buf, seq: last + 1 } satisfies LogRecord);
+      };
+      await completed;
     },
 
     async get(roundId: string): Promise<ArrayBuffer | null> {
@@ -126,17 +119,18 @@ export function createLogStore(db: IDBDatabase): LogStore {
 
     async prune(keep: number): Promise<number> {
       const n = keep > 0 ? Math.floor(keep) : 0;
-      // 同上：先读后写，避免跨事务等待后的失效写。
-      const read = db.transaction(STORE_LOGS, "readonly");
-      const keys = await request<IDBValidKey[]>(
-        read.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX).getAllKeys(),
-      );
-      const removed = Math.max(0, keys.length - n);
-      if (removed === 0) return 0;
+      // key 快照与删除同事务，避免与并发 put 的 seq 分配交错。
       const tx = db.transaction(STORE_LOGS, "readwrite");
-      const store = tx.objectStore(STORE_LOGS);
-      for (const key of keys.slice(0, removed)) store.delete(key);
-      await done(tx);
+      const completed = done(tx);
+      const keysRequest = tx.objectStore(STORE_LOGS).index(LOG_SEQ_INDEX).getAllKeys();
+      let removed = 0;
+      keysRequest.onsuccess = () => {
+        const keys = keysRequest.result;
+        removed = Math.max(0, keys.length - n);
+        const store = tx.objectStore(STORE_LOGS);
+        for (let i = 0; i < removed; i++) store.delete(keys[i]);
+      };
+      await completed;
       return removed;
     },
   };

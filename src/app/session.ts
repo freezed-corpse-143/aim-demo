@@ -20,6 +20,7 @@ import {
   resetTargetCycle,
 } from "./spawn";
 import { createLogRecorder, type LogRecorder } from "./log";
+import { autoLeadMs, validReactionMs } from "./lead";
 
 const STEP_MS = 1000 / 120;
 /** 出靶时刻已过去这么久说明被卡顿拖过，宁可跳过也不补靶。 */
@@ -68,7 +69,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   let alive: TargetView[] = [];
   let spawnSeq = 0;
   let nextIndex = 0;
-  let totalReaction = 0;
+  let reactionSum = 0;
+  let reactionCount = 0;
   let pendingReloads: Array<{ atMs: number }> = [];
   let result: SessionResult | null = null;
   let endFired = false;
@@ -139,7 +141,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     alive = [];
     spawnSeq = 0;
     nextIndex = 0;
-    totalReaction = 0;
+    reactionSum = 0;
+    reactionCount = 0;
     pendingReloads = [];
     result = null;
     endFired = false;
@@ -196,7 +199,11 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     if (timing.mode === "afterHit") return;
     if (timing.mode === "music") {
       const step = timing.beatStep ?? 1;
-      const lead = timing.leadMs || (hits.length ? totalReaction / hits.length : timing.initialLeadMs ?? 280);
+      // 手动提前量原样使用；自动值只取有效反应时间均值并钳制，异常长存活靶不参与。
+      const lead = timing.leadMs || autoLeadMs(
+        reactionCount > 0 ? reactionSum / reactionCount : null,
+        timing.initialLeadMs ?? 280,
+      );
       for (;;) {
         const nextBeat = timing.beatsMs?.[nextIndex];
         if (nextBeat === undefined || nextBeat >= durationMs) return;
@@ -426,7 +433,11 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     if (!spec) return false;
 
     const age = elapsedMs - view.bornAtMs;
-    totalReaction += age;
+    const reaction = validReactionMs(age);
+    if (reaction !== null) {
+      reactionSum += reaction;
+      reactionCount++;
+    }
     hits.push({
       ...(view.beatMs === undefined ? {} : { beatOffsetMs: Math.round(elapsedMs - view.beatMs) }),
       x: crosshair.x / canvas.w,

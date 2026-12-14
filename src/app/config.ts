@@ -1,6 +1,6 @@
 import type { Logger, RoundParams, Settings, ValidationIssue } from "../model/types";
 import { validateSettings } from "../model/validate";
-import { defaultPreferences, defaultSettings } from "../store/migrations";
+import { defaultPreferences, defaultSettings, defaultTraining } from "../store/migrations";
 import { createLogger, errorText } from "./logger";
 
 /** 应用的完整可配置状态：设置 + 本局训练参数。 */
@@ -23,7 +23,8 @@ export interface ConfigStore {
   updateSettings(patch: Partial<Settings>): Promise<ValidationIssue[]>;
   updateTraining(patch: Partial<RoundParams>): Promise<ValidationIssue[]>;
   saveSection(settings: Partial<Settings>, training: Partial<RoundParams>): Promise<ValidationIssue[]>;
-  resetTraining(): Promise<void>;
+  /** 恢复默认训练参数；失败返回页面可展示的问题，不改内存快照。 */
+  resetTraining(): Promise<ValidationIssue[]>;
   exportJson(): string;
   importJson(text: string): Promise<ValidationIssue[]>;
   dispose(): void;
@@ -38,8 +39,9 @@ function validateTraining(t: RoundParams): ValidationIssue[] {
   };
   check(Number.isInteger(t.durationSec) && t.durationSec >= 10 && t.durationSec <= 300, "training.durationSec", "必须是 10–300 的整数");
   check(Number.isInteger(t.radiusPx) && t.radiusPx >= 8 && t.radiusPx <= 40, "training.radiusPx", "必须是 8–40 的整数");
-  check(t.areaW >= 0.2 && t.areaW <= 1, "training.areaW", "必须是 0.2–1");
-  check(t.areaH >= 0.2 && t.areaH <= 1, "training.areaH", "必须是 0.2–1");
+  const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  check(finite(t.areaW) && t.areaW >= 0.2 && t.areaW <= 1, "training.areaW", "必须是 0.2–1");
+  check(finite(t.areaH) && t.areaH >= 0.2 && t.areaH <= 1, "training.areaH", "必须是 0.2–1");
   check(Number.isInteger(t.refreshDelayMs) && t.refreshDelayMs >= 0 && t.refreshDelayMs <= 300, "training.refreshDelayMs", "必须是 0–300 的整数");
   check(["custom", "casual", "standard", "competitive"].includes(t.preset), "training.preset", "未知难度预设");
   return issues;
@@ -138,10 +140,16 @@ export async function createConfigStore(src: ConfigSource, log: Logger = createL
     },
 
     async resetTraining() {
-      const defaults: RoundParams = { durationSec: 60, radiusPx: 16, areaW: 0.6, areaH: 0.6, refreshDelayMs: 0, preset: "standard" };
-      await src.saveTraining(defaults);
+      const defaults = defaultTraining();
+      try {
+        await src.saveTraining(defaults);
+      } catch (error) {
+        log.warn("config.reset_failed", { error: errorText(error) });
+        return [{ path: "$", message: "恢复默认参数失败，请检查本地存储" }];
+      }
       current = { ...current, training: defaults };
       emit();
+      return [];
     },
 
     exportJson() {

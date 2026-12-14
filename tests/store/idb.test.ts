@@ -104,4 +104,30 @@ describe("idb · logs", () => {
     expect(bytes((await logs.get("r1"))!)).toEqual([9]);
     expect(await logs.prune(0)).toBe(1);
   });
+
+  it("两个独立连接并发写时分配不同的 seq", async () => {
+    const factory = new IDBFactory();
+    const [dbA, dbB] = await Promise.all([openDb(factory), openDb(factory)]);
+    const a = createLogStore(dbA);
+    const b = createLogStore(dbB);
+    await Promise.all([
+      a.put("r1", new Uint8Array([1]).buffer),
+      b.put("r2", new Uint8Array([2]).buffer),
+    ]);
+    expect(await a.get("r1")).not.toBeNull();
+    expect(await a.get("r2")).not.toBeNull();
+    expect(await a.prune(1)).toBe(1);
+    expect(await a.get("r1")).toBeNull();
+    expect(await a.get("r2")).not.toBeNull();
+  });
+
+  it("独立连接并发 prune 时保留新写入的记录", async () => {
+    const factory = new IDBFactory();
+    const [dbA, dbB] = await Promise.all([openDb(factory), openDb(factory)]);
+    const a = createLogStore(dbA);
+    const b = createLogStore(dbB);
+    for (let i = 0; i < 3; i++) await a.put(`old${i}`, new Uint8Array([i]).buffer);
+    await Promise.all([b.put("new", new Uint8Array([9]).buffer), a.prune(2)]);
+    expect(await a.get("new")).not.toBeNull();
+  });
 });

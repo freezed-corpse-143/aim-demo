@@ -74,3 +74,37 @@ it("断写保留草稿；服务端返回错误哈希时不采用", async () => {
   store.upload = async () => ({ ...track, id: "a".repeat(64) });
   await expect(selection.persist()).rejects.toThrow(/不匹配/);
 });
+
+it("切换失败保留原曲，不自动重解码", async () => {
+  const tracks: MusicTrack[] = [];
+  let decodes = 0;
+  const store: MusicStore = {
+    async list() { return { location: "test", tracks: tracks.map(t => ({ ...t, analysis: null })) }; },
+    async audio() { return file; },
+    async upload() { tracks.push(track); return track; },
+    async remove() { tracks.length = 0; },
+    async beatmap() { return null; },
+    async saveBeatmap() {},
+  };
+  const selection = new MusicSelection(store, async () => file, async () => {
+    if (++decodes === 2) throw new Error("坏音频");
+  });
+  await selection.choose(track);
+  const other = { ...track, id: "b".repeat(64), displayName: "B.wav" };
+  await expect(selection.choose(other)).rejects.toThrow("坏音频");
+  expect(decodes).toBe(2);
+  expect(selection.id).toBe(ref);
+  expect(selection.name).toBe(track.displayName);
+});
+
+it("reloadCurrent 用保留的未保存文件恢复，不改选择也不重新取库", async () => {
+  const { selection, store } = setup();
+  let fetches = 0;
+  const audio = store.audio.bind(store);
+  store.audio = async (...args) => { fetches++; return audio(...args); };
+  await selection.importFile(file, "demo.wav");
+  const before = { id: selection.id, name: selection.name };
+  await selection.reloadCurrent();
+  expect(fetches).toBe(0);
+  expect({ id: selection.id, name: selection.name }).toEqual(before);
+});

@@ -50,6 +50,24 @@ describe("computeBehavior", () => {
     expect(stats?.pathPx).toBeCloseTo(200, 5);
   });
 
+  it("上一步低于反转速度时不计反转", () => {
+    const stats = logOf([
+      { t: 0, x: 0, y: 10 },
+      { t: 100, x: 1, y: 10 },
+      { t: 116, x: -5, y: 10 },
+    ]);
+    expect(stats?.reversals).toBe(0);
+  });
+
+  it("静止亚像素抖动后的快速反向不计反转", () => {
+    const stats = logOf([
+      { t: 0, x: 10, y: 10 },
+      { t: 16, x: 10.125, y: 10 },
+      { t: 32, x: 0, y: 10 },
+    ]);
+    expect(stats?.reversals).toBe(0);
+  });
+
   it("有目标时统计平均距靶", () => {
     const stats = logOf([
       { t: 0, x: 80, y: 60, tx: 0, ty: 0 },

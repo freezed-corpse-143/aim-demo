@@ -4,9 +4,10 @@
  * 换用 ESLint 的当口是 typescript-eslint 支持 TS 7 之后，规则可以照抄下面的表。
  */
 import { readdir, readFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
 /** 每层允许的相对目录；`ui` 只出 VNode，`model` 不碰平台。 */
 const RULES = {
@@ -15,11 +16,21 @@ const RULES = {
   store: { forbid: ["ui", "app", "main.ts"] },
 };
 
-const PLATFORM = /\b(?:window\.|document\.|localStorage\.|sessionStorage\.|indexedDB\.|new\s+Worker|new\s+AudioContext|requestAnimationFrame\()/;
+const PLATFORM = /\b(?:window\.|document\.|localStorage\.|sessionStorage\.|indexedDB\.|new\s+Worker|new\s+AudioContext|requestAnimationFrame\()|globalThis\.fetch\s*\(|(?<!\.)\bfetch\s*\(/;
+/** import/export 的模块说明符；[^;]* 跨行，覆盖多行 import 与 export ... from。 */
+const IMPORT = /(?:^|[\n;])\s*(?:import|export)\s+(?:[^;]*?\sfrom\s+)?["']([^"']+)["']/g;
+const REQUIRE = /require\(\s*["']([^"']+)["']\s*\)/g;
 /** 错误提示走页面提示区，不用阻塞弹窗；控制台只允许 logger 落地。 */
 const ALERT = /\balert\(/;
 const CONSOLE = /\bconsole\.(?:log|warn|error|info|debug)\(/;
 const CONSOLE_OWNER = "app/logger.ts";
+
+/** 只在报错时数换行，避免每个 import 都切一次全文前缀。 */
+function lineAt(src, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) if (src.charCodeAt(i) === 10) line++;
+  return line;
+}
 
 async function files(dir) {
   const out = [];
@@ -37,18 +48,30 @@ for (const path of await files(join(root, "src"))) {
   const rel = relative(join(root, "src"), path).split("\\").join("/");
   const layer = rel.split("/")[0];
   const rule = layers.has(layer) ? RULES[layer] : null;
-  const lines = (await readFile(path, "utf8")).split("\n");
+  const src = await readFile(path, "utf8");
+  const lines = src.split("\n");
+
+  if (rule) {
+    for (const m of src.matchAll(IMPORT)) {
+      const spec = m[1];
+      if (!spec.startsWith(".")) continue;
+      const target = join(dirname(rel), spec).split("\\").join("/");
+      const hit = rule.forbid.find((name) => target === name || target.startsWith(`${name}/`));
+      if (!hit) continue;
+      const keyword = m.index + m[0].search(/\b(?:import|export)\b/);
+      problems.push(`${rel}:${lineAt(src, keyword)} 跨层 import：${layer} → ${hit}（${spec}）`);
+    }
+    for (const m of src.matchAll(REQUIRE)) {
+      const spec = m[1];
+      if (!spec.startsWith(".")) continue;
+      const target = join(dirname(rel), spec).split("\\").join("/");
+      const hit = rule.forbid.find((name) => target === name || target.startsWith(`${name}/`));
+      if (hit) problems.push(`${rel}:${lineAt(src, m.index)} 跨层 import：${layer} → ${hit}（${spec}）`);
+    }
+  }
 
   lines.forEach((line, index) => {
     const at = `${layer}/${rel.slice(layer.length + 1)}:${index + 1}`;
-    const specifier = line.match(/^\s*(?:import|export)[^'"]*from\s+['"]([^'"]+)['"]/)?.[1]
-      ?? line.match(/require\(['"]([^'"]+)['"]\)/)?.[1];
-    if (rule && specifier) {
-      const target = specifier.replace(/^\.\.\//, "").replace(/^\.\//, "");
-      if (!specifier.startsWith(".")) return;
-      const hit = rule.forbid.find((name) => target === name || target.startsWith(`${name}/`));
-      if (hit) problems.push(`${at} 跨层 import：${layer} → ${hit}（${specifier}）`);
-    }
     if (layer === "model" && PLATFORM.test(line) && !/^\s*(\*|\/\/)/.test(line)) {
       problems.push(`${at} model 使用平台 API：${line.trim().slice(0, 80)}`);
     }

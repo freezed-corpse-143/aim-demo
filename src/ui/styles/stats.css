@@ -13,17 +13,19 @@
 }
 
 /*
- * viewBox 固定为 320×120，但宽度铺满卡片、限高约 280px。
- * 字号/圆点/线宽按约 2.1–2.4 倍缩放反推，渲染后约 10–11px、8px 直径、2px 线。
- * 窄屏保底 680px 宽并横向滚动，避免文字和圆点被压缩。
+ * viewBox 固定为 320×120。宽度优先铺满卡片；当高度会超过 clamp(240px, 50vh, 520px)
+ * 时，由该高度上限反推最大宽度并居中，避免「按高度缩放后两侧留白」。
+ * 窄屏仍保底 680px 宽并横向滚动；字号/圆点/线宽按约 2.1–2.4 倍缩放反推。
  */
 .stats-trend {
+  --stats-max-h: clamp(240px, 50vh, 520px);
   display: block;
   width: 100%;
   min-width: 680px;
+  max-width: calc(var(--stats-max-h) * 320 / 120);
   height: auto;
-  max-height: 280px;
   margin-top: var(--space-3);
+  margin-inline: auto;
 }
 
 .stats-trend .trend-axis {

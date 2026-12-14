@@ -94,6 +94,24 @@ describe("computeStats", () => {
     expect(summarize([old]).accuracy).toBeNull();
   });
 
+  it("interval/music 旧局缺 misses 时不伪造准确率", () => {
+    for (const mode of ["interval", "music"] as const) {
+      const old = makeRound({
+        spawner: { ...spawner, timing: { ...spawner.timing, mode } },
+        clicks: 4,
+        hits: [{ x: 0.5, y: 0.5, rt: 200 }],
+      });
+      expect(computeStats(old).accuracy).toBeNull();
+      expect(summarize([old]).accuracy).toBeNull();
+    }
+  });
+
+  it("afterHit 旧局缺 misses 且无到期漏球靶时可补 0", () => {
+    const old = makeRound({ clicks: 4, hits: [{ x: 0.5, y: 0.5, rt: 200 }] });
+    expect(computeStats(old).accuracy).toBe(0.25);
+    expect(summarize([old]).accuracy).toBe(0.25);
+  });
+
   it("常规统计：accuracy、avg/min/max、empty", () => {
     const s = computeStats(
       makeRound({

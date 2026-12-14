@@ -1,7 +1,7 @@
 import type { BeatMap, MusicRef, MusicTimebase, MusicTrack } from "./types";
 
 /** 分析算法版本；缓存只在版本与解码基准都一致时复用。 */
-export const ANALYZER_VERSION = "stft-1";
+export const ANALYZER_VERSION = "stft-2";
 
 const HASH = /^[0-9a-f]{64}$/;
 const LEGACY_ID = /^music_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

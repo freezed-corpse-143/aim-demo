@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createMusicStore } from "../../src/store/music-library";
+import { ANALYZER_VERSION } from "../../src/model/music-library";
 import type { BeatMap } from "../../src/model/types";
 
 const signal = new AbortController().signal;
@@ -36,7 +37,7 @@ it("区分空库、离线、损坏摘要和缺曲", async () => {
 });
 
 it("拍谱缓存只在算法版本一致时采用，404 视为未分析", async () => {
-  const map: BeatMap = { schemaVersion: 1, trackId: track.id, analyzerVersion: "stft-1",
+  const map: BeatMap = { schemaVersion: 1, trackId: track.id, analyzerVersion: ANALYZER_VERSION,
     timebase: { origin: "pcm-start", sampleRate: 48000, frames: 48000 },
     segments: [{ startMs: 0, endMs: 1000, bpm: 120, anchorIndex: 0,
       beats: [{ index: 0, timeMs: 10, strength: 1, confidence: 1 }] }] };
@@ -50,7 +51,8 @@ it("拍谱缓存只在算法版本一致时采用，404 视为未分析", async 
     return Response.json(body, { status });
   });
   expect(await api(map).beatmap(track.id, signal)).toEqual(map);
-  expect(await api({ ...map, analyzerVersion: "old" }).beatmap(track.id, signal)).toBeNull();
+  // 升级到 stft-2 后，旧版拍谱必须视为未命中，触发重算。
+  expect(await api({ ...map, analyzerVersion: "stft-1" }).beatmap(track.id, signal)).toBeNull();
   expect(await api({ code: "not_found" }, 404).beatmap(track.id, signal)).toBeNull();
   await api(map).saveBeatmap(track.id, map, signal);
 });

@@ -42,7 +42,8 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 |---|---|---|---|
 | Header（品牌 + 导航） | 全部外壳页（设置除外） | `index.html` `.app-nav` | 唯一全局头部；设置页隐藏它，由 `settings.ts` 输出独立 header（标题 + 返回首页）。配置导入导出在「数据与关于」 |
 | 主按钮 / 次按钮 | Home/Setup/Paused/Result | `.btn`、`.btn--primary` | 每屏最多一个主按钮 |
-| 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 拖动即生效，Settings 随分区草稿保存 |
+| 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 松手后生效，Settings 随分区草稿保存 |
+| 训练预览 | Setup | `.preview` + 数据驱动 CSS 变量 | 靶点直径取 `radiusPx × 2`，虚线框取 `areaWPct / areaHPct`；松手保存后随参数重绘 |
 | 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 的通道增益上限，默认 50%；100% 仍比背景音乐通道低约 9 dB。无音乐时按主音量独立播放，不压低音乐；为 0 时提示「命中音已静音」 |
 | 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |

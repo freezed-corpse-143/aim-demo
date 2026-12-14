@@ -18,6 +18,8 @@ export interface ResultModel {
   hits?: { x: number; y: number }[];
   /** 当局面板尺寸，用于还原命中区域的长宽比。 */
   area?: { w: number; h: number };
+  /** 成绩未写入历史时的页面提示（主动关闭时不传）。 */
+  historyNotice?: string;
 }
 
 const pct = (value: number | null): string => {
@@ -39,6 +41,8 @@ function stat(label: string, value: string): VNode {
 
 export function resultScreen(m: ResultModel): VNode {
   const s = m.stats;
+  const areaW = m.area?.w || 1600;
+  const areaH = m.area?.h || 1000;
 
   return h(
     "section",
@@ -53,6 +57,9 @@ export function resultScreen(m: ResultModel): VNode {
         `${m.durationSec} 秒 · 球半径 ${m.radiusPx} px · ${m.presetLabel} · ${m.startedAtLabel}`,
       ),
     ),
+    ...(m.historyNotice
+      ? [h("p", { class: "note", role: "status", "data-hook": "history-notice" }, m.historyNotice)]
+      : []),
     h(
       "div",
       { class: "result-summary" },
@@ -108,15 +115,16 @@ export function resultScreen(m: ResultModel): VNode {
         ? [
             h("svg", {
               class: "hitmap", role: "img",
-              viewBox: `0 0 ${m.area?.w || 1600} ${m.area?.h || 1000}`,
+              viewBox: `0 0 ${areaW} ${areaH}`,
+              style: `--hitmap-w:${areaW};--hitmap-h:${areaH}`,
               "aria-label": `命中位置分布，共 ${m.hits.length} 次命中`,
               "data-hook": "hitmap", "data-hits": String(m.hits.length),
             },
-            h("rect", { class: "hitmap__area", x: 0, y: 0, width: m.area?.w || 1600, height: m.area?.h || 1000 }),
+            h("rect", { class: "hitmap__area", x: 0, y: 0, width: areaW, height: areaH }),
             ...m.hits.map((hit) => h("circle", {
               class: "hitmap__hit",
-              cx: (hit.x * (m.area?.w || 1600)).toFixed(1),
-              cy: (hit.y * (m.area?.h || 1000)).toFixed(1),
+              cx: (hit.x * areaW).toFixed(1),
+              cy: (hit.y * areaH).toFixed(1),
               r: m.area && m.area.w < 900 ? 4 : 6,
             }))),
             h("p", { class: "note" }, m.hits.length ? "每点一次命中；越密的地方命中越集中。" : "本局没有命中。"),

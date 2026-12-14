@@ -42,9 +42,10 @@ const pct = (value: number | null): string => {
 
 const ms = (value: number | null): string => (value == null ? "—" : `${Math.round(value)} ms`);
 
+/** 单位是百分点，列头已标注；格内不再追加 %。 */
 const delta = (value: number | null | undefined): string => {
   if (value == null) return "—";
-  return `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
+  return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 };
 
 function trend(rounds: StatsRoundRow[]): VNode {
@@ -119,7 +120,7 @@ function trend(rounds: StatsRoundRow[]): VNode {
 
 export function statsScreen(m: StatsModel): VNode {
   const hasRounds = m.rounds.length > 0;
-  const columns = ["时间", "模式", "时长", "半径", "命中", "点击", "准确率", "平均反应", "合拍率", "较上局"];
+  const columns = ["时间", "模式", "时长", "半径", "命中", "点击", "准确率", "平均反应", "合拍率", "较上局（百分点）"];
 
   return h(
     "section",

@@ -50,11 +50,14 @@
 }
 
 .hitmap {
+  /* 以高度上限反推最大宽度：宽屏尽量铺满卡片，同时保持画布纵横比。 */
+  --hitmap-max-h: clamp(240px, 50vh, 520px);
   display: block;
   width: 100%;
+  max-width: calc(var(--hitmap-max-h) * var(--hitmap-w, 1600) / var(--hitmap-h, 1000));
   height: auto;
-  max-height: clamp(200px, 28vh, 320px);
   margin-top: var(--space-3);
+  margin-inline: auto;
 }
 
 .hitmap__area {

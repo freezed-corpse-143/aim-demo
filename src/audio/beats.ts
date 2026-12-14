@@ -22,7 +22,7 @@ const WEIGHTS = [1, 0.8, 0.45];
 const MIN_BEATS = 8;
 const MIN_SLOT_RATE = 0.5;
 
-function fft(re: Float64Array, im: Float64Array, cos: Float64Array, sin: Float64Array, bits: Uint8Array) {
+function fft(re: Float64Array, im: Float64Array, cos: Float64Array, sin: Float64Array, bits: Uint16Array) {
   const n = re.length;
   for (let i = 0; i < n; i++) {
     const j = bits[i];
@@ -61,7 +61,7 @@ export class BeatAnalyzer {
   private readonly window: Float64Array;
   private readonly cos: Float64Array;
   private readonly sin: Float64Array;
-  private readonly bits: Uint8Array;
+  private readonly bits: Uint16Array;
   private readonly re: Float64Array;
   private readonly im: Float64Array;
   private readonly previous: Float64Array;
@@ -83,7 +83,7 @@ export class BeatAnalyzer {
       this.cos[i] = Math.cos(2 * Math.PI * i / this.size);
       this.sin[i] = Math.sin(2 * Math.PI * i / this.size);
     }
-    this.bits = new Uint8Array(this.size);
+    this.bits = new Uint16Array(this.size);
     const log = Math.log2(this.size);
     for (let i = 0; i < this.size; i++) {
       let value = 0;
@@ -197,11 +197,10 @@ export class BeatAnalyzer {
     const solid = segments.filter(segment => segment.beats.length >= 4);
     if (!solid.length || accepted < MIN_BEATS) return { bpm: 0, segments: [] };
     // 段尾对齐下一段起点，最后一段到曲末；空档留给排程停靶。
+    // 段内可能缺槽，按拍数估长度会短于末拍，isBeatMap 要求 beat < endMs，故取下一段起点。
     solid.forEach((segment, i) => {
       const next = solid[i + 1];
-      segment.endMs = next ? segment.startMs + Math.round(segment.beats.length * period * hopMs)
-        : Math.round(durationMs);
-      if (segment.endMs <= segment.startMs) segment.endMs = segment.startMs + Math.round(period * hopMs);
+      segment.endMs = next ? next.startMs : Math.round(durationMs);
     });
     return { bpm: Round(bpm), segments: solid };
   }

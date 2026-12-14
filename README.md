@@ -12,6 +12,8 @@
 
 ## 快速开始
 
+运行要求：Node.js ≥ 22.18（`package.json` 的 `engines`）；`node server/launch.ts` 直接执行 TypeScript，依赖 Node 原生类型剥离，无需先构建。
+
 ```bash
 bun install
 node server/launch.ts                  # http://localhost:5173/（页面 + 本机曲库）

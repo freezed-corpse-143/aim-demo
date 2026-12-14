@@ -10,6 +10,19 @@ import { LibraryError, openLibrary, type DiskLibrary } from "./library.ts";
 const TRACKS = "/api/music/tracks";
 const MIME = { mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg" };
 
+/**
+ * 诊断只写固定的操作类别与错误码：原始 message/stack 可能带库路径或请求细节，一律不外泄。
+ * LibraryError 里 5xx/507 这类服务端失败同样记一笔，便于定位。
+ */
+function failed(req: IncomingMessage, res: ServerResponse, error: unknown) {
+  const known = error instanceof LibraryError ? error : new LibraryError("io", 500);
+  if (known.status >= 500) {
+    const operation = req.method === "GET" || req.method === "HEAD" ? "读取" : "写入";
+    process.stderr.write(`曲库${operation}失败：${known.code}（${known.status}）\n`);
+  }
+  json(res, known.status, { code: known.code });
+}
+
 async function route(req: IncomingMessage, res: ServerResponse, library: DiskLibrary) {
   const { method, url } = req;
   if (url === TRACKS && method === "GET") return json(res, 200, await library.list());
@@ -81,10 +94,7 @@ async function serve(root: string, stopped: Promise<void>, test = false) {
   const server = createServer((req, res) => {
     if (req.headersDistinct.host?.length !== 1 || req.headers.host !== `127.0.0.1:${req.socket.localPort}`
       || req.headers["x-music-proxy"] !== secret) return json(res, 403, { code: "forbidden" });
-    route(req, res, library).catch(error => {
-      if (error instanceof LibraryError) json(res, error.status, { code: error.code });
-      else json(res, 500, { code: "io" });
-    });
+    route(req, res, library).catch(error => failed(req, res, error));
   });
   try {
     const port = await listen(server, 0);

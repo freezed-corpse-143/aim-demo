@@ -17,7 +17,7 @@ erDiagram
 | 实体 | 数量级 | 存储 |
 |---|---|---|
 | `Settings` | 1 条 | 单键 |
-| `Round` | ≤ 200 条（封顶） | 数组 |
+| `Round` | ≤ 200 条（封顶） | 逐条键 + 旧数组兼容读 |
 | `Hit` | 每局 ~40–120 条 | 内嵌于 Round |
 | `TargetSpec` | 每局 1–8 种 | 内嵌于 `Round.spawner.targets` |
 | `Meta` | 1 条 | 单键 |
@@ -74,7 +74,7 @@ interface Round {
   id: string;            // `${epochMs}-${4位随机base36}`，例 "1765475400000-1a2b"
   schemaVersion: 1;
   mode: Mode;
-  startedAt: string;     // ISO 8601 UTC，例 "2026-12-11T20:31:00.000Z"
+  startedAt: string;     // 实际开局墙钟：倒计时结束进入 playing 的首帧；暂停/恢复不变，重开本局重取
   durationMs: number;    // 实际测得单局时长（可与 params 不同，如卡顿）
   params: RoundParams;
   canvas: { w: number; h: number; dpr: number };
@@ -131,12 +131,17 @@ interface Meta {
 |---|---|
 | `aim:v0:settings` | `Settings` |
 | `aim:v0:training` | `RoundParams`（上次训练参数，Setup 与 Home 共用） |
-| `aim:v0:rounds` | `Round[]`，新局在前，封顶 200 条 |
+| `aim:v0:rounds` | 旧版 `Round[]`，只读兼容；不再写入 |
+| `aim:v0:rounds:<id>` | `{ order: number, value: Round }`；同 id 覆盖旧数组同名项，逻辑上封顶 200 条 |
 | `aim:v0:meta` | `Meta` |
-| `aim:v0:crosshairs` | `CrosshairPreset[]` |
-| `aim:v0:spawners` | `SpawnerConfig[]` |
-| `aim:v0:hitfx` | `HitFx[]` |
-| `aim:v0:hitsounds` | `HitSoundPack[]`（素材本体在 IndexedDB `assets`，元数据不单独存） |
+| `aim:v0:crosshairs` | 旧版 `CrosshairPreset[]`，只读兼容 |
+| `aim:v0:crosshairs:<id>` | `{ order: number, value: CrosshairPreset }` |
+| `aim:v0:spawners` | 旧版 `SpawnerConfig[]`，只读兼容 |
+| `aim:v0:spawners:<id>` | `{ order: number, value: SpawnerConfig }` |
+| `aim:v0:hitfx` | 旧版 `HitFx[]`，只读兼容 |
+| `aim:v0:hitfx:<id>` | `{ order: number, value: HitFx }` |
+| `aim:v0:hitsounds` | 旧版 `HitSoundPack[]`，只读兼容 |
+| `aim:v0:hitsounds:<id>` | `{ order: number, value: HitSoundPack }`（素材本体在 IndexedDB `assets`，元数据不单独存） |
 | `aim:v0:voicepacks` | `VoicePack[]`（预留，未实装） |
 
 `IndexedDB`（二进制，见 [`runtime-model.md`](runtime-model.md)）：
@@ -148,15 +153,19 @@ interface Meta {
 
 理由：≤ 200 局 × ~3 KB ≈ 600 KB，远小于 5 MB 配额；同步读写，无异步状态机。
 
-容量上限：写入新局时若超过 200 条，从尾部（最旧）丢弃；`durationMs` 未完成的局不写入。
+已实装的集合键统一为「集合键 + `:` + id」（`voicepacks` 仍为预留数组）。每条记录为 `{ order: number, value: T }`；`order` 由存储层生成，仅供稳定排序与淘汰，调用方只依赖 `list()`，不依赖数值方向或 `localStorage` 键枚举顺序。
 
-> // ponytail: 单键数组 + 封顶 200。升级信号：需要分页/超过 5 MB/多设备同步时换 IndexedDB（`rounds` 表 + `startedAt` 索引）。
+旧数组键只参与读取合并：同 id 的逐条 `value` 覆盖旧数组项；删除或淘汰**旧数组来源**的 id 时写入 JSON `null` 墓碑，避免旧数组项重新出现。清空历史删除旧 `aim:v0:rounds` 键及所有 `aim:v0:rounds:` 前缀键。
+
+容量上限：写入新局时若超过 200 条，按 `list()` 定义的顺序淘汰最旧一端；旧数组来源的 id 用 JSON `null` 墓碑删除，`durationMs` 未完成的局不写入。
+
+> // 逐条键 + 旧数组只读兼容；封顶 200。升级信号：需要分页/超过 5 MB/多设备同步时换 IndexedDB（`rounds` 表 + `startedAt` 索引）。
 
 ### 3.1 M18 曲目与拍谱（共享契约）
 
 [共享类型](../../src/model/types.ts)定义 `MusicRef`、`MusicTrack`、`MusicLibrary`、`MusicTimebase`、`BeatMap` 和 `RhythmSnapshot`。[纯校验](../../src/model/music-library.ts)只判断引用和数据是否合法，不访问磁盘或改变已保存的配置。服务接入时另验原始媒体；合法摘要不能证明文件可解码。
 
-现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。继续复用字段，不把播放器、路径或文件字节放入设置。
+现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。自动提前量只取 80–3000 ms 的有效反应时间，均值再钳制到 80–1000 ms；手动值原样使用。继续复用字段，不把播放器、路径或文件字节放入设置。
 
 移动轨迹也属于 `preferences`：`trail` 为开关，`trailMode` 为 `hit | length | time`（每次命中重起笔 / 固定累计路径 / 固定局内时长），`trailLengthPx` 为 1–10000 整数，`trailLengthMs` 为 50–5000 整数；两项始终校验，未启用的策略也不能保存非法值。
 
@@ -197,10 +206,10 @@ interface Meta {
 2. `hits[i].rt` 为整数且 `0 < rt ≤ 60000`
 3. `0 ≤ hits.length ≤ clicks`；`misses` 有值时为非负整数
 4. `durationMs > 0` 且 `durationMs ≤ (params.durationSec + 5) * 1000`
-5. `startedAt` 可被 `Date.parse` 解析；`id` 以 `startedAt` 的毫秒数开头
+5. `startedAt` 为实际开局时刻且可被 `Date.parse` 解析；`id` 以 `startedAt` 的毫秒数开头
 6. `params` 各字段落在第 2 节区间内
 7. `hits[]` 保持发生顺序；有 `tMs` 时按局内时间戳非递减，`rt` 是每个目标独立计算的反应时间，不要求单调
-8. 同一 `id` 在 `rounds[]` 中唯一
+8. 同一 `id` 在合并后的 `rounds` 逻辑集合中唯一（逐条键覆盖旧数组）
 9. `spawner.targets` 非空、`id` 两两不同、`weight > 0`、`lifetimeMs >= armedMs`
 10. `hits[i].targetSpecId` 若存在，必须能在 `spawner.targets[].id` 中找到
 
@@ -298,7 +307,7 @@ stateDiagram-v2
 
 | 方案 | 否决理由 |
 |---|---|
-| 每局一个 key（`aim:v0:round/<id>`） | 列表页要扫全部 key，还要维护索引键，比单数组复杂 |
+| 只保留整数组键、不做逐条键 | 双标签整数组读改写会互相覆盖；逐条键配合旧数组只读合并可避免 |
 | 把准确率/平均反应**存进** Round | 与 `hits[]` 双写，一旦口径变更产生静默不一致 |
 | `hits[]` 存绝对像素坐标 | 换分辨率/窗口尺寸后热图失真；归一化坐标 + `canvas` 快照可还原 |
 | 存每球出现/命中的绝对时间戳 | 多两倍存储，v0 只需要相对 `rt`；需要时间轴回放时再加 |

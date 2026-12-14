@@ -12,7 +12,7 @@ function configWith(issues: ValidationIssue[], onImport?: (text: string) => void
     updateSettings: unused,
     updateTraining: unused,
     saveSection: unused,
-    resetTraining: async () => {},
+    resetTraining: async () => [],
     exportJson: () => "{}",
     importJson: async (text) => {
       onImport?.(text);

@@ -12,6 +12,10 @@
   font-size: var(--font-base);
 }
 
+.setup-message {
+  color: var(--danger);
+}
+
 .setup-grid {
   display: grid;
   grid-template-columns: minmax(0, 760fr) minmax(0, 512fr);
@@ -42,12 +46,24 @@
   background: var(--preview);
 }
 
+/* 生成区域与靶点按当前半径、区域占比绘制；数值由 setup.ts 写入 CSS 变量。 */
+.preview__area {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--preview-area-w, 60%);
+  height: var(--preview-area-h, 60%);
+  transform: translate(-50%, -50%);
+  border: 1px dashed color-mix(in srgb, var(--preview-muted) 55%, transparent);
+  pointer-events: none;
+}
+
 .preview__ball {
   position: absolute;
-  top: 32%;
-  left: 32%;
-  width: 32px;
-  height: 32px;
+  top: 8%;
+  left: 8%;
+  width: var(--preview-diameter, 32px);
+  height: var(--preview-diameter, 32px);
   border-radius: 50%;
   background: var(--preview-ink);
 }

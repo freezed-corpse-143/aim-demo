@@ -82,3 +82,21 @@ describe("buildSessionSetup", () => {
     expect(result.config.rhythm).toBeUndefined();
   });
 });
+
+it("自动提前量钳制异常历史均值；手动值不受影响", () => {
+  const high = buildSessionSetup(input(
+    { personalLeadMs: 5000, beats: [1000] },
+    { mode: "music", leadMs: 0, musicId: `library:${TRACK}` },
+  ));
+  expect(high.ok && high.config.spawner.timing.initialLeadMs).toBe(1000);
+  const invalid = buildSessionSetup(input(
+    { personalLeadMs: Number.NaN, beats: [1000] },
+    { mode: "music", leadMs: 0, musicId: `library:${TRACK}` },
+  ));
+  expect(invalid.ok && invalid.config.spawner.timing.initialLeadMs).toBeUndefined();
+  const manual = buildSessionSetup(input(
+    { personalLeadMs: 5000, beats: [1000] },
+    { mode: "music", leadMs: 350, musicId: `library:${TRACK}` },
+  ));
+  expect(manual.ok && manual.config.spawner.timing.leadMs).toBe(350);
+});
