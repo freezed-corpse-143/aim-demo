@@ -43,7 +43,7 @@ interface Settings {
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
   audio: {
     masterVolume: number;   // 0 – 1
-    hitVolume: number;      // 0 – 1，命中音相对音乐通道 −9 dB 轻提示上限内的百分比
+    hitVolume: number;      // 0 – 1，命中音量（界面 0–100% 线性缩放）；回声与回退音效包上限不同，见运行时模型 §6
     muted: boolean;         // 总静音
     hitMuted: boolean;      // 只关命中音
     musicMuted: boolean;    // 只关背景音乐
@@ -52,7 +52,7 @@ interface Settings {
 }
 
 interface RoundParams {
-  durationSec: number;   // 10 – 300，整数
+  durationSec: number;   // 训练设置 10–300 整数；Round 快照可为 1–900 整数（非 fixed 取整曲向上取整秒）
   radiusPx: number;      // 8 – 40，整数
   areaW: number;         // 0.2 – 1.0，生成区域宽占画布比例
   areaH: number;         // 0.2 – 1.0
@@ -75,7 +75,7 @@ interface Round {
   schemaVersion: 1;
   mode: Mode;
   startedAt: string;     // 实际开局墙钟：倒计时结束进入 playing 的首帧；暂停/恢复不变，重开本局重取
-  durationMs: number;    // 实际测得单局时长（可与 params 不同，如卡顿）
+  durationMs: number;    // 实际测得单局时长；非 fixed 音乐策略的轮次目标为精确整曲时长（可与 params 取整秒不同）
   params: RoundParams;
   canvas: { w: number; h: number; dpr: number };
   input: { sensitivity: number; dpi: number; yawPerCountDeg: number };  // 开局瞬间的快照
@@ -168,6 +168,8 @@ interface Meta {
 现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。自动提前量只取 80–3000 ms 的有效反应时间，均值再钳制到 80–1000 ms；手动值原样使用。继续复用字段，不把播放器、路径或文件字节放入设置。
 
 移动轨迹也属于 `preferences`：`trail` 为开关，`trailMode` 为 `hit | length | time`（每次命中重起笔 / 固定累计路径 / 固定局内时长），`trailLengthPx` 为 1–10000 整数，`trailLengthMs` 为 50–5000 整数；两项始终校验，未启用的策略也不能保存非法值。
+
+进行策略也属于 `preferences`：`playPolicy` 为 `fixed | rounds | endless-single | endless-list`，默认 `fixed`；`playRounds` 为 1–50 整数，默认 3（仅 `rounds` 使用）。`durationSec` 仍属训练参数，为 10–300 整数，默认 60，仅 `fixed` 使用/显示；非 `fixed` 策略隐藏并忽略它，按当前曲目完整时长开局（`Round.durationMs` 精确 ms，`params.durationSec` 向上取整 1–900 秒，`validateRound` 接受 1–900，`migrateParams` 保留旧值；无尽列表每首用自身时长）。保存时非 `fixed` 策略要求已保存背景音乐 `musicId` 非空；`endless-list` 还要求本机曲库非空。
 
 | 数据 | 归属与最小字段 | 约束 |
 |---|---|---|

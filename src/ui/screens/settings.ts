@@ -22,11 +22,12 @@ export interface SettingsModel {
   conflict?: boolean;
 }
 
-const names = ['输入','准星','背景','靶点','生成策略','音效','数据与关于'];
+const names = ['输入','准星','背景','靶点','生成策略','音效','进行','数据与关于'];
 const subtitles = [
   '调整鼠标移动方式，校准后可跨设备比较训练表现。', '调整训练中的实际尺寸，右侧预览会同步更新。',
   '选择训练画布和背景音乐。音乐也可用于节奏训练。', '在训练背景上查看靶点，半径与训练准备页同步。',
-  '让命中落在鼓点上。系统会根据你的平均命中耗时提前出靶。', '调整命中反馈。背景音乐可在「背景」分区单独设置。',
+  '让命中落在鼓点上。系统会根据你的平均命中耗时提前出靶。', '播放背景音乐时，命中会产生短回声。没有配乐或音乐静音时，使用所选命中音。',
+  '设置单局时长、连续局数与背景音乐循环策略。',
   '管理本地配置和训练记录。清空数据需要单独确认。',
 ];
 const icons = [
@@ -35,6 +36,7 @@ const icons = [
   'M2 4H22V20H2Z M2 17L8 11L13 16L17 12L22 17 M17 8A1 1 0 1 1 15 8A1 1 0 1 1 17 8Z',
   'M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12 M12 12H12.1',
   'M1 13H6L9 4L14 20L17 10L19 13H23', 'M2 9H7L12 5V19L7 15H2Z M16 8Q20 12 16 16 M19 4Q26 12 19 20',
+  'M12 2A10 10 0 1 1 2 12 M12 6V12L16 14 M20 4V9H15',
   'M3 6C3 1 21 1 21 6C21 11 3 11 3 6V18C3 23 21 23 21 18V6 M3 12C3 17 21 17 21 12',
 ];
 const action = (label: string, id: string, disabled = false) => h('button', { type:'button', 'data-action':id, disabled }, label);
@@ -189,8 +191,33 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
       preview('命中音试听',h('canvas',{'data-hook':'sample-wave','aria-label':'命中音波形'}),
         h('div',{class:'pref-sounds'},...[0,1,2,3,4].map(i=>h('button',{'data-action':'preview-sound','data-index':i},`▶ 0${i+1}`))),
         h('span',{'data-hud':'audio'},m.audioNotice)),
-      note('五段循环','命中后依次播放，空枪不推进。','文件名需含 Kill 1 至 Kill 5，单文件 ≤ 3 MB。',
-        '命中音量是通道增益上限：100% 也仅为背景音乐通道的 −9 dB；无音乐时按主音量独立播放，不压低音乐。')];
+      note('命中音试听与音量','试听只播放所选音效。五段音效按命中顺序循环，空枪不推进。',
+        '文件名需含 Kill 1 至 Kill 5，单文件 ≤ 3 MB。',
+        '命中音量也控制回声。回声从最近可用拍点中选起音，弱音会适当增强。')];
+    case 6: {
+      const summary = p.playPolicy === 'fixed' ? `固定时间 · ${t.durationSec} 秒`
+        : p.playPolicy === 'rounds' ? `同曲 ${p.playRounds} 局 · 每局整曲时长`
+        : p.playPolicy === 'endless-single' ? `单曲循环 · 每局整曲时长`
+        : `列表循环 · 每局各自曲目时长`;
+      return [[
+        select('进行策略','playPolicy',p.playPolicy,[
+          ['fixed','固定时间（单局，可调时长）'],
+          ['rounds','x 局同一背景音乐'],
+          ['endless-single','一直单曲循环同一背景音乐（等待退出）'],
+          ['endless-list','一直列表循环背景音乐'],
+        ]),
+        ...(p.playPolicy === 'fixed' ? [number('单局时长 (s)','durationSec',t.durationSec,10,300,true)] : []),
+        ...(p.playPolicy === 'rounds' ? [number('同曲局数 x','playRounds',p.playRounds,1,50,true)] : []),
+      ], h('div', { class: 'pref-preview' }, h('strong', {}, summary),
+        h('div', {}, p.musicId ? `背景音乐：${p.musicName}` : '未选择背景音乐')),
+        note('进行策略说明',
+          '固定时间：按单局时长完成一局后结算。',
+          'x 局同一背景音乐：同一首背景音乐连续完成 x 局后结算。',
+          '一直单曲循环：同一首背景音乐无限连打，按 Esc → 退出本局结束。',
+          '一直列表循环：按本机曲库顺序逐局轮换背景音乐并循环，按 Esc → 退出本局结束。',
+          '非固定策略不使用固定训练时长：每局按当前音乐文件完整时长（列表循环按每首曲目自身时长）。',
+          '非固定策略需先在「背景」中选择并保存背景音乐；保存的修改在下次会话生效。')];
+    }
     default:return [[toggle('保存训练历史','saveHistory',p.saveHistory),toggle('记录鼠标轨迹','logSampleHz',s.logSampleHz!==0),
       row('导出本地配置',action('导出配置','config-export')),row('从文件导入配置',action('导入配置','config-import')),row('清空全部数据',action('清空数据','clear'))],
       preview('本地存储',h('em',{},`${m.storedRounds} 局`),h('div',{},`历史记录占用 ${m.historyKb} KB`),

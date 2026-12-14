@@ -107,6 +107,8 @@ export interface BeatStats {
   absP90Ms: number | null;
 }
 
+export type PlayPolicy = "fixed" | "rounds" | "endless-single" | "endless-list";
+
 export interface Preferences {
   rawInput: boolean;
   background: string;
@@ -134,6 +136,10 @@ export interface Preferences {
   aliveMs: number;
   aliveLimit: number;
   position: "uniform" | "center";
+  /** 进行策略：fixed=单局 training.durationSec；rounds=同曲 x 局后结算；endless-single=同曲无限至退出；endless-list=无限按库顺序轮换。 */
+  playPolicy: PlayPolicy;
+  /** rounds 策略下的同曲局数 x（1–50）。 */
+  playRounds: number;
   saveHistory: boolean;
 }
 
@@ -757,6 +763,8 @@ export interface SessionDeps {
   inputHz?: () => number;
   /** 采样状态位：bit1 失焦、bit2 按下 */
   flags?: () => number;
+  /** 成功命中时触发命中音并返回诊断；索引从 0 起，与日志是否开启无关 */
+  onHitAudio?: (index: number) => LogEvent["meta"];
 }
 
 /* ------------------------------------------------------------------ UI */

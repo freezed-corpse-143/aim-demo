@@ -1,6 +1,7 @@
 /** 最小命中音总线：懒创建 AudioContext，内置合成 click。模块顶层不访问 window。 */
 
 import { createVoiceLimiter } from "./limiter";
+import type { LogEvent } from "../model/types";
 
 export type AudioBusState = "unsupported" | "uninitialized" | "suspended" | "running";
 
@@ -10,9 +11,14 @@ export interface AudioBusStats {
   active: number;
 }
 
+type HitSilentReason = "muted" | "blocked" | "unavailable" | "failed";
+
 export interface AudioBus {
   unlock(): Promise<void>;
-  playHit(index: number): void;
+  /** 触发一次命中音并返回实际发声或静音原因诊断。 */
+  playHit(index: number): LogEvent["meta"];
+  /** 淡出并停止当前命中声部（静音或退出本局时调用）。 */
+  stop(): void;
   state(): AudioBusState;
   stats(): AudioBusStats;
   /** 解码导入的音频字节；内部会复制一份，避免 decodeAudioData 分离调用方的 ArrayBuffer。 */
@@ -87,32 +93,40 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     }
   }
 
-  function playHit(index: number): void {
-    if (disposed || ctx === null || ctx.state !== "running" || !Number.isSafeInteger(index) || index < 0) return;
-    const selected = samples?.[index % samples.length];
+  function silent(reason: HitSilentReason): LogEvent["meta"] {
+    return { audio: "silent", gain: 0, reason };
+  }
+
+  function playHit(index: number): LogEvent["meta"] {
+    if (disposed || ctx === null || !Number.isSafeInteger(index) || index < 0) return silent("unavailable");
+    if (ctx.state !== "running") return silent("blocked");
+    const selectedIndex = samples && samples.length ? index % samples.length : 0;
+    const selected = samples?.[selectedIndex];
     const playback = selected?.buffer ?? buffer;
-    if (playback === null) return;
+    if (playback === null) return silent("unavailable");
     const volume = Math.min(1, Math.max(0, opts.getVolume()));
     if (!(volume > 0)) {
       blocked++;
-      return;
+      return silent("muted");
     }
 
     const acquired = limiter.acquire(performance.now());
     if (!acquired.ok) {
       blocked++;
-      return;
+      return silent("blocked");
     }
 
     const id = acquired.id;
     const previous = current;
+    let linearGain = 0;
     try {
       const source = ctx.createBufferSource();
       source.buffer = playback;
       const gain = ctx.createGain();
       /* gainDb 本身非有限（NaN/±Inf）一律按 0 dB；换算只在成功起声的路径内进行。 */
       const gainDb = selected?.gainDb ?? 0;
-      gain.gain.value = volume * (Number.isFinite(gainDb) ? Math.pow(10, gainDb / 20) : 1);
+      linearGain = volume * (Number.isFinite(gainDb) ? Math.pow(10, gainDb / 20) : 1);
+      gain.gain.value = linearGain;
       source.connect(gain);
       gain.connect(ctx.destination);
       const voice: Voice = { id, source, gain };
@@ -127,13 +141,26 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     } catch {
       /* 起声失败：名额归还、current 不动，旧声继续；异常不穿透到输入/渲染路径。 */
       limiter.release(id);
-      return;
+      return silent("failed");
     }
     /* 新声已成功发声，旧声才淡出；避免连击硬切或叠放，也不触碰音乐。 */
     if (previous !== null) {
       limiter.release(previous.id);
       fadeOut(previous, ctx);
     }
+    return {
+      audio: selected ? "pack" : "click",
+      gain: linearGain,
+      sampleIndex: selected ? selectedIndex : 0,
+    };
+  }
+
+  function stop(): void {
+    if (current === null || ctx === null) return;
+    const voice = current;
+    current = null;
+    limiter.release(voice.id);
+    fadeOut(voice, ctx);
   }
 
   function ensureContext(): AudioContext | null {
@@ -206,6 +233,7 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   return {
     unlock,
     playHit,
+    stop,
     state,
     stats: () => ({ played, blocked, active: current === null ? 0 : 1 }),
     decodeAudioData,

@@ -6,8 +6,11 @@ import type {
   HitSoundPack,
   LogStore,
   MusicLibrary,
+  MusicTrack,
+  PlayPolicy,
   Preferences,
   RenderFrame,
+  Settings,
   StatsRange,
   RenderHud,
   Renderer,
@@ -28,7 +31,7 @@ import { clearBinaryData, createAssetStore, createLogStore, openDb } from "./sto
 import { defaultCrosshair, defaultPreferences } from "./store/migrations";
 import { SettingsDraft } from "./app/settings-draft";
 import { autoLeadMs, averageReactionMs } from "./app/lead";
-import { canWriteBeatmap } from "./app/music-state";
+import { cacheableTrackId, canWriteBeatmap } from "./app/music-state";
 import { TrainingMedia } from "./app/training-media";
 import { MusicSelection } from "./app/music-selection";
 import { TrainingMusic } from "./audio/music";
@@ -44,6 +47,15 @@ import { confirmQuit, createFlow, type FlowEvent, type ScreenPhase } from "./app
 import { buildSessionSetup } from "./app/session-setup";
 import { persistRound } from "./app/round-persist";
 import {
+  playlistRotation,
+  playlistStartOrder,
+  roundDurationMs,
+  roundDurationSec,
+  shouldContinue,
+  startListIndex,
+  totalRounds as playTotalRounds,
+} from "./app/play-policy";
+import {
   CALIBRATION_SAMPLES,
   createCalibrationRun,
   type CalibrationRun,
@@ -52,7 +64,7 @@ import { createCanvasRenderer } from "./render/canvas";
 import { crosshairPreviewStyle } from "./render/crosshair";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
-import { hitVolumeGain } from "./audio/hit-gain";
+import { echoHitGain, hitVolumeGain } from "./audio/hit-gain";
 import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
 import { h, render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
@@ -82,6 +94,34 @@ const rafClock: Clock = {
   cancelFrame: (handle) => cancelAnimationFrame(handle),
 };
 
+interface PlayRun {
+  policy: PlayPolicy;
+  playRounds: number;
+  totalRounds: number | null;
+  completedRounds: number;
+  baseMs: number;
+  musicId: string;
+  musicName: string;
+  tracks: MusicTrack[];
+  trackIndex: number;
+  savedPrefs: Preferences;
+  epoch: number;
+  pendingPersists: Promise<void>[];
+  listPrepared: boolean;
+}
+interface PreparedRound {
+  session: SessionConfig;
+  settings: Settings;
+  prefs: Preferences;
+  musicGain: number;
+  musicMuted: boolean;
+}
+type RoundPrepare = { ok: true; value: PreparedRound } | { ok: false; message: string };
+
+let playRun: PlayRun | null = null;
+let playEpoch = 0;
+let roundTransitioning = false;
+let persistSequence = 0;
 let activeSession: SessionController | null = null;
 let activeConfig: SessionConfig | null = null;
 let activeRoundStartedAt: string | null = null;
@@ -89,6 +129,7 @@ let roundPreparedAt = "";
 let activeInput: PointerInput | null = null;
 let activeRenderer: Renderer | null = null;
 let audio: AudioBus | null = null;
+let roundMusicVolume = 0;
 let calibrationInput: PointerInput | null = null;
 let calibrationRun: CalibrationRun | null = null;
 let calibrationMessage: string | null = null;
@@ -135,10 +176,16 @@ let previewBus: AudioBus | null = null;
 let soundSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
 let previewSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
 let previewId = "";
+let audioPackId = "hs_click";
 
 /** 训练用本局音乐通道的实际增益做基准，跨标签改音乐也保持开局口径。 */
 function trainingHitGain(): number {
   return hitVolumeGain(config.snapshot().settings.audio, music.channelGain);
+}
+
+/** 回声分支独立增益：以可听音乐为 0 dB 基准并保留削波余量，不经过 pack 的 −9 dB 上限。 */
+function echoTrainingHitGain(): number {
+  return echoHitGain(config.snapshot().settings.audio, music.channelGain);
 }
 
 /** 试听随草稿；仅当选曲实际就绪时用草稿音乐增益作基准，无歌仍可独立试听。 */
@@ -408,7 +455,7 @@ function view(route: RouteId): VNode {
         crosshairOptions: [defaultCrosshair(), ...crosshairPresets.filter(p => validateCrosshair(p).length === 0)],
         hitSoundOptions: [...builtinSounds, ...hitPacks],
         audioNotice: audioNotice(), storedRounds: rounds.length, leadMs: personalLead(),
-        historyKb: section === 6 ? Math.ceil(new Blob([JSON.stringify(rounds)]).size / 1024) : 0,
+        historyKb: section === 7 ? Math.ceil(new Blob([JSON.stringify(rounds)]).size / 1024) : 0,
         beats: music.beatsMs, busy, conflict,
         music: beforeMusic ? {
           library, currentId: config.snapshot().settings.preferences?.musicId ?? "",
@@ -517,9 +564,7 @@ function attachView(canvas: HTMLCanvasElement): void {
     },
     preferRaw: pref.rawInput && !rawInputDenied && settings.calibration?.method !== "manual",
     click: () => {
-      if (activeSession?.click()) {
-        audio?.playHit(activeSession.snapshot().frame.hud.hits - 1);
-      }
+      activeSession?.click();
     },
     pause: () => pauseSession(),
     lockFailed: () => {
@@ -573,61 +618,364 @@ function step(event: FlowEvent): void {
 }
 
 function pauseSession(): void {
+  if (roundTransitioning) return;
   if (!flow.send("pause")) return;
   activeSession?.pause();
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
 function resumeSession(): void {
+  if (roundTransitioning) return;
   if (!flow.send("resume")) return;
   pauseNotice = null;
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
+function savedPreferences(): Preferences {
+  return config.snapshot().settings.preferences ?? defaultPreferences();
+}
+
+function createPlayRun(): PlayRun {
+  const prefs = savedPreferences();
+  const policy = prefs.playPolicy ?? "fixed";
+  const playRounds = prefs.playRounds ?? 3;
+  return {
+    policy,
+    playRounds,
+    totalRounds: playTotalRounds(policy, playRounds),
+    completedRounds: 0,
+    baseMs: 0,
+    musicId: prefs.musicId,
+    musicName: prefs.musicName,
+    tracks: [],
+    trackIndex: -1,
+    savedPrefs: { ...prefs },
+    epoch: playEpoch,
+    pendingPersists: [],
+    listPrepared: false,
+  };
+}
+
+function prepareRound(
+  canvas: HTMLCanvasElement,
+  track: { musicId: string; musicName: string },
+  policy: PlayPolicy,
+  baseMs: number,
+  countdownMs: number,
+): RoundPrepare {
+  const { settings, training } = config.snapshot();
+  const prefs = settings.preferences ?? defaultPreferences();
+  const loaded = selection.id === track.musicId && music.durationMs > 0;
+  let durationMs: number;
+  let roundTraining: RoundParams;
+  if (policy === "fixed") {
+    durationMs = training.durationSec * 1000;
+    roundTraining = training;
+  } else {
+    if (!loaded) {
+      return { ok: false, message: "当前背景音乐尚未加载完成，无法按曲目完整时长开始本局。" };
+    }
+    durationMs = roundDurationMs(policy, training.durationSec * 1000, music.durationMs);
+    if (!(durationMs > 0)) {
+      return { ok: false, message: "当前背景音乐没有有效时长，无法按曲目完整时长开始本局。" };
+    }
+    roundTraining = { ...training, durationSec: roundDurationSec(durationMs) };
+  }
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+  const rect = canvas.getBoundingClientRect();
+  const beats = prefs.mode === "music" && loaded
+    ? music.timelineWindow(baseMs, durationMs)
+    : [];
+  const setup = buildSessionSetup({
+    training: roundTraining,
+    preferences: prefs,
+    seed,
+    canvas: {
+      w: Math.max(320, Math.round(rect.width) || 1440),
+      h: Math.max(240, Math.round(rect.height) || 900),
+    },
+    logSampleHz: settings.logSampleHz,
+    beats,
+    personalLeadMs: personalLead(),
+    countdownMs,
+    musicId: track.musicId,
+    musicName: track.musicName,
+    durationMs: policy === "fixed" ? undefined : durationMs,
+  });
+  if (!setup.ok) return setup;
+  return {
+    ok: true,
+    value: {
+      session: setup.config,
+      settings,
+      prefs,
+      musicGain: prefs.musicVolume * settings.audio.masterVolume,
+      musicMuted: settings.audio.muted || settings.audio.musicMuted,
+    },
+  };
+}
+
+function launchRound(
+  canvas: HTMLCanvasElement,
+  prepared: PreparedRound,
+  run: PlayRun,
+  baseMs: number,
+  reuseView: boolean,
+): void {
+  const previous = activeSession;
+  activeSession = null;
+  previous?.dispose();
+  roundMusicVolume = prepared.musicGain;
+  music.setVolume(prepared.musicMuted ? 0 : roundMusicVolume);
+  activeConfig = prepared.session;
+  activeRoundStartedAt = null;
+  roundPreparedAt = new Date().toISOString();
+  let ended = false;
+  const session = createSession(
+    {
+      clock: rafClock,
+      rng: mulberry32(prepared.session.seed),
+      onHitAudio: (index) => {
+        if (music.channelGain > 0) return music.playHitEcho(echoTrainingHitGain());
+        const played = audio?.playHit(index);
+        if (!played) return { audio: "silent", gain: 0, reason: "unavailable" };
+        if (played.audio === "pack") played.packId = audioPackId;
+        return played;
+      },
+      onFrame: (frame) => {
+        if (ended) return;
+        if (frame.hud.state === "playing" && activeRoundStartedAt === null) {
+          activeRoundStartedAt = new Date().toISOString();
+        }
+        lastFrame = frame;
+        music.sync(baseMs + frame.nowMs, frame.hud.state === "playing");
+        activeRenderer?.render(frame);
+        updateHud(frame.hud);
+      },
+      inputHz: () => activeInput?.peakHz() ?? 0,
+      flags: () => (document.hasFocus() ? 0 : 2) | (activeInput?.pressed ? 4 : 0),
+    },
+    prepared.session,
+  );
+  activeSession = session;
+  session.onEnd((result) => {
+    if (ended) return;
+    ended = true;
+    const startedAt = activeRoundStartedAt ?? roundPreparedAt;
+    void handleRoundEnd(result, prepared.session, run, baseMs, startedAt);
+  });
+  if (!reuseView || !activeInput || !activeRenderer) attachView(canvas);
+  session.start();
+}
+
+function persistCompletedRound(
+  result: SessionResult,
+  session: SessionConfig,
+  startedAt: string,
+): Promise<void> {
+  const { settings } = config.snapshot();
+  const seq = ++persistSequence;
+  return (async () => {
+    let persisted;
+    try {
+      persisted = await persistRound({
+        result,
+        session,
+        settings,
+        canvas: {
+          w: session.canvas.w,
+          h: session.canvas.h,
+          dpr: window.devicePixelRatio || 1,
+        },
+        startedAt,
+        logs: logStore,
+        rounds: store.rounds,
+        log,
+      });
+    } catch (error) {
+      log.error("round.persist_failed", { error: errorText(error) });
+      if (seq >= persistSequence) {
+        lastHistoryNotice = "本局成绩未能写入历史：本地存储不可用，请检查存储空间与权限。";
+      }
+      return;
+    }
+    try {
+      rounds = await store.rounds.list();
+    } catch (error) {
+      log.warn("round.refresh_failed", { error: errorText(error) });
+    }
+    if (seq >= persistSequence) {
+      lastBehavior = persisted.behavior;
+      lastResult = persisted.round;
+      lastHistoryNotice = persisted.outcome === "write-failed"
+        ? "本局成绩未能写入历史：本地存储不可用，请检查存储空间与权限。"
+        : null;
+    }
+  })();
+}
+
 function disposeSession(): void {
+  const run = playRun;
+  const restorePrefs = config.snapshot().settings.preferences ?? run?.savedPrefs ?? defaultPreferences();
+  const needsRestore = run?.policy === "endless-list" || deferRestore;
   music.sync(0, false);
+  audio?.stop();
   detachView();
   activeSession?.dispose();
   activeSession = null;
   activeConfig = null;
+  roundMusicVolume = 0;
   lastFrame = null;
   pauseNotice = null;
-  if (deferRestore) {
-    deferRestore = false;
-    restoreSelection();
-  }
+  activeRoundStartedAt = null;
+  roundTransitioning = false;
+  playEpoch++;
+  playRun = null;
+  deferRestore = false;
+  if (needsRestore) restoreSelection(restorePrefs);
 }
 
-async function finishRound(result: SessionResult): Promise<void> {
-  const session = activeConfig;
-  if (!session) return;
-  const { settings } = config.snapshot();
-  const persisted = await persistRound({
-    result,
-    session,
-    settings,
-    canvas: {
-      w: session.canvas.w,
-      h: session.canvas.h,
-      dpr: window.devicePixelRatio || 1,
-    },
-    startedAt: activeRoundStartedAt ?? roundPreparedAt,
-    logs: logStore,
-    rounds: store.rounds,
-    log,
-  });
-  lastBehavior = persisted.behavior;
-  lastResult = persisted.round;
-  lastHistoryNotice = persisted.outcome === "write-failed"
-    ? "本局成绩未能写入历史：本地存储不可用，请检查存储空间与权限。"
-    : null;
-  rounds = await store.rounds.list();
+async function finalizePlayRun(run: PlayRun, notice?: string): Promise<void> {
+  if (playRun !== run || run.epoch !== playEpoch) return;
+  roundTransitioning = true;
+  await Promise.all(run.pendingPersists.map(task => task.catch(() => {})));
+  if (playRun !== run || run.epoch !== playEpoch) return;
+  if (notice !== undefined) lastHistoryNotice = notice;
+  const needsAwaitRestore = run.policy === "endless-list" || deferRestore;
   disposeSession();
+  roundTransitioning = true;
+  const epochAfterDispose = playEpoch;
+  if (needsAwaitRestore) await restoring?.catch(() => {});
+  if (playEpoch !== epochAfterDispose) return;
   if (!flow.send("finish")) flow.sync("result");
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
-function mountSession(): void {
+async function ensureTrackLoaded(track: MusicTrack): Promise<boolean> {
+  const ref = `library:${track.id}`;
+  if (selection.id === ref && music.durationMs > 0) return true;
+  try {
+    await selection.choose(track);
+    return selection.id === ref && music.durationMs > 0;
+  } catch (error) {
+    log.warn("play.track_load_failed", { trackId: track.id, error: errorText(error) });
+    return false;
+  }
+}
+
+async function prepareInitialListRun(
+  run: PlayRun,
+  canvas: HTMLCanvasElement,
+): Promise<"ok" | "failed" | "stale"> {
+  let tracks: MusicTrack[];
+  try {
+    const result = await libraryStore.list(new AbortController().signal);
+    tracks = result.tracks;
+  } catch (error) {
+    log.warn("play.library_list_failed", { error: errorText(error) });
+    return playRun === run && run.epoch === playEpoch ? "failed" : "stale";
+  }
+  if (playRun !== run || run.epoch !== playEpoch) return "stale";
+  if (!tracks.length) return "failed";
+  run.tracks = tracks;
+  run.listPrepared = true;
+  const startIndex = startListIndex(tracks, run.musicId);
+  for (const idx of playlistStartOrder(startIndex, tracks.length)) {
+    if (playRun !== run || run.epoch !== playEpoch) return "stale";
+    const track = tracks[idx]!;
+    if (!(await ensureTrackLoaded(track))) continue;
+    if (playRun !== run || run.epoch !== playEpoch) return "stale";
+    const prepared = prepareRound(canvas, { musicId: `library:${track.id}`, musicName: track.displayName }, run.policy, 0, 3000);
+    if (!prepared.ok) {
+      log.warn("play.list_track_unusable", { trackId: track.id, message: prepared.message });
+      continue;
+    }
+    run.trackIndex = idx;
+    run.musicId = `library:${track.id}`;
+    run.musicName = track.displayName;
+    run.baseMs = 0;
+    launchRound(canvas, prepared.value, run, 0, false);
+    return "ok";
+  }
+  return "failed";
+}
+
+async function prepareListRotation(
+  run: PlayRun,
+  canvas: HTMLCanvasElement,
+): Promise<{ prepared: PreparedRound } | null> {
+  if (!run.tracks.length) return null;
+  for (const idx of playlistRotation(run.trackIndex, run.tracks.length)) {
+    if (playRun !== run || run.epoch !== playEpoch) return null;
+    const track = run.tracks[idx]!;
+    if (!(await ensureTrackLoaded(track))) continue;
+    if (playRun !== run || run.epoch !== playEpoch) return null;
+    const prepared = prepareRound(canvas, { musicId: `library:${track.id}`, musicName: track.displayName }, run.policy, 0, 0);
+    if (!prepared.ok) {
+      log.warn("play.list_track_unusable", { trackId: track.id, message: prepared.message });
+      continue;
+    }
+    run.trackIndex = idx;
+    run.musicId = `library:${track.id}`;
+    run.musicName = track.displayName;
+    run.baseMs = 0;
+    return { prepared: prepared.value };
+  }
+  return null;
+}
+
+async function handleRoundEnd(
+  result: SessionResult,
+  sessionConfig: SessionConfig,
+  run: PlayRun,
+  baseMs: number,
+  startedAt: string,
+): Promise<void> {
+  if (playRun !== run || run.epoch !== playEpoch) return;
+  roundTransitioning = true;
+  const completed = run.completedRounds + 1;
+  run.completedRounds = completed;
+  const save = persistCompletedRound(result, sessionConfig, startedAt);
+  run.pendingPersists.push(save);
+  void save.catch(error => log.warn("round.persist_unhandled", { error: errorText(error) }));
+  if (!shouldContinue(run.policy, completed, run.playRounds)) {
+    await finalizePlayRun(run);
+    return;
+  }
+  const canvas = root.querySelector<HTMLCanvasElement>("canvas.play-canvas");
+  if (!canvas) {
+    await finalizePlayRun(run, "训练画布不可用，连续训练已结束。");
+    return;
+  }
+  if (run.policy === "endless-list") {
+    const next = await prepareListRotation(run, canvas);
+    if (playRun !== run || run.epoch !== playEpoch) return;
+    if (!next) {
+      await finalizePlayRun(run, "本机曲库中没有可用的下一首曲目，连续训练已结束。");
+      return;
+    }
+    launchRound(canvas, next.prepared, run, 0, true);
+    roundTransitioning = false;
+    return;
+  }
+  const nextBaseMs = baseMs + result.durationMs;
+  const prepared = prepareRound(
+    canvas,
+    { musicId: run.musicId, musicName: run.musicName },
+    run.policy,
+    nextBaseMs,
+    0,
+  );
+  if (!prepared.ok) {
+    await finalizePlayRun(run, prepared.message);
+    return;
+  }
+  run.baseMs = nextBaseMs;
+  launchRound(canvas, prepared.value, run, nextBaseMs, true);
+  roundTransitioning = false;
+}
+
+async function mountSession(): Promise<void> {
   const canvas = root.querySelector<HTMLCanvasElement>("canvas.play-canvas");
   if (!canvas) return;
 
@@ -637,62 +985,62 @@ function mountSession(): void {
     return;
   }
 
-  activeRoundStartedAt = null;
-  roundPreparedAt = new Date().toISOString();
-  const { settings, training } = config.snapshot();
-  const prefs = settings.preferences ?? defaultPreferences();
-  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
-  const rect = canvas.getBoundingClientRect();
-  lastBehavior = null;
-  lastHistoryNotice = null;
-  const setup = buildSessionSetup({
-    training,
-    preferences: prefs,
-    seed,
-    canvas: {
-      w: Math.max(320, Math.round(rect.width) || 1440),
-      h: Math.max(240, Math.round(rect.height) || 900),
-    },
-    logSampleHz: settings.logSampleHz,
-    beats: prefs.mode === "music" && selection.id === prefs.musicId
-      ? music.timeline(training.durationSec * 1000)
-      : [],
-    personalLeadMs: personalLead(),
-  });
-  if (!setup.ok) {
+  if (!playRun) {
+    playRun = createPlayRun();
+    lastBehavior = null;
+    lastHistoryNotice = null;
+  }
+  const run = playRun;
+  const pendingRestore = restoring;
+  if (pendingRestore) {
+    const epochAtWait = playEpoch;
+    await pendingRestore.catch(() => {});
+    if (playRun !== run || run.epoch !== playEpoch || playEpoch !== epochAtWait
+        || router.current() !== "playing" || !canvas.isConnected) return;
+  }
+  const countdownMs = run.completedRounds === 0 ? 3000 : 0;
+
+  if (run.policy === "endless-list" && !run.listPrepared) {
+    roundTransitioning = true;
+    const result = await prepareInitialListRun(run, canvas);
+    if (result === "ok") {
+      roundTransitioning = false;
+      return;
+    }
+    if (result === "stale") {
+      roundTransitioning = false;
+      return;
+    }
+    if (result === "failed") {
+      if (playRun !== run) return;
+      disposeSession();
+      router.navigate("settings");
+      beginSection(6);
+      settingsMessage = "本机音乐库为空或没有可用曲目，无法开始无尽曲目列表。";
+      paint("settings");
+    }
+    return;
+  }
+
+  const prepared = prepareRound(
+    canvas,
+    { musicId: run.musicId, musicName: run.musicName },
+    run.policy,
+    run.baseMs,
+    countdownMs,
+  );
+  if (!prepared.ok) {
+    if (playRun === run) {
+      playRun = null;
+      playEpoch++;
+    }
     router.navigate("settings");
     beginSection(2);
-    settingsMessage = setup.message;
+    settingsMessage = prepared.message;
     paint("settings");
     return;
   }
-  const sessionConfig = setup.config;
-  music.setVolume(settings.audio.muted || settings.audio.musicMuted ? 0
-    : prefs.musicVolume * settings.audio.masterVolume);
-  activeConfig = sessionConfig;
-  activeSession = createSession(
-    {
-      clock: rafClock,
-      rng: mulberry32(seed),
-      onFrame: (frame) => {
-        if (frame.hud.state === "playing" && activeRoundStartedAt === null) {
-          activeRoundStartedAt = new Date().toISOString();
-        }
-        lastFrame = frame;
-        music.sync(frame.nowMs, frame.hud.state === "playing");
-        activeRenderer?.render(frame);
-        updateHud(frame.hud);
-      },
-      inputHz: () => activeInput?.peakHz() ?? 0,
-      flags: () => (document.hasFocus() ? 0 : 2) | (activeInput?.pressed ? 4 : 0),
-    },
-    sessionConfig,
-  );
-  activeSession.onEnd((result) => {
-    void finishRound(result);
-  });
-  attachView(canvas);
-  activeSession.start();
+  launchRound(canvas, prepared.value, run, run.baseMs, false);
 }
 
 function detachCalibration(): void {
@@ -809,8 +1157,10 @@ function drawSample(index = 0) {
 async function loadHitSoundSample(packId: string, bus = audio): Promise<void> {
   if (!bus) return;
   if (packId === "hs_click") {
-    if (bus === audio) soundSamples = [];
-    else previewSamples = [];
+    if (bus === audio) {
+      soundSamples = [];
+      audioPackId = "hs_click";
+    } else previewSamples = [];
     bus.setSamples(null);
     return;
   }
@@ -838,12 +1188,14 @@ async function loadHitSoundSample(packId: string, bus = audio): Promise<void> {
       previewId = packId;
     } else if (bus === audio && config.snapshot().settings.hitSoundPackId === packId) {
       soundSamples = samples;
+      audioPackId = packId;
     } else return;
     bus.setSamples(samples);
     drawSample();
   } catch (error) {
     if (bus !== previewBus && config.snapshot().settings.hitSoundPackId !== packId) return;
     log.warn("hitsound.load_failed", { packId, error: errorText(error) });
+    if (bus === audio) audioPackId = "hs_click";
     bus.setSamples(null);
     hitSoundMessage = "音效素材缺失或无法解码，已使用合成 click";
     if (router.current() === "settings") paint("settings");
@@ -928,6 +1280,8 @@ function paint(route: RouteId): void {
   // 离开会话屏（如暂停后「调整参数」）会销毁会话，阶段必须回到 idle，否则残留 paused 会拒绝下一次启动。
   else if (flow.phase() === "training" || flow.phase() === "paused") flow.sync("idle");
   lastPainted = route;
+  // 路由直接切到暂停（如地址栏/外部 hash）时丢弃尚未完成的连续过渡，避免过渡标记永久阻塞暂停。
+  if (route === "paused" && roundTransitioning) disposeSession();
   // 暂停前留住上一帧的 canvas 节点：detachView 只解绑渲染上下文，不改位图；
   // 下面把它挂回暂停屏，作为无交互的冻结图（不复制位图、不保留输入）。
   const frozenCanvas = route === "paused"
@@ -939,7 +1293,7 @@ function paint(route: RouteId): void {
   root.replaceChildren(render(view(route)));
   if (frozenCanvas) root.querySelector(".screen--paused")?.prepend(frozenCanvas);
   if (route === "playing") {
-    mountSession();
+    void mountSession();
   } else {
     if (route === "calibration") mountCalibration();
     if (route === "settings") {
@@ -1075,6 +1429,16 @@ async function saveSection() {
   }
   if (section === 2 && p?.mode === "music" && !p.musicId)
     throw new Error("请先将生成模式切换为非音乐模式，再移除背景音乐");
+  if (section === 6 && p?.playPolicy === "endless-list") {
+    let tracks: MusicTrack[];
+    try {
+      ({ tracks } = await libraryStore.list(new AbortController().signal));
+    } catch (error) {
+      log.warn("settings.library_list_failed", { error: errorText(error) });
+      throw new Error("无法读取本机音乐库，请检查音乐服务后重试");
+    }
+    if (!tracks.length) throw new Error("无尽曲目列表需要本机音乐库中至少有一首曲目，请先导入音乐");
+  }
   await restoring?.catch(() => {});
   if ((section === 2 || section === 4) && p?.mode === "music" && musicError) throw new Error(musicError);
   if (p?.mode === "music" && (section === 4 || section === 2)) {
@@ -1119,11 +1483,6 @@ async function saveSection() {
   settingsMessage = resume ? "背景已保存，请单独保存生成策略" : "设置已保存，当前分区已生效";
 }
 
-function publishedTrackId() {
-  const ref = parseMusicRef(draft.preferences.musicId);
-  return ref?.source === "library" && library?.tracks.some(t => t.id === ref.id) ? ref.id : null;
-}
-
 /** 命中缓存时不动盘；首次分析或版本失效时才写回。 */
 async function writeBeatmap(trackId: string | null, loadId = selectionLoadId) {
   // 旧曲分析结果不得写到新曲缓存：请求必须最新，且 selection 与实际解码曲目一致。
@@ -1137,7 +1496,7 @@ async function writeBeatmap(trackId: string | null, loadId = selectionLoadId) {
   const signal = selection.signal;
   try {
     await libraryStore.saveBeatmap(trackId, toBeatMap(trackId, music.timebase, music.analysis), signal);
-    await refreshLibrary();
+    if (beforeMusic) await refreshLibrary();
   } catch (error) {
     // 请求已过期或已被新选择取代：不得用旧错误覆盖当前提示。
     if (signal.aborted || loadId !== selectionLoadId) return;
@@ -1221,7 +1580,8 @@ async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
       settingsMessage = "已载入预览，保存后生效";
     }
     // 已入库的曲目可立刻写缓存；新导入的要等保存时发布后再写。
-    void writeBeatmap(publishedTrackId(), loadId);
+    // 启动/非用户恢复可能发生在设置草稿创建前，只依据实际选中的引用判断。
+    void writeBeatmap(cacheableTrackId(selection.id, userChoice, library?.tracks), loadId);
   } catch (error) {
     if (!isLatest() || signal.aborted) return;
     log.error("music.load_failed", { error: errorText(error), userChoice });
@@ -1383,6 +1743,16 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
       p.aliveMode = value as typeof p.aliveMode;
       paint("settings");
       return;
+    case "playPolicy":
+      p.playPolicy = value as Preferences["playPolicy"];
+      paint("settings");
+      return;
+    case "playRounds":
+      if (Number.isFinite(n)) p.playRounds = Math.round(n);
+      break;
+    case "durationSec":
+      if (Number.isFinite(n)) t.durationSec = Math.round(n);
+      break;
     case "areaW": case "areaH": t[key] = n/100; break;
     case "radiusPx": case "refreshDelayMs": t[key] = n; break;
     case "mode": case "position": case "leadMode":
@@ -1407,8 +1777,26 @@ function applyAction(action: string, id?: string): void {
   if (busy && router.current() === "settings") return;
   switch (action) {
     case "start":
-    case "restart":
     case "replay":
+      disposeSession();
+      step("restart");
+      return;
+    case "restart":
+      if (flow.phase() === "paused" && playRun && activeSession) {
+        music.sync(0, false);
+        audio?.stop();
+        detachView();
+        activeSession.dispose();
+        activeSession = null;
+        activeConfig = null;
+        roundMusicVolume = 0;
+        lastFrame = null;
+        pauseNotice = null;
+        activeRoundStartedAt = null;
+        roundTransitioning = false;
+        step("restart");
+        return;
+      }
       disposeSession();
       step("restart");
       return;
@@ -1640,6 +2028,16 @@ async function boot(): Promise<void> {
       soundSamples = [];
       void loadHitSoundSample(settings.hitSoundPackId);
     }
+    const a = settings.audio, old = previous.audio;
+    const muteMusic = a.muted || a.musicMuted;
+    const muteHits = a.muted || a.hitMuted || a.hitVolume === 0;
+    const musicChange = muteMusic !== (old.muted || old.musicMuted);
+    const silenceHits = muteHits && !(old.muted || old.hitMuted || old.hitVolume === 0);
+    if (activeSession && musicChange) music.setVolume(muteMusic ? 0 : roundMusicVolume);
+    if (silenceHits || (musicChange && music.channelGain > 0)) audio?.stop();
+    if (silenceHits || (musicChange && muteMusic)) music.stopEcho();
+    if (silenceHits) previewBus?.stop();
+    if (musicChange && muteMusic) music.stopPreview();
     const changed = previous.preferences?.musicId !== settings.preferences?.musicId;
     const editing = router.current() === "settings" && section === 2 && (draft.dirty || musicLoading);
     if (changed && editing && settings.preferences?.musicId !== draft.preferences.musicId) conflict = true;

@@ -11,6 +11,8 @@
 | | [`runtime-model.md`](architecture/runtime-model.md) | 准星、输入映射、动效、生成、音频、日志 | 改运行时 |
 | | [`music-integration.md`](architecture/music-integration.md) | M18 二期接入设计：现状、上传选曲、播放、分析、出靶、验收 | 音乐库与训练联调前 |
 | | [`tech-stack.md`](architecture/tech-stack.md) | 选型决策、目录、性能预算、spike 结果 | 引入依赖/排性能 |
+| | [`desktop-app.md`](architecture/desktop-app.md) | 桌面外壳选型：Electron/Tauri/原生对比、技术栈清单、迁移门禁 | 做 Windows 独立 app 前 |
+| | [`rust-app-plan.md`](architecture/rust-app-plan.md) | Rust 组合学习路线：12 关里程碑、版本/API 漂移、本机实测环境、外部方案对照（§3.5） | 学写 Rust 桌面版前 |
 | `development/` | [`roadmap.md`](development/roadmap.md) | 里程碑、当前焦点、证据、下一步 | **每次开工先读** |
 | | [`agent-workflow.md`](development/agent-workflow.md) | 角色、通信拓扑、切片所有权、门禁 | 派活/并行前 |
 | | [`agent-registry.md`](development/agent-registry.md) | 内置 Agent 的真实定义、角色映射、通信原语 | 派活/写简报前 |

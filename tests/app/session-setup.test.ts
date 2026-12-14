@@ -45,6 +45,31 @@ describe("buildSessionSetup", () => {
     expect(result.config.spawner.placement.strategy).toBe("center");
   });
 
+  it("可覆盖本局精确时长，params 保留传入的训练参数", () => {
+    const training = { ...defaultTraining(), durationSec: 60 };
+    const result = buildSessionSetup(input({ training, durationMs: 199.5 }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.durationMs).toBe(199.5);
+    expect(result.config.params.durationSec).toBe(60);
+  });
+
+  it("连续局可覆盖倒计时，轮换曲目可覆盖节奏快照引用与名称", () => {
+    const rotated = "b".repeat(64);
+    const result = buildSessionSetup(input(
+      { beats: [500], countdownMs: 0, musicId: `library:${rotated}`, musicName: "轮换曲" },
+      { mode: "music", musicId: `library:${TRACK}`, musicName: "原曲" },
+    ));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.countdownMs).toBe(0);
+    expect(result.config.rhythm).toEqual({
+      trackId: rotated,
+      displayName: "轮换曲",
+      analyzerVersion: ANALYZER_VERSION,
+    });
+  });
+
   it("音乐模式写入鼓点、lead、存活策略与节奏快照", () => {
     const beats = [1000, 1500, 2000];
     const result = buildSessionSetup(input(

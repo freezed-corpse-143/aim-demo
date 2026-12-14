@@ -12,6 +12,7 @@ const sections: { settings?: (keyof Settings)[]; audio?: AudioKey[]; prefs?: (ke
   { prefs: ['targetColor','hollow','marker','trail','trailMode','trailLengthPx','trailLengthMs'], training: ['radiusPx'] },
   { prefs: ['mode','intervalMs','beatStep','leadMs','aliveMode','aliveMs','aliveLimit','position'], training: ['areaW','areaH','refreshDelayMs'] },
   { audio: ['masterVolume','hitVolume','muted','hitMuted'], settings: ['hitSoundPackId'] },
+  { prefs: ['playPolicy','playRounds'], training: ['durationSec'] },
   { settings: ['logSampleHz'], prefs: ['saveHistory'] },
 ];
 

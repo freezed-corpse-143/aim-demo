@@ -23,6 +23,11 @@ const stats: RoundStats = {
 
 const textOf = (node: VNode | string): string =>
   typeof node === "string" ? node : (node.children ?? []).map(textOf).join(" ");
+const fieldsOf = (node: VNode | string): string[] =>
+  typeof node === "string" ? [] : [
+    ...(typeof node.props?.["data-field"] === "string" ? [node.props["data-field"] as string] : []),
+    ...(node.children ?? []).flatMap(fieldsOf),
+  ];
 
 function expectText(node: VNode, required: string[]): string {
   const text = textOf(node);
@@ -467,14 +472,44 @@ describe("screens", () => {
     beats: [], peaks: [], message: "", busy: false,
   };
 
+  it("进行分区显示策略与时长，同曲局数仅在连续局策略出现", () => {
+    const policy = (over: Partial<typeof settings.preferences>) =>
+      settingsScreen({ ...settings, section: 6, preferences: { ...settings.preferences, ...over } });
+    const fixed = policy({ playPolicy: "fixed", musicId: "", musicName: "" });
+    const fixedFields = fieldsOf(fixed);
+    expect(fixedFields).toEqual(expect.arrayContaining(["playPolicy", "durationSec"]));
+    expect(fixedFields).not.toContain("playRounds");
+    const fixedText = expectText(fixed, ["进行策略", "固定时间（单局，可调时长）", "单局时长 (s)", "一直单曲循环同一背景音乐（等待退出）"]);
+    expect(fixedText).toContain("固定时间 · 60 秒");
+    expect(fixedText).not.toContain("同曲局数 x");
+
+    const rounds = policy({ playPolicy: "rounds", playRounds: 4, musicId: "library:x", musicName: "track.wav" });
+    const roundsFields = fieldsOf(rounds);
+    expect(roundsFields).toEqual(expect.arrayContaining(["playPolicy", "playRounds"]));
+    expect(roundsFields).not.toContain("durationSec");
+    const roundsText = expectText(rounds, ["x 局同一背景音乐", "同曲局数 x", "同曲 4 局 · 每局整曲时长", "背景音乐：track.wav", "Esc → 退出本局", "按本机曲库顺序", "保存的修改在下次会话生效", "非固定策略不使用固定训练时长"]);
+    expect(roundsText).toContain("非固定策略需先在「背景」中选择并保存背景音乐");
+
+    const endlessSingle = policy({ playPolicy: "endless-single", musicId: "library:x", musicName: "track.wav" });
+    expect(fieldsOf(endlessSingle)).not.toContain("durationSec");
+    expect(fieldsOf(endlessSingle)).not.toContain("playRounds");
+    expectText(endlessSingle, ["单曲循环 · 每局整曲时长", "背景音乐：track.wav"]);
+    const endlessList = policy({ playPolicy: "endless-list", musicId: "library:x", musicName: "track.wav" });
+    expect(fieldsOf(endlessList)).not.toContain("durationSec");
+    expect(fieldsOf(endlessList)).not.toContain("playRounds");
+    expectText(endlessList, ["列表循环 · 每局各自曲目时长", "每首曲目自身时长"]);
+  });
+
   it("只显示选中分区，恢复与保存入口一致", () => {
-    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "生成位置", "custom.wav", "清空全部数据"];
+    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "生成位置", "custom.wav", "进行策略", "清空全部数据"];
     panels.forEach((label, section) => {
       const root = settingsScreen({ ...settings, section });
       expectScreen(root, "settings");
       const text = expectText(root, [label, "恢复默认", "保存设置"]);
       for (const other of panels) if (other !== label) expect(text).not.toContain(other);
     });
+    expect(textOf(settingsScreen({ ...settings, section: 6 }))).toMatch(/进行/);
+    expect(textOf(settingsScreen({ ...settings, section: 7 }))).toEqual(expect.stringContaining("清空全部数据"));
   });
 
   it("曲库离线不冒充空库，草稿与生效曲目可区分", () => {

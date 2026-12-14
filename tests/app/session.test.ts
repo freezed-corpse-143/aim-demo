@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSession } from "../../src/app/session";
+import { decodeRoundLog, encodeRoundLog } from "../../src/app/log";
 import type {
   Clock,
   RoundParams,
@@ -651,6 +652,88 @@ describe("行为日志", () => {
     settle(fc);
     pump(fc, 400);
     expect(session.snapshot().result?.log).toBeNull();
+  });
+
+  it("命中音诊断只在成功命中时调用一次，零基索引写入 hit.meta 且不污染空枪", () => {
+    const calls: number[] = [];
+    const { fc, session } = setup({ durationMs: 3000, logSampleHz: 60 }, {
+      onHitAudio: (index) => {
+        calls.push(index);
+        return { audio: "echo", gain: 0.2, offsetMs: index };
+      },
+    });
+    session.start();
+    settle(fc);
+    const first = session.snapshot().frame.targets[0]!;
+    const start = session.snapshot().frame.crosshair;
+    session.moveBy(first.x - start.x, first.y - start.y);
+    expect(session.click()).toBe(true);
+
+    const atFirst = session.snapshot().frame.crosshair;
+    session.moveBy(-atFirst.x + 1, -atFirst.y + 1);
+    expect(session.click()).toBe(false);
+
+    pump(fc, STEP);
+    const second = session.snapshot().frame.targets[0]!;
+    const beforeSecond = session.snapshot().frame.crosshair;
+    session.moveBy(second.x - beforeSecond.x, second.y - beforeSecond.y);
+    expect(session.click()).toBe(true);
+
+    pump(fc, 3100);
+    const log = session.snapshot().result?.log;
+    const events = log?.events ?? [];
+    expect(calls).toEqual([0, 1]);
+    const expectedMeta = [
+      { audio: "echo", gain: 0.2, offsetMs: 0 },
+      { audio: "echo", gain: 0.2, offsetMs: 1 },
+    ];
+    expect(events.filter((event) => event.type === "hit").map((event) => event.meta)).toEqual(expectedMeta);
+    const decoded = decodeRoundLog(encodeRoundLog(log!));
+    expect(decoded.events.filter((event) => event.type === "hit").map((event) => event.meta))
+      .toEqual(expectedMeta);
+    expect(events.filter((event) => event.type === "click")[1]?.meta).toEqual({ hit: 0 });
+  });
+
+  it("未开启日志时仍触发命中音，但不产生日志", () => {
+    const calls: number[] = [];
+    const { fc, session } = setup({ durationMs: 300 }, {
+      onHitAudio: (index) => {
+        calls.push(index);
+        return { audio: "pack", gain: 0.5, sampleIndex: 0 };
+      },
+    });
+    session.start();
+    settle(fc);
+    const target = session.snapshot().frame.targets[0]!;
+    const start = session.snapshot().frame.crosshair;
+    session.moveBy(target.x - start.x, target.y - start.y);
+    expect(session.click()).toBe(true);
+    pump(fc, 400);
+    expect(calls).toEqual([0]);
+    expect(session.snapshot().result?.log).toBeNull();
+  });
+
+  it("命中音回调抛错不破坏命中计数与目标状态，hit 事件记录 failed 诊断", () => {
+    const { fc, session } = setup({ durationMs: 300, logSampleHz: 60 }, {
+      onHitAudio: () => {
+        throw new Error("audio failed");
+      },
+    });
+    session.start();
+    settle(fc);
+    const target = session.snapshot().frame.targets[0]!;
+    const start = session.snapshot().frame.crosshair;
+    session.moveBy(target.x - start.x, target.y - start.y);
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.hud.hits).toBe(1);
+    expect(session.snapshot().frame.targets.some((item) => item.id === target.id)).toBe(false);
+    pump(fc, STEP);
+    const next = session.snapshot().frame.targets[0];
+    expect(next?.id).not.toBe(target.id);
+    pump(fc, 400);
+    const hitEvent = session.snapshot().result?.log?.events.find((event) => event.type === "hit");
+    expect(hitEvent).toBeDefined();
+    expect(hitEvent?.meta).toEqual({ audio: "silent", gain: 0, reason: "failed" });
   });
 });
 

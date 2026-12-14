@@ -181,10 +181,24 @@ describe("validateRound", () => {
     expect(paths(validateRound(makeRound({ id: "0-1a2b" })))).toContain("id");
   });
 
+  it("音乐驱动的回合时长允许 1–900 秒，durationMs 仍受 (durationSec+5)*1000 约束", () => {
+    const withDuration = (durationSec: number, durationMs: number) => {
+      const r = makeRound({ durationMs });
+      r.params.durationSec = durationSec;
+      return r;
+    };
+    expect(validateRound(withDuration(4, 4000))).toEqual([]);
+    expect(validateRound(withDuration(600, 600000))).toEqual([]);
+    expect(validateRound(withDuration(900, 900000))).toEqual([]);
+    expect(paths(validateRound(withDuration(0, 4000)))).toContain("params.durationSec");
+    expect(paths(validateRound(withDuration(901, 4000)))).toContain("params.durationSec");
+    expect(paths(validateRound(withDuration(600, 605001)))).toContain("durationMs");
+  });
+
   it("params 各字段区间", () => {
     const cases: Array<[Record<string, unknown>, string]> = [
-      [{ durationSec: 5 }, "params.durationSec"],
-      [{ durationSec: 301 }, "params.durationSec"],
+      [{ durationSec: 0 }, "params.durationSec"],
+      [{ durationSec: 901 }, "params.durationSec"],
       [{ durationSec: 60.5 }, "params.durationSec"],
       [{ radiusPx: 7 }, "params.radiusPx"],
       [{ radiusPx: 41 }, "params.radiusPx"],
@@ -250,6 +264,21 @@ describe("validateSettings", () => {
     expect(trail({ trail: false, trailMode: "hit", trailLengthMs: 0 })).toContain("trailLengthMs");
     expect(trail({ trail: true, trailLengthPx: null as unknown as number })).toContain("trailLengthPx");
     expect(trail({ trailMode: "bogus" as never })).toContain("trailMode");
+  });
+
+  it("进行策略与同曲局数始终校验，非固定策略必须已保存音乐", () => {
+    const base = defaultPreferences();
+    const v = (over: Partial<typeof base>) =>
+      paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
+    expect(v({})).toEqual([]);
+    expect(v({ playPolicy: "bogus" as never })).toContain("playPolicy");
+    for (const bad of [0, 51, 2.5, Number.NaN])
+      expect(v({ playPolicy: "rounds", playRounds: bad as number, musicId: "library:x" })).toContain("playRounds");
+    expect(v({ playPolicy: "fixed", playRounds: 0 })).toContain("playRounds");
+    expect(v({ playPolicy: "rounds", playRounds: 3, musicId: "" })).toContain("musicId");
+    expect(v({ playPolicy: "endless-single", musicId: "" })).toContain("musicId");
+    expect(v({ playPolicy: "endless-list", musicId: "" })).toContain("musicId");
+    expect(v({ playPolicy: "rounds", playRounds: 50, musicId: "library:x" })).toEqual([]);
   });
 
   it("空 id 与非法校准被拒绝", () => {

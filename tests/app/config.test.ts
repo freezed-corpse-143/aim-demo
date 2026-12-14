@@ -85,6 +85,52 @@ describe("config store", () => {
     expect(sfx.settings.audio).toEqual({ ...defaultSettings().audio, musicMuted: true });
   });
 
+  it("进行分区负责 playPolicy/playRounds/durationSec，数据分区保持第 7 区", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const draft = new SettingsDraft(6, config.snapshot());
+    draft.preferences.playPolicy = "rounds";
+    draft.preferences.playRounds = 5;
+    draft.training.durationSec = 45;
+    const patch = draft.changes(config.snapshot());
+    expect(patch.settings.preferences).toMatchObject({ playPolicy: "rounds", playRounds: 5 });
+    expect(patch.training).toMatchObject({ durationSec: 45, preset: "custom" });
+    expect(patch.settings).not.toHaveProperty("logSampleHz");
+    draft.reset();
+    expect(draft.preferences.playPolicy).toBe("fixed");
+    expect(draft.preferences.playRounds).toBe(3);
+    expect(draft.training.durationSec).toBe(60);
+
+    const snapshot = config.snapshot();
+    const data = new SettingsDraft(7, {
+      ...snapshot,
+      settings: {
+        ...snapshot.settings,
+        preferences: { ...snapshot.settings.preferences!, playPolicy: "rounds", playRounds: 5, saveHistory: false },
+      },
+    });
+    data.reset();
+    expect(data.preferences.saveHistory).toBe(true);
+    expect(data.preferences.playPolicy).toBe("rounds");
+    expect(data.preferences.playRounds).toBe(5);
+    expect(data.changes(snapshot).training).toEqual({});
+  });
+
+  it("训练配置时长仍限制 10–300 秒，不随回合快照放宽", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    for (const bad of [1, 4, 9, 301, 900, 12.5]) {
+      const issues = await config.updateTraining({ durationSec: bad });
+      expect(issues.map((item) => item.path)).toContain("training.durationSec");
+    }
+    expect(mem.saves).toEqual([]);
+    expect(config.snapshot().training.durationSec).toBe(60);
+    expect(await config.updateTraining({ durationSec: 10 })).toEqual([]);
+    expect(config.snapshot().training.durationSec).toBe(10);
+    expect(await config.updateTraining({ durationSec: 300 })).toEqual([]);
+    expect(config.snapshot().training.durationSec).toBe(300);
+  });
+
   it("音乐模式缺少文件时不落库", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);

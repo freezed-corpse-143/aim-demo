@@ -1,6 +1,6 @@
 import { ANALYZER_VERSION, beatsOf, type Analysis } from './beats';
 import { isBeatMap } from '../model/music-library';
-import type { BeatMap, MusicTimebase } from '../model/types';
+import type { BeatMap, LogEvent, MusicTimebase } from '../model/types';
 
 export interface LoadOptions {
   trackId?: string;
@@ -53,6 +53,101 @@ function mediaDuration(blob: Blob, signal: AbortSignal): Promise<number | null> 
   if (signal.aborted) onAbort();
   else audio.src = url;
   return promise;
+}
+
+/** 命中回声：从最近已完整播放的拍点起播，带少量预卷与约 120 ms 包络。 */
+const ECHO_DURATION_MS = 120;
+/** 拍点前预卷，容忍拍点检测的几毫秒漂移；不得早于本局已播放历史。 */
+const ECHO_PREROLL_MS = 4;
+/** 拍点后至少有这么多已播放历史才视为“完整拍点”，避免把刚起拍的当前拍当历史。 */
+const ECHO_ONSET_REQUIRED_MS = 120;
+/** 无可用拍点/首拍前的有界近期历史回退（只取实际播放过的部分）。 */
+const ECHO_FALLBACK_MS = 100;
+/** 近期音乐上下文上限：长空档后不翻出很久以前的拍点。 */
+const ECHO_MAX_BEAT_AGE_MS = 2500;
+/** 每次命中最多评估的最近拍点个数，保证采样工作有界。 */
+const ECHO_MAX_BEAT_CANDIDATES = 4;
+/** 1 ms 线性起音；8 ms 满幅保持；30 ms 快降到 30%；尾段到 (duration−8 ms) 的 1%，再 8 ms 线性收尾。 */
+const ECHO_ATTACK_SEC = 0.001;
+const ECHO_HOLD_END_SEC = 0.008;
+const ECHO_FAST_END_SEC = 0.030;
+const ECHO_FAST_RATIO = 0.30;
+const ECHO_RELEASE_SEC = 0.008;
+/** 指数斜坡不能到 0：先衰减 40 dB，再用短线性斜坡收到 0。 */
+const ECHO_FLOOR_RATIO = 0.01;
+const ECHO_RETRIGGER_FADE_SEC = 0.004;
+/** 低于该峰值视为静音/近静音：跳过候选且绝不放大。 */
+const ECHO_SILENT_PEAK = 0.004;
+/** 弱片段阈值：峰值低于 0.25 时最多提升 4 倍，同时输出采样峰值不超过传入增益。 */
+const ECHO_WEAK_PEAK = 0.25;
+const ECHO_MAX_BOOST = 4;
+/** 新一轮/回跳判定容差：暂停恢复的 elapsed 不会倒退，只有明显回退才清空本局历史。 */
+const ROUND_RESET_TOLERANCE_MS = 1;
+
+interface BeatOccurrence {
+  /** 拍点在原曲缓冲中的时间戳（ms）。 */
+  beatMs: number;
+  /** 本局循环时间轴上的实际发生时间（ms）。 */
+  occurrenceMs: number;
+}
+
+interface EchoCandidate {
+  beatMs?: number;
+  offsetMs: number;
+  durationMs: number;
+  peak: number;
+}
+
+interface FragmentEnergy {
+  peak: number;
+  rms: number;
+}
+
+function upperBound(sorted: readonly number[], value: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function wrapMs(value: number, durationMs: number): number {
+  const wrapped = value % durationMs;
+  return wrapped < 0 ? wrapped + durationMs : wrapped;
+}
+
+/** 只读候选片段（≤120 ms）的实际采样峰值与 RMS；合并所有声道，不复制整曲。 */
+function measureFragment(buffer: AudioBuffer, startMs: number, durationMs: number): FragmentEnergy {
+  const rate = buffer.sampleRate;
+  const length = buffer.length;
+  if (!(rate > 0) || !(length > 0)) return { peak: 0, rms: 0 };
+  const channels = Math.max(1, buffer.numberOfChannels);
+  const frames = Math.max(1, Math.min(length, Math.round(durationMs * rate / 1000)));
+  const base = ((Math.round(startMs * rate / 1000) % length) + length) % length;
+  let peak = 0;
+  let sumSq = 0;
+  for (let ch = 0; ch < channels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < frames; i++) {
+      let idx = base + i;
+      if (idx >= length) idx %= length;
+      const v = data[idx] ?? 0;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+      sumSq += v * v;
+    }
+  }
+  return { peak, rms: Math.sqrt(sumSq / (frames * channels)) };
+}
+
+/** 弱片段最多 4 倍，且 peak × scheduled ≤ 传入增益（保持相对音乐 −9 dB 的输出峰值上限）。 */
+function echoScheduledGain(gain: number, peak: number): number {
+  if (!(peak > 0)) return gain;
+  const boosted = peak < ECHO_WEAK_PEAK ? gain * ECHO_MAX_BOOST : gain;
+  return Math.min(boosted, gain / peak);
 }
 
 /** 让出事件循环一帧；用于分块复制期间接收中断/失败与绘制进度。 */
@@ -111,6 +206,11 @@ export class TrainingMusic {
   private buffer?: AudioBuffer;
   private started = 0;
   private volume = 1;
+  private echo?: { source: AudioBufferSourceNode; gain: GainNode };
+  /** 本局（同一首曲目）实际播放过的时间轴范围，暂停/恢复保留、重开/换曲清空。 */
+  private roundActive = false;
+  private roundStartMs = 0;
+  private playedMaxMs = 0;
 
   private audio() {
     if (!this.context) {
@@ -230,6 +330,28 @@ export class TrainingMusic {
     return times;
   }
 
+  /** 连续播放时某一局音乐窗口 [baseMs, baseMs+durationMs) 内的实际拍点，返回相对 baseMs 的毫秒。 */
+  timelineWindow(baseMs: number, durationMs: number): number[] {
+    const times: number[] = [];
+    if (!this.buffer || !this.beatsMs.length || !(durationMs > 0) || !Number.isFinite(baseMs)) return times;
+    const trackMs = this.buffer.duration * 1000;
+    if (!(trackMs > 0)) return times;
+    const base = Math.max(0, baseMs);
+    const end = base + durationMs;
+    const firstCycle = Math.floor(base / trackMs);
+    for (let cycle = firstCycle; cycle * trackMs < end; cycle++) {
+      const cycleStart = cycle * trackMs;
+      for (const beat of this.beatsMs) {
+        const occurrence = cycleStart + beat;
+        if (occurrence < base) continue;
+        if (occurrence >= end) break;
+        const relative = Math.round(occurrence - base);
+        if (relative < durationMs) times.push(relative);
+      }
+    }
+    return times;
+  }
+
   unlock() {
     if (this.context?.state === 'suspended') void this.context.resume();
   }
@@ -237,24 +359,200 @@ export class TrainingMusic {
   setVolume(volume: number) {
     this.volume = volume;
     if (this.gain) this.gain.gain.value = volume;
+    if (!(volume > 0)) this.stopEcho();
   }
 
-  /** 音乐通道实际生效的增益；未在播放（无源）时为 0。开局后不再随外部配置变化。 */
-  get channelGain() { return this.source ? this.volume : 0; }
+  /** 本局/曲目播放推进；明显回退视为新一轮或回跳，清空旧历史。 */
+  private advancePlayed(sessionMs: number): void {
+    if (!this.roundActive || sessionMs < this.playedMaxMs - ROUND_RESET_TOLERANCE_MS) {
+      this.roundActive = true;
+      this.roundStartMs = Math.max(0, sessionMs);
+      this.playedMaxMs = Math.max(0, sessionMs);
+    } else if (sessionMs > this.playedMaxMs) {
+      this.playedMaxMs = sessionMs;
+    }
+  }
+
+  /** 本局循环时间轴上已完整播放过的最近拍点（新到旧，限次有界，不扫描全曲）。 */
+  private recentBeatOccurrences(playheadMs: number, playedStartMs: number): BeatOccurrence[] {
+    const buffer = this.buffer;
+    const beats = this.beatsMs;
+    const result: BeatOccurrence[] = [];
+    if (!buffer || beats.length === 0) return result;
+    const durationMs = buffer.duration * 1000;
+    if (!(durationMs > 0)) return result;
+    const upperMs = playheadMs - ECHO_ONSET_REQUIRED_MS + 1e-6;
+    const lowerMs = Math.max(playedStartMs, playheadMs - ECHO_MAX_BEAT_AGE_MS);
+    if (upperMs < lowerMs) return result;
+    let cycle = Math.floor(upperMs / durationMs);
+    if (cycle < 0) return result;
+    let localUpper = upperMs - cycle * durationMs;
+    for (let guard = 0; guard < 64 && result.length < ECHO_MAX_BEAT_CANDIDATES; guard++) {
+      const idx = upperBound(beats, localUpper);
+      for (let i = idx - 1; i >= 0 && result.length < ECHO_MAX_BEAT_CANDIDATES; i--) {
+        const beatMs = beats[i]!;
+        const occurrenceMs = cycle * durationMs + beatMs;
+        if (occurrenceMs < lowerMs) return result;
+        result.push({ beatMs, occurrenceMs });
+      }
+      if (cycle === 0) break;
+      cycle--;
+      const lastBeat = beats[beats.length - 1]!;
+      if (cycle * durationMs + lastBeat < lowerMs) break;
+      localUpper = durationMs;
+    }
+    return result;
+  }
+
+  /** 音乐通道实际生效的增益；无源或上下文挂起（并未出声）时为 0。开局后不再随外部配置变化。 */
+  get channelGain() { return this.source && this.context?.state === 'running' ? this.volume : 0; }
+
+  /** 立即用短淡出停掉当前回声；集成静音时可直接无参调用。 */
+  stopEcho(now = this.context?.currentTime ?? 0): void {
+    const echo = this.echo;
+    this.echo = undefined;
+    if (!echo) return;
+    echo.source.onended = null;
+    // 取消斜坡会改变当前值，先记住当前增益再淡出。
+    const held = echo.gain.gain.value;
+    echo.gain.gain.cancelScheduledValues(now);
+    echo.gain.gain.setValueAtTime(held, now);
+    echo.gain.gain.linearRampToValueAtTime(0, now + ECHO_RETRIGGER_FADE_SEC);
+    try {
+      echo.source.stop(now + ECHO_RETRIGGER_FADE_SEC);
+    } catch {
+      // 已自然结束或已停止：无需再停。
+    }
+  }
+
+  /**
+   * 由当前曲目缓冲立即重放最近已完整播放的拍点（带少量预卷），无可用拍点时回退
+   * 有界近期历史。gain 是调用方给出的绝对线性增益上限，不再乘音乐通道增益。
+   */
+  playHitEcho(gain: number): NonNullable<LogEvent['meta']> {
+    const silent = (reason: string): NonNullable<LogEvent['meta']> => ({ audio: 'silent', gain: 0, reason });
+    const ctx = this.context;
+    const buffer = this.buffer;
+    if (!ctx || !buffer || !this.gain) return silent('no-buffer');
+    if (ctx.state !== 'running') return silent('suspended');
+    if (!this.source) return silent('no-source');
+    if (!(this.volume > 0)) return silent('muted');
+    if (!Number.isFinite(gain) || !(gain > 0)) return silent('gain');
+    const now = ctx.currentTime;
+    const durationMs = buffer.duration * 1000;
+    if (!(durationMs > 0)) return silent('no-buffer');
+    const position = now - this.started;
+    if (!(position > 0) || !this.roundActive) return silent('no-history');
+    const playheadMs = position * 1000;
+    const playedStartMs = this.roundStartMs;
+    if (!(playheadMs > playedStartMs)) return silent('no-history');
+
+    let weak: EchoCandidate | null = null;
+    let strong: EchoCandidate | null = null;
+    let strongRms = -1;
+    for (const occurrence of this.recentBeatOccurrences(playheadMs, playedStartMs)) {
+      const startMs = Math.max(playedStartMs, occurrence.occurrenceMs - ECHO_PREROLL_MS);
+      const sliceMs = Math.min(ECHO_DURATION_MS, playheadMs - startMs);
+      if (!(sliceMs > 0)) continue;
+      const offsetMs = wrapMs(startMs, durationMs);
+      const energy = measureFragment(buffer, offsetMs, sliceMs);
+      if (energy.peak < ECHO_SILENT_PEAK) continue;
+      const candidate: EchoCandidate = { beatMs: occurrence.beatMs, offsetMs, durationMs: sliceMs, peak: energy.peak };
+      if (energy.peak >= ECHO_WEAK_PEAK) {
+        // 最多 4 个候选全部评估：取 120 ms 片段 RMS 最强的强拍；平手保留先遇到的最新拍。
+        if (!strong || energy.rms > strongRms) {
+          strong = candidate;
+          strongRms = energy.rms;
+        }
+      } else {
+        // 无强拍时沿用当前语义：保留最近的弱拍。
+        weak ??= candidate;
+      }
+    }
+    let chosen = strong ?? weak;
+    if (!chosen) {
+      const sliceMs = Math.min(ECHO_DURATION_MS, ECHO_FALLBACK_MS, playheadMs - playedStartMs);
+      if (!(sliceMs > 0)) return silent('no-history');
+      const offsetMs = wrapMs(playheadMs - sliceMs, durationMs);
+      const energy = measureFragment(buffer, offsetMs, sliceMs);
+      if (energy.peak < ECHO_SILENT_PEAK) return silent('silent');
+      chosen = { offsetMs, durationMs: sliceMs, peak: energy.peak };
+    }
+    const peakGain = echoScheduledGain(gain, chosen.peak);
+    const floor = Math.fround(peakGain * ECHO_FLOOR_RATIO);
+    const fastValue = peakGain * ECHO_FAST_RATIO;
+    if (!(peakGain > 0) || !(floor > 0) || !(fastValue > floor)) return silent('gain');
+    const durationSec = chosen.durationMs / 1000;
+    const releaseSec = Math.min(ECHO_RELEASE_SEC, durationSec * 0.25);
+    const decayEndSec = durationSec - releaseSec;
+    // 正常 120 ms：1 ms 起音 → 8 ms 满幅保持 → 30 ms 降到 30% → (duration−release) 降到 1% → 8 ms 线性收尾。
+    // 短切片（<30 ms 或 30–50 ms 启动片段）把前段等比压入 decayEnd 的 80%，保持严格单调且留出尾段。
+    const preScale = Math.min(1, (decayEndSec * 0.8) / ECHO_FAST_END_SEC);
+    const attackSec = ECHO_ATTACK_SEC * preScale;
+    const holdEndSec = ECHO_HOLD_END_SEC * preScale;
+    const fastEndSec = ECHO_FAST_END_SEC * preScale;
+    this.stopEcho(now);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const voiceGain = ctx.createGain();
+    source.connect(voiceGain);
+    voiceGain.connect(ctx.destination);
+    const g = voiceGain.gain;
+    const roundUs = (time: number): number => Math.round(time * 1e6) / 1e6;
+    const atAttack = roundUs(now + attackSec);
+    const atHold = roundUs(now + holdEndSec);
+    const atFast = roundUs(now + fastEndSec);
+    const atDecay = roundUs(now + decayEndSec);
+    const atEnd = roundUs(now + durationSec);
+    g.setValueAtTime(0, now);
+    g.linearRampToValueAtTime(peakGain, atAttack);
+    const holdAt = Math.max(atAttack, atHold);
+    if (holdAt > atAttack) g.setValueAtTime(peakGain, holdAt);
+    const fastAt = Math.max(holdAt, atFast);
+    if (fastAt > holdAt) g.exponentialRampToValueAtTime(fastValue, fastAt);
+    const decayAt = Math.max(fastAt, atDecay);
+    if (decayAt > fastAt) g.exponentialRampToValueAtTime(floor, decayAt);
+    g.linearRampToValueAtTime(0, atEnd);
+    const offsetSec = chosen.offsetMs / 1000;
+    source.onended = () => { if (this.echo?.source === source) this.echo = undefined; };
+    try {
+      source.start(now, offsetSec, durationSec);
+    } catch {
+      // 起声失败不影响音乐与输入路径。
+      source.onended = null;
+      return silent('start-failed');
+    }
+    this.echo = { source, gain: voiceGain };
+    const meta: NonNullable<LogEvent['meta']> = {
+      audio: 'echo',
+      gain: peakGain,
+      offsetMs: chosen.offsetMs,
+      durationMs: chosen.durationMs,
+    };
+    if (chosen.beatMs !== undefined) meta.beatMs = chosen.beatMs;
+    return meta;
+  }
 
   sync(elapsedMs: number, playing: boolean) {
     const ctx = this.context;
     if (!ctx || !this.buffer || !this.gain) return;
     const offset = elapsedMs / 1000;
-    if (this.source && playing && Math.abs(ctx.currentTime - this.started - offset) < 0.065) return;
+    const now = ctx.currentTime;
+    if (this.source && playing && Math.abs(now - this.started - offset) < 0.065) {
+      this.advancePlayed(elapsedMs);
+      return;
+    }
+    this.stopEcho(now);
     this.source?.stop();
     this.source = undefined;
     if (!playing || ctx.state !== 'running') return;
+    this.advancePlayed(elapsedMs);
     const source = ctx.createBufferSource();
     source.buffer = this.buffer;
     source.loop = true;
     source.connect(this.gain);
-    this.started = ctx.currentTime - offset;
+    this.started = now - offset;
     source.start(0, offset % this.buffer.duration);
     this.source = source;
   }
@@ -262,6 +560,9 @@ export class TrainingMusic {
   clear() {
     this.stopPreview();
     this.sync(0, false);
+    this.roundActive = false;
+    this.roundStartMs = 0;
+    this.playedMaxMs = 0;
     this.buffer = undefined;
     this.beatsMs = [];
     this.waveform = [];

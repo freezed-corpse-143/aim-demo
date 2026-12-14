@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultSettings, defaultTarget, migrateRound, migrateSettings } from "../../src/store/migrations";
+import { defaultSettings, defaultTarget, defaultTraining, migrateRound, migrateSettings, migrateTraining } from "../../src/store/migrations";
 
 const rhythm = { trackId: "a".repeat(64), displayName: "鼓点.wav", analyzerVersion: "stft-1", targetsShown: 24, windowMs: 80 };
 
@@ -8,6 +8,34 @@ describe("migrateSettings 命中音量", () => {
     expect(defaultSettings().audio.hitVolume).toBe(0.5);
     expect(migrateSettings({ audio: { masterVolume: 0.8 } }).audio.hitVolume).toBe(0.5);
     expect(migrateSettings({ audio: { hitVolume: 0.25 } }).audio.hitVolume).toBe(0.25);
+  });
+});
+
+describe("migrateSettings 进行策略", () => {
+  it("旧配置缺省补 fixed/3，显式非法值原样留给校验", () => {
+    const defaults = defaultSettings().preferences!;
+    expect(defaults.playPolicy).toBe("fixed");
+    expect(defaults.playRounds).toBe(3);
+    const old = migrateSettings({ preferences: { mode: "afterHit" } }).preferences!;
+    expect(old.playPolicy).toBe("fixed");
+    expect(old.playRounds).toBe(3);
+    const bad = migrateSettings({ preferences: { playPolicy: "bogus", playRounds: 0 } }).preferences!;
+    expect(bad.playPolicy).toBe("bogus");
+    expect(bad.playRounds).toBe(0);
+  });
+});
+
+describe("migrateRound 音乐驱动时长", () => {
+  it("1–900 秒回合参数原样保留，训练配置仍夹在 10–300 秒", () => {
+    for (const durationSec of [4, 600]) {
+      const round = migrateRound({ durationMs: durationSec * 1000, params: { durationSec } });
+      expect(round.params.durationSec).toBe(durationSec);
+      expect(round.durationMs).toBe(durationSec * 1000);
+    }
+    expect(migrateTraining({ durationSec: 4 }).durationSec).toBe(10);
+    expect(migrateTraining({ durationSec: 600 }).durationSec).toBe(300);
+    expect(defaultSettings().preferences!.playPolicy).toBe("fixed");
+    expect(defaultTraining().durationSec).toBe(60);
   });
 });
 

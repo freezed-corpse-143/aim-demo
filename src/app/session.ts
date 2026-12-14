@@ -2,6 +2,7 @@ import { createLoop } from "../game/loop";
 import { createSampler } from "../game/sampler";
 import type {
   Hit,
+  LogEvent,
   RenderFrame,
   SessionConfig,
   SessionController,
@@ -432,6 +433,13 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     const spec = specById.get(view.specId);
     if (!spec) return false;
 
+    let hitAudio: LogEvent["meta"];
+    try {
+      hitAudio = deps.onHitAudio?.(hits.length);
+    } catch {
+      hitAudio = { audio: "silent", gain: 0, reason: "failed" };
+    }
+
     const age = elapsedMs - view.bornAtMs;
     const reaction = validReactionMs(age);
     if (reaction !== null) {
@@ -454,6 +462,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       x: crosshair.x / canvas.w,
       y: crosshair.y / canvas.h,
       rtMs: age,
+      ...(hitAudio ? { meta: hitAudio } : {}),
     });
     view.hits++;
     if (view.hits >= spec.hitsRequired) {

@@ -358,13 +358,15 @@ interface HitSoundPack {
 
 实现备注（v0）：素材按 SHA-256 前缀命名（`sa_<12>` / `hs_<12>`），原始字节存 IndexedDB `assets`；归一化增益写入 `HitSoundPack.hit.gainDb`，因为素材元数据没有独立存储。重复导入同一文件复用同一 id。
 
-五段样板：用户本地选取文件名含 `Kill 1` … `Kill 5` 的五段 wav/mp3/ogg；逐段按上述导入规则校验、排序和去重，五段全部成功后才保存/选中。仅成功命中推进序号：第 `hits` 次取 `sequence[(hits - 1) % 5]`；空枪、到期漏球不推进，重开/新局从 Kill 1 开始，暂停恢复沿用本局序号。默认 `hs_gaia` 使用用户提供的 `public/audio/gaia/1.wav` 至 `5.wav`，保留已有选择，加载失败回退合成 click；发布前需确认素材再分发授权。该五段循环属于命中 SFX，不是语音/ducking/另行叠加的连击层。
+五段样板：用户本地选取文件名含 `Kill 1` … `Kill 5` 的五段 wav/mp3/ogg；逐段按上述导入规则校验、排序和去重，五段全部成功后才保存/选中。仅成功命中推进序号：第 `hits` 次取 `sequence[(hits - 1) % 5]`；空枪、到期漏球不推进，重开/新局从 Kill 1 开始，暂停恢复沿用本局序号。默认 `hs_gaia` 使用从 `%USERPROFILE%/AudioWork/aim-demo-gaia-hit-2026-12-13/source/1.wav` 至 `5.wav` 恢复的用户原始完整录音（仓库内 `public/audio/gaia/1.wav` 至 `5.wav`），保留已有选择，加载失败回退合成 click；发布前需确认素材再分发授权。该五段循环属于命中 SFX，不是语音/ducking/另行叠加的连击层。
 
-素材已离线处理：五段由盖亚原始录音滤波降噪并裁到 0.17–0.18 s，峰值 −5.7…−8.1 dBFS。原始录音与处理配方只留在仓库外 `%USERPROFILE%/AudioWork/aim-demo-gaia-hit-2026-12-13`，不是仓库内容，运行时不要求存在；应用只读仓库内成品 WAV，不做运行时 DSP，也不为此新增依赖。
+2026-12-13 的降噪缩尾版已停用。应用直接读取仓库内的五段原录音，不依赖仓库外的备份或处理工具。
 
 `retriggerMs` 仍是防「一局 90 次命中糊成噪音」的关键参数；`polyphony` 仅保留为持久化兼容字段，运行时不再多声叠放。
 
-混音规则：命中音走独立 SFX 总线，不对音乐做 ducking。单声总增益 = 基准 × 命中音量 × 上限（相对同一曲目的音乐通道 −9 dB，线性约 0.355），再乘样本自身的归一化 `gainDb`。有可听音乐时，基准取本局音乐通道的实际总增益（含开局主音量与音乐音量，且不超过当前主音量）；无选曲、音乐静音或音量为 0 时，基准取主音量，命中音独立可听。界面 100% 是通道增益上限，仍是轻提示。`muted` / `hitMuted`、主音量或命中音量为 0 时不发声。新声成功触发后，仍在播的旧命中声在 12 ms（8–15 ms 内）线性淡出再 `stop`，与新声只交叠这段淡出、不硬切也不长期叠放；被拦截或静音的触发不截断已有声。训练以本局音乐通道的起始增益为参考（跨标签改配置不影响本局），设置页试听随草稿并检查选曲是否实际就绪。
+音乐回声与命中音效规则：不对音乐做 ducking。普通训练或严格跟拍中，本局音乐实际可听时，不使用所选命中音效包，而是立即在音乐所用的 AudioContext 内重放最近实际播放过的可用拍点（历史拍点起音）：按播放时钟（`currentTime` 与音源起点之差，不是硬件输出延迟测量）和本局实际播放历史定位；回溯最近 2.5 s 且最多 4 个已完整播放（拍点后至少已有 120 ms 历史）的拍点，按本局循环时间轴与拍谱中的实际拍点时间戳展开（含变速、跳拍和循环接缝），不按固定 1/4 拍或固定 BPM 估算。候选片段从拍点前 4 ms 预卷起，最长 120 ms，且不超过当前播放头与已播放历史；逐声道测量峰值，低于 0.004 的静音/近静音片段跳过。扫描全部候选：强拍点（峰值 ≥0.25）中选 120 ms 片段 RMS 最大者（严格大于才替换，平手保留较新的拍点）；无强拍点时保留最近的弱拍点；无可用拍点或首拍前回退到不超过 100 ms 的实际已播放历史（meta 不含 `beatMs`）。本局已播放历史跨暂停/恢复保留，重开新局、换曲或清理时清空。正常 120 ms 包络：0 起 1 ms 线性升到 `peakGain`，保持满幅到 8 ms，在 30 ms 处指数降到 0.30 × `peakGain`，再指数降到 1%（约 −40 dB，在 duration − 8 ms 处），最后 8 ms 线性收到 0；收尾段为 min(8 ms, 0.25 × duration)，短片段将前三个时间点按 `preScale = min(1, 0.8 × (duration − release) / 30 ms)` 等比压缩以保持包络单调。再次命中先以 4 ms 线性淡出旧回声再接替，不硬切也不长期叠放。回声直接连接 `destination`，使用自身包络与绝对线性增益，不经过音乐通道增益，不暂停、不重启、不压低也不改写音乐。
+
+两个增益与回退：音乐通道增益取本局开局时的主音量 × 音乐音量（本局非静音音乐音量在局内保持不变）；回声与音效包增益由调用方按命中音量规则分别算成绝对值传入，互不覆盖。有可听音乐时回声使用 `echoHitGain`：`audibleMusic = clamp01(musicGain)`，`base = min(clamp01(masterVolume), audibleMusic)`，`ceiling = min(base, max(0, 1 − audibleMusic))`，增益 = `ceiling × clamp01(hitVolume)`；总静音、命中静音或 `audibleMusic = 0` 时为 0。回声以可听音乐通道为 0 dB 基准并受削波余量约束：基线主音量 0.8 × 音乐音量 0.6 × 命中音量 100% 时 `audibleMusic = 0.48`、回声增益 0.48（比旧 −9 dB 的 0.17031 高 9 dB）；保证回声样本峰值不超过传入增益，且最坏单位峰值音乐 + 回声 ≤1。界面命中音量 0–100% 线性缩放该增益。无选曲、音乐静音或音乐音量为 0（不可听/未播放）时回退所选命中音效包（内置盖亚为五段原录音，完整播放，五段循环按命中顺序推进、空枪不推进），其 `hitVolumeGain` 仍以主音量为基准、保持相对音乐通道 −9 dB 上限（线性约 0.355）；有可听音乐时即使回声因无历史等返回静音，也不改用外部音效包。弱片段（峰值 <0.25）最多提升 4 倍，但按输出采样峰值 × 实际调度增益 ≤ 传入绝对增益上限约束，弱片段归一化规则不变。静音实时同步（含跨标签、运行与暂停态）：`muted` / `hitMuted` / 命中音量为 0 时停止旧命中声与回声且后续无声；音乐静音（`musicMuted` 或总静音）立即把音乐音量置 0、淡出停止在飞回声，后续命中改走音效包；取消音乐静音后本局恢复原非静音音乐音量，后续命中改回回声。被抑制或拦截的触发不截断已有声或音乐。音效包单声总增益 = 基准 × 命中音量 × 上限，再乘样本归一化 `gainDb`。音效包新声成功触发后，仍在播的旧声在 12 ms（8–15 ms 内）线性淡出再 `stop`，只交叠这段淡出；总线 `stop` 与音乐 `stopEcho` 用于暂停/静音/退出时淡出在飞声部。训练以本局音乐通道起始增益为参考（跨标签改音乐音量或选曲不改变本局口径）。设置页「命中音试听」始终只预览所选音效包样本（随草稿，不用音乐回声），并检查选曲是否实际就绪。每次命中实际发声（`echo` / `pack` / `click` / `silent`）、增益与回声参数写入该命中的 `LogEvent.meta`（见 §8），不写 `console`，不新增持久化。
 
 ## 7. 命中动画模型
 
@@ -417,6 +419,13 @@ interface RoundLog {
 type LogEvent = { t: number; type: string; targetId?: number; x?: number; y?: number; rtMs?: number; meta?: Record<string, number | string> };
 ```
 
+命中事件 `meta` 记录本次实际发声结果（随既有 `RoundLog.events` 头 JSON 保存，不写 `console`，不新增持久化）：
+
+- 音乐回声：`{ audio: "echo", gain, offsetMs, durationMs, beatMs? }`。`gain` 为最终调度线性增益（含弱片段提升后的绝对值），`offsetMs` 为缓冲内起点（ms，含 4 ms 预卷，跨循环按曲长取模），`durationMs` 为实际片段时长，选用历史拍点时带 `beatMs`（原曲拍点时间戳），历史回退片段不带。
+- 音效包 / 合成 click：`{ audio: "pack" | "click", gain, sampleIndex, packId? }`。`packId` 由主程序在音效包实际发声时补入（click 不带），`sampleIndex` 为 0 起始样本序号（click 为 0）。
+- 静音：`{ audio: "silent", gain: 0, reason }`。`reason` 为实际原因：回声路径如 `no-buffer` / `suspended` / `no-source` / `muted` / `gain` / `no-history` / `silent` / `start-failed`，音效包/总线/调用方如 `unavailable` / `blocked` / `muted` / `failed`。
+- `click` 事件仍使用 `{ hit: 0 | 1 }`。
+
 容量（60 s @120 Hz，1 目标在场）：
 
 | 项 | 字节 |
@@ -430,6 +439,12 @@ type LogEvent = { t: number; type: string; targetId?: number; x?: number; y?: nu
 派生行为指标（读取时计算，不落库）：轨迹总长、平均/峰值速度、空闲占比、方向反转次数、抖动（每步位移标准差）、平均距靶（`model/behavior.ts`）。过冲量与首次命中时间尚未实现。
 
 **隐私**：只记指针位置与目标状态，不记键盘、不记窗口标题、不记录本机原始鼠标 counts。
+
+## 9. 会话生命周期与连续训练
+
+- 会话从已保存配置构建独立快照，设置修改只在下一会话生效。首轮 3 s 倒数；策略为 `fixed` 单轮、`rounds` 同曲 `playRounds` 轮、`endless-single` 同曲无限轮、`endless-list` 本机曲库顺序循环轮换。`fixed` 用 `training.durationSec * 1000`；非 `fixed` 隐藏并忽略已保存的 `training.durationSec`，`prepareRound` 要求当前曲目已加载，按 `roundDurationMs(policy, fixedMs, music.durationMs) = max(1, Math.round(music.durationMs))` 取完整曲目精确毫秒，`endless-list` 每首各用自身时长。首轮后自动进入下一轮不倒计时；活动 canvas、input、renderer 复用，不重建会话外壳。
+- 同一首曲连续轮次使用累计 `baseMs`（按精确轮长推进），严格跟拍通过 `TrainingMusic.timelineWindow(baseMs, durationMs)` 取该轮时间窗内拍点，保持跨轮拍点对齐；切换曲目时加载新曲并重置对应历史。无尽列表从已保存的库内曲目开始（否则第一首），按列表顺序每首一轮并回绕，跳过加载失败或拍谱不可用的曲目且尝试有界；全部失败进入结算并提示，结束/退出恢复已保存背景选择。
+- 每完成一轮正常落库（独立 `Round` 与行为日志）；非 `fixed` 轮次 `Round.durationMs` 为精确曲目毫秒，`Round.params.durationSec = ceil(ms / 1000)`（1–900 整数；`validateRound` 放宽到 1–900，训练设置校验/默认仍 10–300，`migrateParams` 保留）；`SessionConfig.durationMs` 由组局精确传入。中间轮次不显示结算页，仅最终轮/结束/全部失败后显示结算。暂停冻结当前轮，重开当前轮重置其状态与音乐历史，退出本局（Esc 暂停 → 退出本局确认）仅丢弃当前未完成轮次，已保存轮次保留；离开路由/退出清理会话并停止音乐。策略与字段校验见需求与数据模型。
 
 ## 需求里没提、但缺了会返工的
 

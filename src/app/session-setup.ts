@@ -13,6 +13,13 @@ export interface SessionSetupInput {
   beats: number[];
   /** 个人历史命中的均值，音乐模式用作开局 lead。 */
   personalLeadMs: number;
+  /** 首局默认 3000 ms；连续自动下一局传 0。 */
+  countdownMs?: number;
+  /** 当前实际曲目引用/名称；无尽列表轮换时覆盖已保存偏好里的曲目。 */
+  musicId?: string;
+  musicName?: string;
+  /** 覆盖本局精确时长(ms)；音乐驱动策略用当前曲目完整时长。 */
+  durationMs?: number;
 }
 
 export type SessionSetup =
@@ -27,8 +34,8 @@ export function buildSessionSetup(input: SessionSetupInput): SessionSetup {
   const { training, preferences: prefs, seed } = input;
   const spawner = spawnerFromParams(training, seed);
   const config: SessionConfig = {
-    durationMs: training.durationSec * 1000,
-    countdownMs: 3000,
+    durationMs: input.durationMs ?? training.durationSec * 1000,
+    countdownMs: input.countdownMs ?? 3000,
     canvas: input.canvas,
     params: training,
     spawner,
@@ -50,11 +57,13 @@ export function buildSessionSetup(input: SessionSetupInput): SessionSetup {
     if (initialLead !== null) timing.initialLeadMs = initialLead;
     timing.beatStep = prefs.beatStep;
     timing.lifetime = { mode: prefs.aliveMode, ms: prefs.aliveMs, limit: prefs.aliveLimit };
-    const ref = parseMusicRef(prefs.musicId);
+    const musicId = input.musicId ?? prefs.musicId;
+    const musicName = input.musicName ?? prefs.musicName;
+    const ref = parseMusicRef(musicId);
     if (ref?.source === "library") {
       config.rhythm = {
         trackId: ref.id,
-        displayName: prefs.musicName || "本机音乐",
+        displayName: musicName || "本机音乐",
         analyzerVersion: ANALYZER_VERSION,
       };
     }

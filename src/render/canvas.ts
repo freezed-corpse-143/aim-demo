@@ -28,6 +28,112 @@ export function createCanvasRenderer(
   let lastClicks: number | null = null;
   let shotMs = -Infinity;
   const trail = opts.reducedMotion ? undefined : opts.motionFx?.trail.enabled ? opts.motionFx.trail : undefined;
+  // 背景离屏缓存：背景色 + cover 背景图 + 亮度层一次烘焙，之后每帧一次 copy 整面替换。
+  // 缓存键 = 背景参数 + 画布像素尺寸；任一变化即重画，避免每帧缩放 drawImage 与亮度层。
+  let bgCache: HTMLCanvasElement | null = null;
+  let bgCacheCtx: CanvasRenderingContext2D | null = null;
+  let bgKeyBg: string | undefined;
+  let bgKeyImg: HTMLImageElement | undefined;
+  let bgKeyNaturalW = -1;
+  let bgKeyNaturalH = -1;
+  let bgKeyBrightness: number | undefined;
+  let bgKeyW = -1;
+  let bgKeyH = -1;
+  let bgValid = false;
+
+  // 颜色不透明度探测：1×1 离屏画一次再读 alpha，避免手写 CSS 颜色解析。
+  // 结果按背景字符串缓存；无 document 或取不到上下文时按非不透明处理，退回 clear。
+  let probeCtx: CanvasRenderingContext2D | null = null;
+  let opaqueKey: string | undefined;
+  let opaqueValue = false;
+  const isOpaqueColor = (color: string): boolean => {
+    if (opaqueKey === color) return opaqueValue;
+    opaqueValue = false;
+    if (typeof document !== "undefined") {
+      if (!probeCtx) {
+        const probe = document.createElement("canvas");
+        probe.width = 1;
+        probe.height = 1;
+        probeCtx = probe.getContext("2d");
+      }
+      if (probeCtx) {
+        probeCtx.fillStyle = color;
+        probeCtx.fillRect(0, 0, 1, 1);
+        opaqueValue = probeCtx.getImageData(0, 0, 1, 1).data[3] === 255;
+      }
+    }
+    opaqueKey = color;
+    return opaqueValue;
+  };
+
+  /** 把背景完整画一遍；主画布回退路径与离屏缓存共用，保证像素一致。 */
+  const paintBackground = (c: CanvasRenderingContext2D, w: number, h: number): void => {
+    c.globalAlpha = 1;
+    if (opts.background !== undefined) {
+      c.fillStyle = opts.background;
+      c.fillRect(0, 0, w, h);
+    }
+    const img = opts.image;
+    // 破图（complete 但 naturalWidth/Height 为 0）不参与绘制：k=Infinity 会产出 NaN 参数。
+    const cover = !!img && img.naturalWidth > 0 && img.naturalHeight > 0;
+    if (img && cover) {
+      const k = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+      const iw = img.naturalWidth * k, ih = img.naturalHeight * k;
+      c.drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih);
+    }
+    if (opts.brightness !== undefined) {
+      const delta = opts.brightness - (cover ? 1 : 0.35);
+      c.globalAlpha = Math.abs(delta);
+      c.fillStyle = delta < 0 ? "#000" : "#fff";
+      c.fillRect(0, 0, w, h);
+    }
+    c.globalAlpha = 1;
+  };
+
+  /**
+   * 缓存键（背景参数 + 画布像素尺寸）命中则复用，否则重画。
+   * 背景图未加载完或拿不到离屏上下文时返回 false，本次退回旧路径。
+   */
+  const ensureBackgroundCache = (): boolean => {
+    const img = opts.image;
+    if (img && (img.complete === false || !(img.naturalWidth > 0) || !(img.naturalHeight > 0))) {
+      // 未完成或破图：不进缓存，避免把空图烘焙进去并反复命中。
+      bgValid = false;
+      return false;
+    }
+    if (bgValid
+      && bgKeyBg === opts.background
+      && bgKeyImg === img
+      && bgKeyBrightness === opts.brightness
+      && bgKeyW === canvas.width
+      && bgKeyH === canvas.height
+      && bgKeyNaturalW === (img ? img.naturalWidth : -1)
+      && bgKeyNaturalH === (img ? img.naturalHeight : -1)) return true;
+    const w = canvas.width, h = canvas.height;
+    if (typeof document === "undefined" || !(w > 0 && h > 0)) return false;
+    if (!bgCache) {
+      bgCache = document.createElement("canvas");
+      bgCacheCtx = bgCache.getContext("2d");
+    }
+    const c = bgCacheCtx;
+    if (!c) return false;
+    // 改尺寸会重置上下文状态；只在变化时赋值，避免每帧重新分配后备存储。
+    if (bgCache.width !== w) bgCache.width = w;
+    if (bgCache.height !== h) bgCache.height = h;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, w, h);
+    paintBackground(c, w, h);
+    bgKeyBg = opts.background;
+    bgKeyImg = img;
+    bgKeyNaturalW = img ? img.naturalWidth : -1;
+    bgKeyNaturalH = img ? img.naturalHeight : -1;
+    bgKeyBrightness = opts.brightness;
+    bgKeyW = w;
+    bgKeyH = h;
+    bgValid = true;
+    return true;
+  };
+
   // marks 是每点的单调进度：time 存局内时刻，length/hit 存累计路径长度（CSS px）。
   const TRAIL_CAP = 1024;
   const xs = new Float64Array(trail ? TRAIL_CAP : 0);
@@ -147,27 +253,26 @@ export function createCanvasRenderer(
     render(frame: RenderFrame): void {
       const c = ctx;
       if (!c) return;
-      // 先按设备像素清整块表面：CSS 尺寸 × DPR 可能与表面取整后差半个像素，
-      // 只清 CSS 区域会在右/下边缘留下残影。
+      // 先按设备像素处理整块表面：CSS 尺寸 × DPR 可能与表面取整后差半个像素，
+      // 只覆盖 CSS 区域会在右/下边缘留下残影。
       c.setTransform(1, 0, 0, 1, 0, 0);
-      c.clearRect(0, 0, canvas.width, canvas.height);
-      if (opts.background !== undefined) {
+      const w = canvas.width, h = canvas.height;
+      if (opts.image === undefined) {
+        // 不透明纯色会把整面写满，clearRect 可省（写-only，比 clear+fill 便宜）；
+        // 半透明或未设背景色仍需先清屏，否则会叠到上一帧。
+        if (opts.background === undefined || !isOpaqueColor(opts.background)) {
+          c.clearRect(0, 0, w, h);
+        }
+        paintBackground(c, w, h);
+      } else if (ensureBackgroundCache()) {
+        // 缓存与画布同像素尺寸：copy 直接整面替换，无需 clearRect 与逐帧缩放/亮度层。
         c.globalAlpha = 1;
-        c.fillStyle = opts.background;
-        c.fillRect(0, 0, canvas.width, canvas.height);
-      }
-      const img = opts.image;
-      const cover = !!img && img.naturalWidth > 0 && img.naturalHeight > 0;
-      if (img && cover) {
-        const k = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
-        const w = img.naturalWidth * k, h = img.naturalHeight * k;
-        c.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-      }
-      if (opts.brightness !== undefined) {
-        const delta = opts.brightness - (cover ? 1 : 0.35);
-        c.globalAlpha = Math.abs(delta);
-        c.fillStyle = delta < 0 ? "#000" : "#fff";
-        c.fillRect(0, 0, canvas.width, canvas.height);
+        c.globalCompositeOperation = "copy";
+        c.drawImage(bgCache!, 0, 0);
+        c.globalCompositeOperation = "source-over";
+      } else {
+        c.clearRect(0, 0, w, h);
+        paintBackground(c, w, h);
       }
       // 逻辑坐标系固定为 CSS px；DPR 缩放交给变换矩阵。
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -260,6 +365,7 @@ export function createCanvasRenderer(
       const { pixelW, pixelH } = computeSurface(w, h, dpr);
       canvas.width = pixelW;
       canvas.height = pixelH;
+      bgValid = false;
       head = 0;
       count = 0;
       lastMs = null;
@@ -270,6 +376,9 @@ export function createCanvasRenderer(
       head = 0;
       count = 0;
       lastHits = null;
+      bgCache = null;
+      bgCacheCtx = null;
+      bgValid = false;
       ctx = null;
     },
   };

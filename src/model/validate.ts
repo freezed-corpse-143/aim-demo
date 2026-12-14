@@ -210,12 +210,12 @@ export function validateRound(round: Round): ValidationIssue[] {
   const params = round?.params;
   let maxDurationMs: number | null = null;
   if (params) {
-    checkInt(issues, "params.durationSec", params.durationSec, 10, 300, "durationSec");
+    checkInt(issues, "params.durationSec", params.durationSec, 1, 900, "durationSec");
     const durationSecValid =
       isFiniteNumber(params.durationSec) &&
       Number.isInteger(params.durationSec) &&
-      params.durationSec >= 10 &&
-      params.durationSec <= 300;
+      params.durationSec >= 1 &&
+      params.durationSec <= 900;
     if (durationSecValid) maxDurationMs = (params.durationSec + 5) * 1000;
     checkInt(issues, "params.radiusPx", params.radiusPx, 8, 40, "radiusPx");
     checkNumber(issues, "params.areaW", params.areaW, 0.2, 1.0, "areaW");
@@ -310,7 +310,11 @@ export function validateSettings(s: Settings): ValidationIssue[] {
       issues.push({ path: "aliveMode", message: "靶点存活策略无效" });
     checkInt(issues, "aliveMs", p.aliveMs, 200, 10000, "靶点存活时长");
     checkInt(issues, "aliveLimit", p.aliveLimit, 1, 20, "同屏靶点数");
-    if (p.mode === "music" && !p.musicId) issues.push({ path: "musicId", message: "请先在背景中选择音乐并保存" });
+    if (!["fixed", "rounds", "endless-single", "endless-list"].includes(p.playPolicy))
+      issues.push({ path: "playPolicy", message: "进行策略无效" });
+    checkInt(issues, "playRounds", p.playRounds, 1, 50, "同曲局数");
+    if ((p.mode === "music" || p.playPolicy !== "fixed") && !p.musicId)
+      issues.push({ path: "musicId", message: "请先在背景中选择音乐并保存" });
   }
   checkNonEmptyString(issues, "hitSoundPackId", s?.hitSoundPackId, "hitSoundPackId");
   checkNonEmptyString(issues, "hitFxId", s?.hitFxId, "hitFxId");

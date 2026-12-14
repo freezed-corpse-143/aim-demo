@@ -199,6 +199,68 @@ it("acquire 后 start 抛错：释放名额且旧声继续，下一次命中正�
   bus.dispose();
 });
 
+describe("playHit 诊断与停止", () => {
+  it("返回实际发声增益与零基样本序号；合成 click 报 click", async () => {
+    const audio = audioHarness();
+    const bus = createAudioBus({ getVolume: () => 0.5, retriggerMs: 0 });
+    const buffers = Array.from({ length: 5 }, () => ({} as AudioBuffer));
+    bus.setSamples(buffers.map((buffer, index) => ({ buffer, gainDb: index === 1 ? -6 : 0 })));
+    await bus.unlock();
+
+    expect(bus.playHit(0)).toEqual({ audio: "pack", gain: 0.5, sampleIndex: 0 });
+    const second = bus.playHit(6);
+    expect(second).toMatchObject({ audio: "pack", sampleIndex: 1 });
+    expect(second?.gain).toBeCloseTo(0.5 * Math.pow(10, -6 / 20));
+    bus.setSamples(null);
+    expect(bus.playHit(4)).toEqual({ audio: "click", gain: 0.5, sampleIndex: 0 });
+    bus.dispose();
+  });
+
+  it("静音、限流、不可用与起声失败都返回带原因的静音诊断", async () => {
+    const audio = audioHarness();
+    let volume = 0;
+    const bus = createAudioBus({ getVolume: () => volume, retriggerMs: 1_000_000 });
+    expect(bus.playHit(0)).toEqual({ audio: "silent", gain: 0, reason: "unavailable" });
+    await bus.unlock();
+    expect(bus.playHit(0)).toEqual({ audio: "silent", gain: 0, reason: "muted" });
+    volume = 1;
+    expect(bus.playHit(1)).toMatchObject({ audio: "click" });
+    expect(bus.playHit(2)).toEqual({ audio: "silent", gain: 0, reason: "blocked" });
+    bus.dispose();
+    expect(bus.playHit(3)).toEqual({ audio: "silent", gain: 0, reason: "unavailable" });
+
+    const failingAudio = audioHarness();
+    failingAudio.throwOnStart = true;
+    const failingBus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+    await failingBus.unlock();
+    expect(failingBus.playHit(0)).toEqual({ audio: "silent", gain: 0, reason: "failed" });
+    expect(failingBus.stats()).toEqual({ played: 0, blocked: 0, active: 0 });
+    failingBus.dispose();
+  });
+
+  it("stop 淡出当前长音效并释放声部，下一次命中正常发声", async () => {
+    const audio = audioHarness();
+    const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+    const long = {} as AudioBuffer;
+    bus.setSamples([{ buffer: long, gainDb: 0 }]);
+    await bus.unlock();
+
+    bus.playHit(0);
+    const first = audio.sources[0]!;
+    expect(bus.stats().active).toBe(1);
+    bus.stop();
+    expect(first.stopped).toBe(true);
+    expect(first.stopAt).toBeCloseTo(0.012);
+    expect(audio.fades).toEqual([0.012]);
+    expect(bus.stats()).toEqual({ played: 1, blocked: 0, active: 0 });
+
+    bus.stop();
+    expect(bus.playHit(0)).toMatchObject({ audio: "pack", sampleIndex: 0 });
+    expect(bus.stats()).toEqual({ played: 2, blocked: 0, active: 1 });
+    bus.dispose();
+  });
+});
+
 it("非法增益不抛错：NaN/±Inf 一致回落 0 dB", async () => {
   const audio = audioHarness();
   const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });

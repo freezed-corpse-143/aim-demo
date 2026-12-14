@@ -1,6 +1,8 @@
 /**
- * 命中音混音规则（纯函数）：命中音是轻提示，通道增益上限是背景音乐通道的 −9 dB。
- * 实际总增益 = 基准 × 命中音量 × 上限，样本原 gainDb 由总线另乘。
+ * 命中音混音规则（纯函数）：
+ * - hitVolumeGain（pack/click 回退）保持相对音乐通道的 −9 dB 峰值上限。
+ * - echoHitGain 以可听音乐通道基准为 0 dB，并受 1 − audibleMusic 削波余量约束。
+ * 样本原 gainDb 由总线另乘。
  */
 
 import type { Settings } from "../model/types";
@@ -20,4 +22,15 @@ export function hitVolumeGain(audio: Settings["audio"], musicGain: number): numb
   const master = clamp01(audio.masterVolume);
   const base = musicGain > 0 ? Math.min(master, clamp01(musicGain)) : master;
   return base * clamp01(audio.hitVolume) * HIT_VOLUME_CEILING;
+}
+
+/** 回声命中增益：以可听音乐通道为 0 dB 基准，并受 1 − 可听音乐增益的削波余量约束。 */
+export function echoHitGain(audio: Settings["audio"], musicGain: number): number {
+  if (audio.muted || audio.hitMuted) return 0;
+  const master = clamp01(audio.masterVolume);
+  const audibleMusic = clamp01(musicGain);
+  if (!(audibleMusic > 0)) return 0;
+  const base = Math.min(master, audibleMusic);
+  const ceiling = Math.min(base, Math.max(0, 1 - audibleMusic));
+  return ceiling * clamp01(audio.hitVolume);
 }

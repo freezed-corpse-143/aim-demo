@@ -49,6 +49,7 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
     set globalAlpha(value: number) { alpha = value; },
     strokeStyle: "",
     fillStyle: "",
+    globalCompositeOperation: "source-over",
     get lineWidth() { return width; },
     set lineWidth(value: number) { width = value; },
     setTransform: record("setTransform"),
@@ -59,6 +60,7 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: Call[]; size: { w: nu
     fill: record("fill"),
     moveTo: record("moveTo"),
     lineTo: record("lineTo"),
+    drawImage: record("drawImage"),
     stroke: () => calls.push({ op: "stroke", args: [alpha, width] }),
   };
   const canvas = {
@@ -120,8 +122,61 @@ function frame(over: Partial<RenderFrame> = {}): RenderFrame {
 const ops = (calls: Call[], op: string): unknown[][] =>
   calls.filter((c) => c.op === op).map((c) => c.args);
 
+/** 离屏画布：记录 document.createElement("canvas") 次数、烘焙命令与不透明度探测。 */
+function fakeDocument(): { calls: Call[]; stat: { created: number }; size: { w: number; h: number } } {
+  const calls: Call[] = [];
+  const record =
+    (op: string) =>
+    (...args: unknown[]): void => {
+      calls.push({ op, args });
+    };
+  const size = { w: 0, h: 0 };
+  const stat = { created: 0 };
+  const ctx: Record<string, unknown> = {
+    globalAlpha: 1,
+    fillStyle: "",
+    globalCompositeOperation: "source-over",
+    setTransform: record("setTransform"),
+    clearRect: record("clearRect"),
+    fillRect: record("fillRect"),
+    drawImage: record("drawImage"),
+    // 模拟 1×1 读回：rgba(...) 视为半透明，其余颜色不透明。
+    getImageData: (...args: unknown[]) => {
+      calls.push({ op: "getImageData", args });
+      const alpha = String(ctx.fillStyle).includes("rgba(") ? 128 : 255;
+      return { data: [0, 0, 0, alpha] };
+    },
+  };
+  const el = {
+    getContext: () => ctx,
+    get width() {
+      return size.w;
+    },
+    set width(v: number) {
+      size.w = v;
+    },
+    get height() {
+      return size.h;
+    },
+    set height(v: number) {
+      size.h = v;
+    },
+  };
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      createElement: () => {
+        stat.created++;
+        return el;
+      },
+    },
+  });
+  return { calls, stat, size };
+}
+
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "devicePixelRatio");
+  Reflect.deleteProperty(globalThis, "document");
 });
 
 describe("computeSurface", () => {
@@ -454,6 +509,148 @@ describe("createCanvasRenderer", () => {
     r.resize(100, 100);
     expect(calls).toEqual([]);
     expect(canvas.width).toBe(0);
+  });
+});
+
+describe("背景离屏缓存", () => {
+  it("没有可缓存背景时仍保持整面清屏", () => {
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset() });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    expect(ops(calls, "clearRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(calls, "drawImage")).toHaveLength(0);
+  });
+
+  it("同参数第二次 render 复用缓存，不再重建", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const image = { complete: true, naturalWidth: 10, naturalHeight: 20 } as unknown as HTMLImageElement;
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#123456", brightness: 0.6, image });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    // 首帧烘焙背景色 + 亮度层，主画布只做一次 copy 整面替换。
+    expect(ops(doc.calls, "clearRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(doc.calls, "fillRect")).toHaveLength(2);
+    expect(ops(calls, "clearRect")).toHaveLength(0);
+    expect(ops(calls, "drawImage")).toEqual([[expect.anything(), 0, 0]]);
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 16 }));
+    expect(doc.stat.created).toBe(1);
+    expect(ops(doc.calls, "fillRect")).toHaveLength(2);
+    expect(ops(calls, "drawImage")).toHaveLength(2);
+  });
+
+  it("背景参数变化会重建缓存", () => {
+    const doc = fakeDocument();
+    const { canvas } = fakeCanvas();
+    const image = { complete: true, naturalWidth: 10, naturalHeight: 20 } as unknown as HTMLImageElement;
+    const options: { crosshair: CrosshairPreset; background: string; image?: HTMLImageElement } = { crosshair: preset(), background: "#123456", image };
+    const r = createCanvasRenderer(canvas, options);
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 16 }));
+    expect(ops(doc.calls, "fillRect")).toHaveLength(1);
+    options.background = "#654321";
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 32 }));
+    expect(ops(doc.calls, "fillRect")).toHaveLength(2);
+    expect(ops(doc.calls, "fillRect")[1]).toEqual([0, 0, 100, 100]);
+  });
+
+  it("resize 使缓存失效并按新像素尺寸重建", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const image = { complete: true, naturalWidth: 10, naturalHeight: 20 } as unknown as HTMLImageElement;
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#123456", image });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    r.resize(200, 120);
+    r.render(frame({ canvas: { w: 200, h: 120 }, nowMs: 16 }));
+    expect(doc.size).toEqual({ w: 200, h: 120 });
+    expect(ops(doc.calls, "fillRect")).toEqual([[0, 0, 100, 100], [0, 0, 200, 120]]);
+    expect(ops(calls, "drawImage")).toHaveLength(2);
+  });
+
+  it("不透明纯色背景跳过 clearRect，只整面填充一次", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#101929", brightness: 0.7 });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    expect(ops(calls, "clearRect")).toHaveLength(0);
+    expect(ops(calls, "fillRect")).toEqual([[0, 0, 100, 100], [0, 0, 100, 100]]);
+    expect(ops(calls, "drawImage")).toHaveLength(0);
+    expect(ops(doc.calls, "getImageData")).toHaveLength(1);
+    // 纯色不走离屏缓存，只多一个 1×1 探测画布。
+    expect(ops(doc.calls, "fillRect")).toEqual([[0, 0, 1, 1]]);
+  });
+
+  it("半透明背景色仍先整面清屏", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "rgba(0,0,0,0.5)" });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    expect(ops(calls, "clearRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(calls, "fillRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(doc.calls, "getImageData")).toHaveLength(1);
+  });
+
+  it("颜色不透明度按字符串缓存，只探测一次", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#101929" });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 16 }));
+    expect(ops(doc.calls, "getImageData")).toHaveLength(1);
+    expect(ops(calls, "clearRect")).toHaveLength(0);
+    expect(ops(calls, "fillRect")).toHaveLength(2);
+  });
+
+  it("破图（complete=true 但无自然尺寸）不写入背景缓存，修复后重建", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const img = { complete: true, naturalWidth: 0, naturalHeight: 0 };
+    const image = img as unknown as HTMLImageElement;
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#101010", image });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    // 破图不烘焙：不创建离屏画布，也不把非有限坐标交给 drawImage。
+    expect(doc.stat.created).toBe(0);
+    expect(ops(doc.calls, "drawImage")).toHaveLength(0);
+    expect(ops(calls, "clearRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(calls, "fillRect")).toEqual([[0, 0, 100, 100]]);
+
+    img.naturalWidth = 10;
+    img.naturalHeight = 20;
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 16 }));
+    expect(doc.stat.created).toBe(1);
+    expect(ops(doc.calls, "drawImage")).toEqual([[image, 0, -50, 100, 200]]);
+  });
+
+  it("背景图未加载完时不烘焙空图，退回旧路径并下次重试", () => {
+    const doc = fakeDocument();
+    const { canvas, calls } = fakeCanvas();
+    const img = { complete: false, naturalWidth: 0, naturalHeight: 0 };
+    const image = img as unknown as HTMLImageElement; // 测试桩：只需 drawImage 读取的字段
+    const r = createCanvasRenderer(canvas, { crosshair: preset(), background: "#101010", image });
+    r.resize(100, 100);
+    r.render(frame({ canvas: { w: 100, h: 100 } }));
+    expect(doc.stat.created).toBe(0);
+    expect(ops(doc.calls, "fillRect")).toHaveLength(0);
+    // 回退路径：先清屏，再逐层画背景色。
+    expect(ops(calls, "clearRect")).toEqual([[0, 0, 100, 100]]);
+    expect(ops(calls, "fillRect")).toEqual([[0, 0, 100, 100]]);
+
+    img.complete = true;
+    img.naturalWidth = 10;
+    img.naturalHeight = 20;
+    r.render(frame({ canvas: { w: 100, h: 100 }, nowMs: 16 }));
+    expect(ops(doc.calls, "fillRect")).toHaveLength(1);
+    // cover：k = max(100/10, 100/20) = 10 → 100×200，垂直居中偏移 -50。
+    expect(ops(doc.calls, "drawImage")).toEqual([[image, 0, -50, 100, 200]]);
+    // 首帧回退路径仍会 drawImage(未完成图)，随后缓存命中改为一次 copy。
+    expect(ops(calls, "drawImage").at(-1)).toEqual([expect.anything(), 0, 0]);
   });
 });
 

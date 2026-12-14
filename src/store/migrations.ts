@@ -106,7 +106,7 @@ export function defaultPreferences(): Preferences {
     marker: true, trail: false, trailMode: "hit", trailLengthPx: 300, trailLengthMs: 150,
     mode: "afterHit", intervalMs: 1000, beatStep: 2,
     leadMs: 0, aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
-    position: "uniform", saveHistory: true,
+    position: "uniform", playPolicy: "fixed", playRounds: 3, saveHistory: true,
   };
 }
 
@@ -335,6 +335,7 @@ function migrateSpawner(v: unknown): SpawnerConfig {
 function migrateParams(v: unknown): RoundParams {
   const o = isObj(v) ? v : {};
   return {
+    // 回合快照允许音乐驱动的 1–900 秒；训练配置的 10–300 限制只在 migrateTraining/validateTraining。
     durationSec: int(o.durationSec, 60),
     radiusPx: int(o.radiusPx, 16),
     areaW: num(o.areaW, 0.6),

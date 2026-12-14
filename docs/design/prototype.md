@@ -8,7 +8,7 @@
 |---|---|
 | 文件 | `%USERPROFILE%\designs\out\fps-training-prototype.figcraft` |
 | 编辑 | FigCraft（GUI 打开，存回原处） |
-| 结构 | 7 个主页面，Settings 细分 07.1–07.7 七个 1440×900 帧，另有保存/重置反馈与组件页 |
+| 结构 | 7 个主页面，Settings 原细分 07.1–07.7 七个 1440×900 帧，另有保存/重置反馈与组件页；实现新增「进行」分区后共 8 项（数据与关于顺延第 8） |
 | 版式 | `#F5F5F5` 是 FigCraft 工作区底色，不是页面配色。01–06 主帧：01/02/05/06 白底灰阶，03/04 暗色（训练与暂停遮罩）；07 设置帧为白底 + 蓝色强调 |
 | 仓库副本 | `designs/`（当前为空；同步策略见 §6） |
 
@@ -24,7 +24,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 04 | Paused | `#/paused` | `ui/screens/paused.ts` | 冻结画面 + 遮罩 + 继续/重开/调参/退出 |
 | 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、三出口 |
 | 06 | Stats | `#/stats` | `ui/screens/stats.ts` | 准确率实线 + 反应虚线、筛选、历史表 |
-| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置 |
+| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
 | 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
 ### 2.1 样式归属与改动规则
@@ -44,7 +44,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 主按钮 / 次按钮 | Home/Setup/Paused/Result | `.btn`、`.btn--primary` | 每屏最多一个主按钮 |
 | 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 松手后生效，Settings 随分区草稿保存 |
 | 训练预览 | Setup | `.preview` + 数据驱动 CSS 变量 | 靶点直径取 `radiusPx × 2`，虚线框取 `areaWPct / areaHPct`；松手保存后随参数重绘 |
-| 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 的通道增益上限，默认 50%；100% 仍比背景音乐通道低约 9 dB。无音乐时按主音量独立播放，不压低音乐；为 0 时提示「命中音已静音」 |
+| 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 线性缩放，默认 50%，同时作用于音乐回声与命中音；有可听音乐时回声以音乐通道为 0 dB 基准并受 `1 − 可听音乐增益` 削波余量约束（弱片段回声提升受该绝对峰值上限约束），无音乐回退音效包仍比音乐通道低约 9 dB。无音乐或音乐静音/音量为 0 时按主音量播放所选命中音，不压低音乐；为 0 时提示「命中音已静音」 |
 | 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
 | 开关 | Settings（Y 轴/静音等） | `input[type=checkbox]` + `data-field` | 自定义开关外观，随分区草稿保存 |
@@ -54,7 +54,8 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 准星 | Playing | `render/crosshair.ts` | 参数化线条/描边；移动与点击扩散仅影响内线 |
 | 主准星代码导入 | Settings → Playing | `model/valorant-code.ts` + `render/canvas.ts` | 粘贴即预览，按可见范围自动放大并标明倍率；保存后按实际尺寸训练，可切回默认；忽略 ADS/狙击镜 |
 | 命中反馈 | Playing | `render/fx.ts` | ring + × marker；reduced-motion 退化 |
-| 文件导入 | Settings | `.pref-file` + `data-hook=background-music` / `background-image` / `hit-sound-file` / `kill-sequence-files` | 单段命中音或用户自备 Kill 1–5 五段导入；格式/大小/编号错误走页内提示，默认使用盖亚的复仇五段音效 |
+| 文件导入 | Settings | `.pref-file` + `data-hook=background-music` / `background-image` / `hit-sound-file` / `kill-sequence-files` | 单段命中音或用户自备 Kill 1–5 五段导入；格式/大小/编号错误走页内提示，默认使用盖亚的复仇五段原录音 |
+| 命中反馈 | Playing / Settings → 音效 | `src/audio/music.ts`、音效试听 `data-action=preview-sound` | 可听音乐（普通训练或严格跟拍）时，命中改为立即重放最近已播放的可用拍点起音（最近 2.5 s / 最多 4 候选，前置 4 ms 预卷，最长 120 ms；强拍中选 120 ms RMS 最大、平手取较新，无强拍取最近弱拍；无可用拍点或首拍前回退不超过 100 ms 的实际已播放历史；1 ms 起音、保持至 8 ms、30 ms 指数降至 30%、再指数降至 1%、末尾 8 ms 线性收尾），替代所选音效包且不改变底层音乐；即使回声静音也不改用外部音效包；再次命中先 4 ms 淡出旧回声。本局历史跨暂停/恢复保留，重开或换曲清空。无音乐、音乐静音或音乐音量为 0 回退所选音效包（内置盖亚播放五段原录音，五段顺序不变）；全局或命中静音时停止旧声与回声且后续无声；音乐静音/取消静音实时切换回声与音效包。设置页试听仍只预览所选音效样本 |
 | 音频状态提示 | Playing/Settings | `data-hud=audio` + `aria-live` | 未解锁、静音、命中音量 0 或不支持时说明原因；解锁后更新 |
 | 校准区 | Calibration | `[data-hook=cal-pad]`、`data-hud=cal-*`、`data-action=cal-swipe` / `cal-reset` / `cal-save` / `cal-cancel` | 指针锁定、水平划动、空格结束单次；三次取均值，可重测、保存或取消 |
 | 目标球 | Playing | `render/canvas.ts` | 圆 + 半径由 `TargetSpec` 决定 |
