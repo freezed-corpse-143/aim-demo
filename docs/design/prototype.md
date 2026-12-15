@@ -22,9 +22,9 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 02 | Setup | `#/setup` | `ui/screens/setup.ts` | 时长/半径/区域/延迟、难度预设、暗色预览、开始 |
 | 03 | Playing | `#/playing` | `ui/screens/playing.ts` | 准星、目标、命中/点击/倒计时/实时准确率、Esc 提示 |
 | 04 | Paused | `#/paused` | `ui/screens/paused.ts` | 冻结画面 + 遮罩 + 继续/重开/调参/退出 |
-| 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、三出口 |
+| 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、训练录像卡片（开启录制且成功时）与「下载录像」、三出口 |
 | 06 | Stats | `#/stats` | `ui/screens/stats.ts` | 准确率实线 + 反应虚线、筛选、历史表 |
-| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「生成策略」分区 4 的「位置策略」下拉顺序为 默认随机（区域内）/范围随机（中心圆内）/限制 X 坐标变化/限制 Y 坐标变化/限制与上一靶距离/画布中心（固定），按所选策略条件显示生成区域、中心圆半径（`positionRadiusPx`，默认 120）或相邻阈值（`positionThresholdPx`，默认 200）字段，均 0–10000 整数；区域预览显示区域宽高比例与靶点颜色；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
+| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「数据与关于」含「保存训练历史」「录制训练」「记录鼠标轨迹」开关及录像限制说明；「生成策略」分区 4 的「位置策略」下拉顺序为 默认随机（区域内）/范围随机（中心圆内）/限制 X 坐标变化/限制 Y 坐标变化/限制与上一靶距离/画布中心（固定），按所选策略条件显示生成区域、中心圆半径（`positionRadiusPx`，默认 120）或相邻阈值（`positionThresholdPx`，默认 200）字段，均 0–10000 整数；区域预览显示区域宽高比例与靶点颜色；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
 | 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
 ### 2.1 样式归属与改动规则
@@ -48,6 +48,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 线性缩放，默认 50%，同时作用于音乐回声与命中音；有可听音乐时回声以音乐通道为 0 dB 基准并受 `1 − 可听音乐增益` 削波余量约束（弱片段回声提升受该绝对峰值上限约束），无音乐回退音效包仍比音乐通道低约 9 dB。无音乐或音乐静音/音量为 0 时按主音量播放所选命中音，不压低音乐；为 0 时提示「命中音已静音」 |
 | 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
 | 回声策略 | Settings → 音效 | `select[data-field=echoStrategy]` + 条件 `input[data-field=echoBoostDb/echoBoostMs]` | 标签「回声策略」，选项顺序：回声切片（重放拍点）`slice`（默认）、短时增强（放大背景音乐）`boost`；仅 `boost` 显示「短时增强增益 (dB)」（0–12 整数，默认 6）与「短时增强时长 (ms)」（50–400 整数，默认 150）。本区「恢复默认」重置为 `slice/6/150`；保存后写入 `preferences`，下一局生效 |
+| 训练录制（设置/结算） | Settings → 数据与关于 / Result | `input[data-field=recordTraining]`、`[data-hook="recording"]`、`[data-action="download-recording"]`、`[data-hook="recording-notice"]` | 默认关闭；成功卡片显示文件名·大小·时长 + 「下载录像」 + 保留提示；失败/空数据/无音轨走 notice；不持久化，仅当前结算页，细节见 §3.3 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
 | 开关 | Settings（Y 轴/静音等） | `input[type=checkbox]` + `data-field` | 自定义开关外观，随分区草稿保存 |
 | 分区导航 | Settings | `data-section` + `aria-current` | 左侧纵向分区，切换前确认未保存修改 |
@@ -115,6 +116,27 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 - 选择 `boost` 时显示条件字段：短时增强增益 (dB)（`data-field=echoBoostDb`，0–12 整数，默认 6）与短时增强时长 (ms)（`data-field=echoBoostMs`，50–400 整数，默认 150）；输入框空值或越界不写入草稿。切回 `slice` 隐藏字段但保留已填草稿值，仍随本分区保存。
 - 提示区说明：回声切片从最近可用拍点中选起音，弱音会适当增强；短时增强在命中瞬间放大一段背景音乐后恢复原音量，受削波余量限制；命中音量同时控制回声强度与短时增强幅度，命中音静音或命中音量为 0 时两者均不生效。
 - 恢复默认只重置本分区草稿（含 `echoStrategy=slice`、`echoBoostDb=6`、`echoBoostMs=150`），保存后写入 `aim:v0:settings` 的 `preferences`；其他分区草稿不受影响。训练中修改设置于下一局生效。
+
+### 3.3 设置 · 数据与关于与结算页训练录像（2026-12-15）
+
+**设置 → 数据与关于（分区 7）**：
+
+- 在「保存训练历史」与「记录鼠标轨迹」之间新增「录制训练」开关（`data-field=recordTraining`，默认关闭）；随本分区草稿保存/恢复默认，保存按钮文案为「保存设置」，成功后底部提示「设置已保存，当前分区已生效」。保存写入 `aim:v0:settings` 的 `preferences.recordTraining`，下一局生效。
+- 「关于 Aim Demo」说明区补充录像限制：录制画面与声音，不含页面顶部计数 HUD；每次训练最长 5 分钟，仅保存在本机；录像仅保留在当前结算页，刷新、开始下一局或退出后不保留，需在结算页手动点击「下载录像」保存。
+
+**Result 训练录像卡片**：
+
+- 录制成功且当前结果可用时，在命中分布卡片之后展示 `data-hook="recording"` 卡片：标题「训练录像」，一行 `fileName · sizeLabel · durationLabel`（例 `aim-recording-20261215-233603.webm · 248.7 KB · 0:10`），操作按钮「下载录像」（`data-action=download-recording`，`.btn` 次按钮样式），下方保留提示「录像仅保留在当前结算页，刷新、开始下一局或退出后不保留；请手动下载保存。」。
+- 失败/不支持/空数据以 `data-hook="recording-notice"` 文本提示（`role=status`），不显示下载按钮、不阻断结算；仅有画面无音轨时仍显示卡片并附提示「未捕获到声音输出，已仅保存画面。」。
+- 关闭「录制训练」时结算页不渲染录像卡片、下载按钮或提示。录像不写入历史/统计，刷新或开始下一局即释放。
+
+### 3.4 设置 · 背景音乐 M4A 导入（2026-12-16）
+
+- 两处音乐文件输入（「设置 → 背景」的「导入本地音乐」与「设置 → 背景 / 本机音乐库」的导入入口）`accept` 均含 `.m4a`：背景面板为 `.mp3,.wav,.ogg,.m4a`，曲库面板为 `.mp3,.ogg,.wav,.m4a`；库路径下方提示「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」。
+- 上传并分析完成后，曲库行显示 `<时长> / M4A`（已分析则追加 `· 已缓存拍谱`）与 `可跟拍` / `仅背景` / `待分析` 状态，当前卡片显示 `约 X BPM · N 个鼓点`（无可靠鼓点时为「未检测到可靠鼓点，仅作背景音乐」）。
+- 非法文件类型页内提示「请选择 MP3、WAV、OGG 或 M4A 音乐」；服务端拒绝时按错误码提示「仅支持 MP3、WAV、OGG 或 M4A 音乐」或「音乐文件或参数无效」。M4A 仅接受单一 AAC 音轨（真实视频流、多音轨、非 AAC 拒绝）。
+- 导入完成但尚未保存的曲目在曲库列表中显示为禁用行「<曲名> · <时长> / 待保存 · 保存后入库」，状态为「可跟拍 / 仅背景」，右标「待保存」，`全部曲目` 计数含该行，且不显示「本机音乐库还是空的」；重选或重导已保存且当前生效的同一首不显示待保存、不拦截离开。
+- 时长显示沿用 `m:ss` 向下取整（如 207935 ms 显示 `3:27`）。
 
 ## 4. 交互与状态约定
 

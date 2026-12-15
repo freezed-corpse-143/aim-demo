@@ -65,6 +65,11 @@ import { createCanvasRenderer } from "./render/canvas";
 import { crosshairPreviewStyle } from "./render/crosshair";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
+import {
+  createRecordingController,
+  formatRecordingDuration,
+  formatRecordingSize,
+} from "./audio/recording";
 import { attachHitDiagnostics, echoHitGain, hitBoostFactor, hitVolumeGain } from "./audio/hit-gain";
 import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
 import { h, render } from "./ui/dom";
@@ -73,7 +78,7 @@ import { homeScreen } from "./ui/screens/home";
 import { setupScreen, type SetupPreset } from "./ui/screens/setup";
 import { playingScreen } from "./ui/screens/playing";
 import { pausedScreen } from "./ui/screens/paused";
-import { resultScreen } from "./ui/screens/result";
+import { resultScreen, type ResultRecording } from "./ui/screens/result";
 import { statsScreen } from "./ui/screens/stats";
 import { settingsScreen } from "./ui/screens/settings";
 import { calibrationScreen } from "./ui/screens/calibration";
@@ -149,6 +154,7 @@ let draft: SettingsDraft;
 let media = new TrainingMedia();
 let pendingMedia = new TrainingMedia();
 const music = new TrainingMusic();
+const recording = createRecordingController();
 const libraryStore = createMusicStore(window.fetch.bind(window));
 const selection = new MusicSelection(libraryStore, async id => await assetStore?.get(id) ?? null,
   (file, signal, options) => music.load(file, signal, options));
@@ -341,6 +347,21 @@ function hudNow(): RenderHud {
   };
 }
 
+function resultRecording(): ResultRecording | undefined {
+  const current = recording.current();
+  if (!current) return undefined;
+  if (current.status === "ready") {
+    return {
+      status: "ready",
+      fileName: current.fileName,
+      sizeLabel: formatRecordingSize(current.size),
+      durationLabel: formatRecordingDuration(current.durationMs),
+      ...(current.notice ? { notice: current.notice } : {}),
+    };
+  }
+  return { status: "unavailable", notice: current.notice };
+}
+
 function view(route: RouteId): VNode {
   const { settings: s, training: t } = config.snapshot();
   const last = route === "result" && lastResult ? lastResult : rounds[0] ?? null;
@@ -408,6 +429,7 @@ function view(route: RouteId): VNode {
         startedAtLabel: last ? formatWhen(last.startedAt) : "—",
         behavior: lastBehavior,
         historyNotice: lastHistoryNotice ?? undefined,
+        recording: resultRecording(),
         ...(last ? { hits: last.hits.map(hit => ({ x: hit.x, y: hit.y })), area: last.canvas } : {}),
       });
     }
@@ -617,6 +639,7 @@ function pauseSession(): void {
   if (roundTransitioning) return;
   if (!flow.send("pause")) return;
   activeSession?.pause();
+  recording.pause();
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
@@ -624,6 +647,7 @@ function resumeSession(): void {
   if (roundTransitioning) return;
   if (!flow.send("resume")) return;
   pauseNotice = null;
+  recording.resume();
   router.navigate(SCREEN_OF[flow.phase()]);
 }
 
@@ -758,11 +782,19 @@ function launchRound(
       },
       onFrame: (frame) => {
         if (ended) return;
-        if (frame.hud.state === "playing" && activeRoundStartedAt === null) {
+        const firstPlayingFrame = frame.hud.state === "playing" && activeRoundStartedAt === null;
+        if (firstPlayingFrame) {
           activeRoundStartedAt = new Date().toISOString();
         }
         lastFrame = frame;
         music.sync(baseMs + frame.nowMs, frame.hud.state === "playing");
+        if (firstPlayingFrame && run.savedPrefs.recordTraining) {
+          recording.start({
+            enabled: true,
+            canvas,
+            audio: music.channelGain > 0 ? music : audio,
+          });
+        }
         activeRenderer?.render(frame);
         updateHud(frame.hud);
       },
@@ -843,6 +875,7 @@ function disposeSession(): void {
   pauseNotice = null;
   activeRoundStartedAt = null;
   roundTransitioning = false;
+  recording.discardActive();
   playEpoch++;
   playRun = null;
   deferRestore = false;
@@ -853,6 +886,8 @@ async function finalizePlayRun(run: PlayRun, notice?: string): Promise<void> {
   if (playRun !== run || run.epoch !== playEpoch) return;
   roundTransitioning = true;
   await Promise.all(run.pendingPersists.map(task => task.catch(() => {})));
+  if (playRun !== run || run.epoch !== playEpoch) return;
+  await recording.stop();
   if (playRun !== run || run.epoch !== playEpoch) return;
   if (notice !== undefined) lastHistoryNotice = notice;
   const needsAwaitRestore = run.policy === "endless-list" || deferRestore;
@@ -994,7 +1029,10 @@ async function mountSession(): Promise<void> {
   if (!canvas) return;
 
   if (activeSession) {
-    if (activeSession.snapshot().state === "paused") activeSession.resume();
+    if (activeSession.snapshot().state === "paused") {
+      activeSession.resume();
+      recording.resume();
+    }
     attachView(canvas);
     return;
   }
@@ -1288,7 +1326,11 @@ function paint(route: RouteId): void {
   if (route === "playing" && lastPainted === "playing") return;
   if (route === "settings" && lastPainted !== route) beginSection(section);
   if (route !== "settings" && lastPainted === "settings") beginSection(section);
-  if (route === "paused") music.sync(0, false);
+  if (route !== "result") recording.clearResult();
+  if (route === "paused") {
+    music.sync(0, false);
+    recording.pause();
+  }
   const phase = PHASE_OF[route];
   if (phase) flow.sync(phase);
   // 离开会话屏（如暂停后「调整参数」）会销毁会话，阶段必须回到 idle，否则残留 paused 会拒绝下一次启动。
@@ -1590,8 +1632,12 @@ async function loadSelection(start: () => Promise<void>, userChoice: boolean) {
     if (userChoice) {
       draft.preferences.musicId = selection.id;
       draft.preferences.musicName = selection.name;
-      draft.dirty = true;
-      settingsMessage = "已载入预览，保存后生效";
+      const saved = config.snapshot().settings.preferences;
+      // 重选/重导已保存且当前生效的同一首不算修改，不再显示待保存或拦截离开。
+      if (saved?.musicId !== selection.id || saved.musicName !== selection.name) {
+        draft.dirty = true;
+        settingsMessage = "已载入预览，保存后生效";
+      } else if (!draft.dirty) settingsMessage = "";
     }
     // 已入库的曲目可立刻写缓存；新导入的要等保存时发布后再写。
     // 启动/非用户恢复可能发生在设置草稿创建前，只依据实际选中的引用判断。
@@ -1741,7 +1787,7 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
       break;
     }
     case "hollow": p.hollow = value === "true"; break;
-    case "rawInput": case "saveHistory": case "marker": p[key] = checked; break;
+    case "rawInput": case "saveHistory": case "recordTraining": case "marker": p[key] = checked; break;
     case "trail":
       p.trail = checked;
       paint("settings");
@@ -1803,10 +1849,12 @@ function applyAction(action: string, id?: string): void {
   switch (action) {
     case "start":
     case "replay":
+      recording.discard();
       disposeSession();
       step("restart");
       return;
     case "restart":
+      recording.discard();
       if (flow.phase() === "paused" && playRun && activeSession) {
         music.sync(0, false);
         audio?.stop();
@@ -1833,9 +1881,19 @@ function applyAction(action: string, id?: string): void {
       return;
     case "quit":
       if (!confirmQuit()) return;
+      recording.discard();
       disposeSession();
       step("quit");
       return;
+    case "download-recording": {
+      const current = recording.current();
+      if (current?.status !== "ready") return;
+      const link = document.createElement("a");
+      link.href = current.url;
+      link.download = current.fileName;
+      link.click();
+      return;
+    }
     case "calibrate":
       if (draft?.dirty && !window.confirm("校准使用已保存的输入设置。放弃当前修改并继续？")) return;
       calibrationRun = null;
@@ -2164,6 +2222,7 @@ async function boot(): Promise<void> {
       blurTimer = null;
     }
   });
+  window.addEventListener("pagehide", () => recording.discard());
 
   // 训练/暂停页禁止浏览器右键菜单；其它路由保持原生行为（可粘贴、可检查页面）。
   document.addEventListener("contextmenu", (event) => {

@@ -3,14 +3,14 @@
 > 本项目**只有这一份进度文档**。每次改动完成、每次提交前，更新下表的「状态 / 证据 / 下一步」。
 > 不要新建 `progress.md`、`TODO.md` 或类似文件。
 
-最后更新：2026-12-15 · 索引：`codegraph init`（历史快照：36 文件 / 622 节点 / 1 915 边）
+最后更新：2026-12-16 · 索引：`codegraph init`（历史快照：36 文件 / 622 节点 / 1 915 边）
 
 ## 0. 快照
 
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
 | 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元/集成测试 | **579 项 / 48 文件**（当前全量，含 perf） | `./node_modules/.bin/vitest run`（2026-12-15；旧值 504/47、509/46 见 §6） |
+| 单元/集成测试 | **619 项 / 49 文件**（当前全量，含 perf） | `./node_modules/.bin/vitest run`（2026-12-16；旧值 618/49、613/49、579/48、504/47、509/46 见 §6） |
 | 浏览器验收 | 真人确认锁定/命中、暂停/恢复/失焦、结算/历史；原始输入回退与 4K 真机暂不具备测试条件 | 见 §6 证据 |
 | 运行时依赖 | 0 | `package.json` |
 
@@ -40,8 +40,9 @@
 | M15 | 端到端门禁与异常处理 | 🟡 | 固定 seed 集成 + 可重跑 E2E（暂停作废/完局落库/筛选）；按条存储/旧数组/清空双标签与写失败注入已验；真实指针命中尚无 E2E 证据 |
 | M16 | 工程规范落地 | ✅ | 边界/CI/版本/性能门禁已建；`app/` 会话与结算用例、会话状态机、`Logger` 注入、导入失败走 UI 提示均已落地，见 §10 |
 | M17 | 分区设置与训练外观 | ✅ | 原型已通过；七分区、草稿保存、背景、准星、靶点、试听及本地设置已接，见 §6 |
-| M18 | 靶点生成策略与音乐节奏训练 | 🟡 二期阶段 5 完成，用户已确认跟拍手感；stft-2 待实曲复听；位置策略（uniform/center/circle/x/y/distance）与命中短时增强策略（echoStrategy boost）已接入并完成设置页浏览器验收 | 跟拍出靶「很合节拍」；旧歌主动迁入与实曲听感待确认，旧缓存由 stft-2 下次自动重算，见 §8.2；首页恢复不依赖设置草稿，冷缓存回写已验；位置策略选项/参数/持久化与「上一靶」相邻语义见需求 §4 与运行时 §4；命中短时增强策略/参数/持久化见 §6 与原型 §3.2，用户实曲确认短时增强效果很好（2026-12-15），见 §8。 |
+| M18 | 靶点生成策略与音乐节奏训练 | 🟡 二期阶段 5 完成，用户已确认跟拍手感；stft-2 待实曲复听；位置策略（uniform/center/circle/x/y/distance）、命中短时增强策略（echoStrategy boost）与 M4A 音乐导入（AAC 单音轨）已接入并完成设置页浏览器验收 | 跟拍出靶「很合节拍」；旧歌主动迁入与实曲听感待确认，旧缓存由 stft-2 下次自动重算，见 §8.2；首页恢复不依赖设置草稿，冷缓存回写已验；位置策略选项/参数/持久化与「上一靶」相邻语义见需求 §4 与运行时 §4；命中短时增强策略/参数/持久化见 §6 与原型 §3.2，用户实曲确认短时增强效果很好（2026-12-15），见 §8；M4A 音乐导入支持见 §6（2026-12-16，隔离 Edge 真曲验收），仅 AAC 编码 M4A 可用，ALAC 等非 AAC 被拒。 |
 | M19 | 进行策略与连续训练 | 🟡 实现与主要浏览器路径已验；可选错误路径未跑 | Settings「进行」分区共 8 项导航、四策略与可调单局时长；`durationSec` 10–300 仅 fixed 显示使用，非 fixed 按当前曲目完整时长（Round 快照 1–900 秒、`params.durationSec` 向上取整）；固定/多轮/无尽单曲/无尽列表主路径实跑，退出仅丢当前轮并保留已完成轮；进行分区摘要已缩短为单行（曲名单独显示），tsc 0、tests/ui 3 文件 40 项通过，截图确认无重叠/溢出；未跑非固定无音乐/空库保存错误 UI 与真实曲目加载失败（相关单测覆盖策略/边界/缺音乐）。 |
+| M20 | 训练录制与保存 | ✅ | Settings「数据与关于」`recordTraining` 开关（默认关）+ 首帧开录（跨连续轮次一份）/暂停同步/5 分钟上限/结算前停止；`canvas.captureStream(60)` + 原生 `MediaRecorder`，音频输出端抽头（音乐或命中音，不改播放图）；结算「训练录像」卡片与手动下载，Blob 不落库；隔离 Edge 验收通过，限制见 §8 与运行时 §10 |
 
 ## 2. M9b 训练会话核心（已完成证据）
 
@@ -237,6 +238,10 @@ S3 接线（2026-12-12）：
 | 音乐策略按整曲时长（2026-12-14） | `fixed` 仍用 `training.durationSec * 1000`；非 `fixed` 隐藏并忽略已保存的 `training.durationSec`（浏览器用 10 s decoy），`prepareRound` 要求当前曲目已加载，按 `roundDurationMs(policy, fixedMs, music.durationMs) = max(1, round(music.durationMs))` 取整曲精确 ms；`Round.durationMs` 为精确曲目 ms，`params.durationSec = ceil(ms / 1000)`（1–900），`validateRound` 放宽到 1–900 整数，训练设置校验/默认仍 10–300，`migrateParams` 保留。同曲连续轮次 `baseMs` 按精确轮长推进，严格跟拍用 `timelineWindow(baseMs, durationMs)`，无尽列表每首用自身时长；纯辅助函数在 `play-policy.ts`。双端 tsc、边界检查退出 0；vitest 40 文件 457 项通过（`%TEMP%/aim-fulltrack-tests-20261214.log`；model/UI 切片日志 `.../aim-music-round-logs/`）。隔离 Edge + `--test-library --port 5204`（合成 A=4000 ms、B=6000 ms，训练 durationSec=10 decoy，真实 UI）：fixed 显示 durationSec，rounds/endless 隐藏并显示整曲时长文案；fixed + A 仍 round durationMs=10000/sec10、结果 12968 ms；rounds x=2 + A 首轮约 6.89 s 已落库仍继续，结果 10.88 s，两轮 durationMs=4000/sec4 rhythm A；endless-list 保存 A 4000/sec4 → B 6000/sec6 后进入第三轮，网络加载 A/B，退出保留背景 A；endless-single A 4000/sec4 落库后进入下一轮，退出保留 A；failures=[]。证据 `%TEMP%/aim-music-duration-accept-20261214/acceptance-evidence.json`。进行分区摘要已缩短为单行（如「同曲 2 局 · 每局整曲时长」），曲名单独显示；tsc 退出 0、tests/ui 3 文件 40 项通过；隔离 Edge 截图 `%TEMP%/aim-preview-fix-20261214/settings-playing-rounds-fixed.png` 确认无重叠/溢出。未跑可选保存错误/真实曲目加载失败注入及真人长时试玩。 |
 
 | 命中短时增强策略（2026-12-15） | `Preferences.echoStrategy=boost` + `echoBoostDb`（0–12，默认 6）+ `echoBoostMs`（50–400，默认 150，始终校验）；`settings-draft` 音效分区独立拥有默认/保存/恢复默认；`hitBoostFactor`（hitVolume 线性缩放、静音/0 dB→1）、`capMusicBoost`（上限 0.98、不压低已有增益）、`musicBoostGain`/`boostClipped`；`TrainingMusic.playHitBoost` 在音乐增益节点做 5 ms 起音/25 ms 保持/指数回落包络，重触发从当前保持值连续衔接并重新计时，`stopEcho`/`setVolume`/`sync` 重启/`clear` 取消并落回基准；路由 `channelGain>0` 时 boost→playHitBoost（倍数≤1 记 silent/gain），slice 保持回声切片，`channelGain=0` 回退音效包；meta `audio:"boost"`、`gain`、`boost`、`boostDb`、`durationMs`、`boostClipped` + 全路由诊断。双端 tsc、边界检查、全量 vitest 48 文件 595 项通过（一次无关 perf 计时抖动重跑通过）。隔离 Edge（CDP 9339）+ 独立 `node server/launch.ts --port 5209 --test-library` 实点 #/settings→音效：默认 slice 隐藏 boost 字段；切 boost 出现「短时增强增益 (dB)」默认 6（0–12）与「短时增强时长 (ms)」默认 150（50–400）；输入 8/200 点「保存设置」提示「设置已保存，当前分区已生效」，localStorage `aim:v0:settings` 的 preferences 为 `echoStrategy=boost, echoBoostDb=8, echoBoostMs=200`；刷新后 select 与字段保持 8/200；切回 slice 隐藏字段并保存为 `echoStrategy=slice`；「恢复默认」草稿回到 slice 且未改已存配置；截图与 evidence 见 `%TEMP%/aim-hit-boost-accept-20261215/`（更新音效副标题后以隔离 Edge CDP 9340 + port 5210 复验，截图 `07-settings-sound-subtitle.png` 追加至 evidence.json）。用户实曲试听确认短时增强效果很好（2026-12-15），默认保持 `slice`，暂不改代码。 |
+| 训练录制与保存（2026-12-15） | 实现：`Preferences.recordTraining`（默认 false，分区 7 草稿/保存/恢复默认；`defaultPreferences`/`withFieldDefaults` 补默认，`validateSettings` 布尔校验）；`src/audio/recording.ts`（`createRecordingController`、MIME 回退 vp9/opus→vp8/opus→webm→mp4、5 分钟上限、暂停/恢复/丢弃/Blob URL 清理、失败与无音轨提示）；`main.ts` 首帧启动、结算前停止、restart/quit/路由/`pagehide` 丢弃；`TrainingMusic` 与 `AudioBus` 增加 `createRecordingTrack()`/`stopRecordingCapture()` 输出端抽头，不改播放行为；`result.ts` 训练录像卡片与下载按钮，`settings.ts` 开关与说明。测试：双端 `tsc --noEmit` 0、边界检查通过、全量 vitest 49 文件 613 项通过。浏览器验收：隔离 Edge 159 无头 + `node server/launch.ts --port 5211 --test-library` + 独立 profile（不碰用户目录/5173）；「录制训练」默认关闭→勾选保存（`recordTraining=true`）；合成 WAV 经 UI 导入 test-library 并选用；固定 10 s 局；结算卡片 `aim-recording-20261215-233603.webm · 248.7 KB · 0:10`，真实下载 254671 字节、MIME `video/webm;codecs=vp9,opus`、Blob URL fetch 200；暂停/恢复局冻结计时 00:09 并暂停 1.5 s 后恢复完成，下载 174051 字节，ffprobe VP9 1410×805 + Opus 48 kHz 立体声、9.95 s（暂停不计入）；关闭录制后同局无卡片/下载按钮/提示；应用 console 错误与异常为空（唯一 `ERR_FILE_NOT_FOUND` 来自验收脚本对已 revoke Blob 的探测）。证据：`%TEMP%/aim-recording-accept-20261215/`（`evidence.json`、`shots/settings-recording-toggle.png`、`shots/result-recording.png`、`shots/result-no-recording.png`、`downloads/aim-recording-20261215-233603.webm`、`downloads/aim-recording-20261215-233618.webm`）。限制：录像仅当前结算页内存 Blob，不持久化；仅录画布与启动时单一音源；未做真人长时连续轮次录制与录音内容听感复听。 |
+
+| M4A 音乐导入支持（2026-12-16） | 实现：客户端 `settings.ts` 两处音乐文件入口 `accept` 含 `.m4a`，`music-selection.ts` 接受 `.m4a` 扩展名或音频 MIME（`mp4/x-m4a/m4a`），类型错误提示「请选择 MP3、WAV、OGG 或 M4A 音乐」，限制保持 64 MiB / 15 分钟，背景提示改「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」；服务 `media.ts` ffprobe/ffmpeg `-format_whitelist mp3,wav,ogg,mov,mp4,m4a`，容器名含 `mp4`/`m4a` 归为 `m4a`，M4A 仅接受恰有 1 条 AAC 音频流，拒绝真实视频流、多音轨与非 AAC（封面 `attached_pic` 除外），`library.ts` 允许 `source.m4a`，`service.ts` MIME `audio/mp4`，`model/music-library.ts` 校验 `format` 接受 `m4a`，不支持提示「仅支持 MP3、WAV、OGG 或 M4A 音乐」。测试：`tests/app/music-selection.test.ts`、`tests/server/*`、`tests/model/*`、`tests/store/*` 等更新/新增；双端 `tsc --noEmit` 与边界检查通过；全量 vitest 49 文件 618 项通过（2026-12-16）。浏览器（隔离 Edge headless + `node server/launch.ts --port 5217 --test-library` 临时库，输入 `%USERPROFILE%/Downloads/Growl.m4a` 只读）：背景面板输入 `accept=.mp3,.wav,.ogg,.m4a`，库路径提示「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」；经 CDP `DOM.setFileInputFiles` 上传后卡片显示 `Growl.m4a / 3:27 · 约 180 BPM · 624 个鼓点`，库行 `3:27 / M4A · 已缓存拍谱 · 可跟拍`；点击「保存设置」提示「设置已保存，当前分区已生效」，`localStorage` 的 `musicId=library:a6fdd846…0d9`、`musicName=Growl.m4a`；`GET /api/music/tracks` 返回 `format:"m4a"`、`sizeBytes:4622818`、`durationMs:207934.708…`（约 207935）、`analysis.status:"rhythm"`；临时库含 `source.m4a`、`meta.json`、`beats-v1.json`；刷新后仍显示当前使用 `Growl.m4a`（`3:27 / M4A · 已缓存拍谱`）与 `约 180 BPM · 624 个鼓点`；点击「试听歌曲」后显示「正在试听」且按钮变为「暂停试听」，无错误提示或控制台异常。截图与 JSON 位于 `%TEMP%/aim-m4a-accept-20261216/`（`settings-m4a-selected.png`、`settings-m4a-saved.png`、`evidence.json`）。未验：浏览器中 ALAC 等非 AAC 文件的拒绝（仅服务单测覆盖）；真人扬声器听感（仅确认状态切换无报错）。 |
+| M4A 导入待保存显示修复（2026-12-16） | 用户反馈导入 M4A 后设置页显示「待保存」且曲库看不到结果。修复：`settings.ts` `musicPanel` 对未保存的本地导入草稿在曲库列表补禁用行「待保存 · 保存后入库」并计入 `全部曲目`，不再显示空库提示；`main.ts` `loadSelection` 在重选/重导已保存且当前生效的同一首时不标记草稿脏、不显示待保存、不拦截离开；`tests/ui/screens.test.ts` 增补用例；全量 vitest 49 文件 619 项通过。另查明 5173 运行中的旧 Node 服务（启动早于 m4a 服务端改动，`launch.ts` 不热重载 server TS）会拒绝 m4a 上传，需重启该服务。未改服务端逻辑。 |
 
 ## 7. 需求追溯
 
@@ -261,6 +266,7 @@ S3 接线（2026-12-12）：
 | 结算落库 | data-model §2 | `app/round.ts`、`main.ts`、`store.rounds.add` | ✅ |
 | 统计与趋势 | requirements §3 | `app/history.ts` + `ui/screens/stats.ts` 筛选/聚合/趋势；统计页清空历史与日志 | ✅ |
 | 校准流程 | runtime §2 | `model/calibration.ts`、`app/calibration.ts`、`ui/screens/calibration.ts` | ✅ |
+| 训练录制 | runtime §10 | `audio/recording.ts`、`main.ts`、`audio/bus.ts`、`audio/music.ts`、`ui/screens/result.ts`、`ui/screens/settings.ts`、`app/config.ts`、`model/validate.ts`、`store/migrations.ts` | ✅ 单测 + 隔离 Edge 实跑（§6）；真人长时/听感待验 |
 
 ## 8. 下一步（按顺序；当前焦点）
 
@@ -277,6 +283,8 @@ S3 接线（2026-12-12）：
 | 当前 · M19 进行策略 | 🟡 「进行」分区（索引 6，共 8 项）与四策略已接；音乐驱动策略按整曲时长（fixed 仍用 durationSec；非 fixed 隐藏并忽略，Round 精确 ms/params 1–900 秒）；隔离 Edge port 5204 实跑 fixed+曲目 10 s 与 rounds/endless 整曲 A 4 s/B 6 s、退出保留背景；进行分区摘要已缩短为单行（曲名单独），tsc 0、tests/ui 3 文件 40 项通过，隔离 Edge 截图确认无重叠/溢出 | 用户试玩四策略、整曲轮次与无尽轮换/退出确认；可选补跑非固定无音乐/空库无尽列表保存提示及真实曲目加载失败；未做真实用户数据/真实曲目加载失败验证 |
 | 当前 · 靶点位置策略 | ✅ 设置页与引擎已接（M18 位置策略扩展）：`position` 六策略、`positionRadiusPx` 默认 120、`positionThresholdPx` 默认 200；条件字段与「恢复默认」已验；隔离 Edge 实点六选项、circle/x/y/distance 参数保存与 localStorage 校验，证据见 §6 | 用户试玩各策略手感；真实训练局内相邻约束/圆形分布的体感验收未做（单测覆盖生成逻辑与边界） |
 | 当前 · 命中短时增强策略 | ✅ 实现与设置页持久化已接并完成浏览器验收；音乐包络/取消/重触发由单测覆盖；用户实曲试听确认短时增强效果很好（2026-12-15） | 默认保持 `slice`、暂不改代码；如后续要调整参数范围（6 dB/150 ms 默认、0–12 dB、50–400 ms）或默认值，再按用户反馈处理。 |
+| 当前 · M20 训练录制与保存 | ✅ 实现与隔离 Edge 浏览器验收完成（§6）；失败/空数据/无音轨/5 分钟上限由单测覆盖 | 真人实际使用与连续轮次（rounds/endless）长时录制待试玩；用真实配乐录一段复听音轨内容与音画同步（本次仅合成正弦 WAV 与程序声学检查）；无 `MediaRecorder`/无音轨等降级路径未在真实设备触发。 |
+| 当前 · M4A 音乐导入 | ✅ 实现与隔离 Edge 真曲（`Growl.m4a`，AAC）验收完成（§6）：格式 `m4a`、MIME `audio/mp4`、`source.m4a`、约 180 BPM / 624 鼓点；未保存导入显示禁用待保存行、不误报空库，重选已保存同曲不标脏/不拦截离开（2026-12-16 修复）；全量 49 文件 619 项通过 | 浏览器补验非 AAC（ALAC）与含真实视频流/多音轨 M4A 的可见错误提示；真人试听确认 M4A 播放与跟拍听感；如后续要支持 ALAC，需转码或解码扩展。运行中的 5173 旧服务需重启以加载新 server/media.ts。 |
 | 6 · P2 收口 | 🟡 #329 与 #314 同源，本轮合并修复；仅 #319 随 P1；其余 33 个独立问题本轮处理 | 最终双 `tsc`、边界、`node --check scripts/e2e/run.mjs` 通过；9 个受影响区域（未跑 perf）46 文件 509 项通过。 |
 | M6 / M17 视觉 | ✅ 样式分层与桌面、窄屏验收完成 | 后续改界面以当前功能为准，沿用原型视觉；5192 半径/区域鼠标键盘与图表比例已验；2026-12-14 靶点最小半径 2 px 的 Setup/Settings 键盘保存已验；校准独立视觉稿待补。 |
 
@@ -429,3 +437,6 @@ S3 接线（2026-12-12）：
 | 2026-12-15 | 命中回声诊断插桩：全路由混音/上下文快照 + 回声选择/峰值/时间/同步漂移/拍谱摘要字段，`sync` 漂移与重启计数，`contextDiagnostics`，命中日志 `meta` 字段随 JSON 头往返；同步数据模型 §3.2、运行时 §6/§8、音乐接入 §4.2 与 roadmap；双端 `tsc --noEmit` 0、边界检查通过、全量 vitest 48 文件 579 项通过；未改播放行为，未提交。 |
 | 2026-12-14 | 新增靶点位置策略：`Preferences.position` 扩为 uniform/center/circle/x/y/distance，新增 `positionRadiusPx`（默认 120）与 `positionThresholdPx`（默认 200），0–10000 整数；`SpawnerConfig.placement.strategy` 与可选 `circleRadiusPx`/`maxDeltaXPx`/`maxDeltaYPx`/`maxDistancePx` 快照字段；设置分区 4 标签改「位置策略」并按策略显示条件字段；同步需求、数据模型、运行时与原型文档；全量 48 文件 573 项通过；隔离 Edge 设置页实点保存/持久化/恢复默认证据见 §6；未提交。 |
 | 2026-12-15 | 新增命中短时增强策略：`Preferences.echoStrategy`（slice/boost，默认 slice）、`echoBoostDb`（0–12，默认 6）、`echoBoostMs`（50–400，默认 150，slice 下也校验）；`hit-gain.ts` 新增 `hitBoostFactor`/`capMusicBoost`/`musicBoostGain`/`BOOST_GAIN_CEILING`；`TrainingMusic.playHitBoost` 音乐增益节点包络与取消/重触发；设置页「音效」分区条件字段与保存/恢复默认；命中日志 `audio:"boost"` 字段；同步数据模型、运行时 §6/§8、音乐接入、原型 §3.2、需求与 roadmap；双端 tsc、边界检查、全量 vitest 48 文件 595 项通过；隔离 Edge 设置页验收（port 5209，见 §6；副标题更新后 port 5210 复验）；用户实曲试听确认短时增强效果很好（2026-12-15），默认保持 `slice`，未改代码。 |
+| 2026-12-15 | 新增训练录制与保存（M20）：`Preferences.recordTraining`（默认 false，数据与关于分区 7）、`src/audio/recording.ts`、`main.ts` 首帧起录/暂停同步/结算前停止/丢弃、`TrainingMusic`/`AudioBus` 输出端录制抽头、结算页训练录像卡片与手动下载（Blob 不落库）；同步运行时 §10、数据模型 §3/§3.1、技术选型、音乐接入 §4.1、原型 §2/§3.3/组件表、需求 §3/§4、roadmap；双端 tsc、边界检查、全量 vitest 49 文件 613 项通过；隔离 Edge 159（port 5211 + test-library，见 §6）验收通过；未做真人长时/实曲听感复听，未提交。 |
+| 2026-12-16 | M4A 导入后设置页显示待保存但曲库看不到：未保存草稿在曲库补禁用行「待保存 · 保存后入库」并计入总数、不误报空库；重选/重导已保存且当前生效同曲不标脏、不显示待保存、不拦截离开；同步原型 §3.4、接入设计 §2.2、运行时模型；查明本地 5173 旧服务启动早于 server/media.ts 改动（`launch.ts` 不热重载 server TS）导致上传被旧代码拒绝，重启 5173 服务加载新代码（`%TEMP%/aim-demo-service-5173.log`）；未提交。 |
+| 2026-12-16 | 新增 M4A 音乐导入支持：`MusicTrack.format` 增加 `m4a`、客户端 `.m4a` 扩展名/音频 MIME 校验与提示、服务端 ffprobe/ffmpeg `-format_whitelist mp3,wav,ogg,mov,mp4,m4a`、容器 mp4/m4a 归为 `m4a`、仅单一 AAC 音轨（拒绝真实视频流/多音轨/非 AAC，封面 `attached_pic` 除外）、`source.m4a` 与 `audio/mp4` MIME；同步需求、技术选型、数据模型、运行时、音乐接入、原型、README 与 roadmap；双端 tsc、边界检查、全量 vitest 49 文件 618 项通过；隔离 Edge 真曲（`%USERPROFILE%/Downloads/Growl.m4a`，临时库）验收：3:27 / 约 180 BPM / 624 鼓点、保存与刷新持久化、试听状态切换、无控制台错误，证据见 §6 与 `%TEMP%/aim-m4a-accept-20261216/`；未提交。 |

@@ -8,7 +8,7 @@ import { closeServer, json, listen, stopSignal } from "./http.ts";
 import { LibraryError, openLibrary, type DiskLibrary } from "./library.ts";
 
 const TRACKS = "/api/music/tracks";
-const MIME = { mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg" };
+const MIME = { mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4" };
 
 /**
  * 诊断只写固定的操作类别与错误码：原始 message/stack 可能带库路径或请求细节，一律不外泄。

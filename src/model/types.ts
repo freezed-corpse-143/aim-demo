@@ -28,7 +28,7 @@ export interface MusicTrack {
   /** 原始字节的 SHA-256，不含 library: 前缀。 */
   id: string;
   displayName: string;
-  format: "mp3" | "wav" | "ogg";
+  format: "mp3" | "wav" | "ogg" | "m4a";
   sizeBytes: number;
   durationMs: number;
   importedAt: string;
@@ -152,6 +152,8 @@ export interface Preferences {
   /** rounds 策略下的同曲局数 x（1–50）。 */
   playRounds: number;
   saveHistory: boolean;
+  /** 开启后录制训练画面与声音，录像仅留在当前结算页供手动下载。 */
+  recordTraining: boolean;
 }
 
 export interface Settings {

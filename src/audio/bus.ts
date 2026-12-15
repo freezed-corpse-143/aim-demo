@@ -25,6 +25,10 @@ export interface AudioBus {
   decodeAudioData(bytes: ArrayBuffer): Promise<AudioBuffer>;
   /** 命中样本序列；null = 使用内置合成 click。gainDb 来自归一化。 */
   setSamples(samples: readonly { buffer: AudioBuffer; gainDb: number }[] | null): void;
+  /** 创建/复用录制输出节点，捕获当前与后续命中声部的完整输出；不可用时返回 null。 */
+  createRecordingTrack(): MediaStreamTrack | null;
+  /** 断开录制抽头并停止输出轨，停止录制或退出本局时调用。 */
+  stopRecordingCapture(): void;
   dispose(): void;
 }
 
@@ -78,6 +82,67 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
   let played = 0;
   let blocked = 0;
   let disposed = false;
+  let recordDest: MediaStreamAudioDestinationNode | null = null;
+  const recordGains = new Set<GainNode>();
+
+  /** 可选 API：旧测试假对象没有 createMediaStreamDestination 时安静降级。 */
+  function connectRecording(gain: GainNode): void {
+    if (recordDest === null) return;
+    try {
+      gain.connect(recordDest);
+      recordGains.add(gain);
+    } catch {
+      // 连接失败只影响录像音轨，不影响正常播放。
+    }
+  }
+
+  function disconnectRecording(gain: GainNode): void {
+    const dest = recordDest;
+    recordGains.delete(gain);
+    if (dest === null) return;
+    try {
+      gain.disconnect(dest);
+    } catch {
+      // 已断开或假节点没有 disconnect：忽略。
+    }
+  }
+
+  function stopRecordingCapture(): void {
+    const dest = recordDest;
+    recordDest = null;
+    if (dest !== null) {
+      for (const gain of recordGains) {
+        try {
+          gain.disconnect(dest);
+        } catch {
+          // 同上。
+        }
+      }
+      try {
+        for (const track of dest.stream.getTracks()) track.stop();
+      } catch {
+        // 轨道已停止。
+      }
+    }
+    recordGains.clear();
+  }
+
+  function createRecordingTrack(): MediaStreamTrack | null {
+    if (disposed || ctx === null) return null;
+    if (recordDest !== null) return recordDest.stream.getAudioTracks()[0] ?? null;
+    const context = ctx as AudioContext & {
+      createMediaStreamDestination?: () => MediaStreamAudioDestinationNode;
+    };
+    if (typeof context.createMediaStreamDestination !== "function") return null;
+    try {
+      recordDest = context.createMediaStreamDestination();
+      if (current !== null) connectRecording(current.gain);
+      return recordDest.stream.getAudioTracks()[0] ?? null;
+    } catch {
+      recordDest = null;
+      return null;
+    }
+  }
 
   /** 淡出并停止；仅 stop 可能因自然结束抛错，不吞掉自动化本身。 */
   function fadeOut(voice: Voice, context: AudioContext): void {
@@ -129,8 +194,10 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
       gain.gain.value = linearGain;
       source.connect(gain);
       gain.connect(ctx.destination);
+      connectRecording(gain);
       const voice: Voice = { id, source, gain };
       source.onended = () => {
+        disconnectRecording(gain);
         if (current !== voice) return;
         current = null;
         limiter.release(id);
@@ -222,6 +289,7 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
       }
       current = null;
     }
+    stopRecordingCapture();
     limiter.reset();
     const closing = ctx;
     ctx = null;
@@ -238,6 +306,8 @@ export function createAudioBus(opts: AudioBusOptions): AudioBus {
     stats: () => ({ played, blocked, active: current === null ? 0 : 1 }),
     decodeAudioData,
     setSamples,
+    createRecordingTrack,
+    stopRecordingCapture,
     dispose,
   };
 }

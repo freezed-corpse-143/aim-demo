@@ -37,7 +37,7 @@ interface Settings {
   calibration: Calibration | null; // 实测 pxPer360（runtime-model §2），null = 未校准
   crosshairId: string;      // → CrosshairPreset（runtime-model.md §1）
   crosshairScale?: number;
-  preferences?: Preferences; // 完整定义见 src/model/types.ts；音乐字段见 §3.1
+  preferences?: Preferences; // 完整定义见 src/model/types.ts；音乐/录制字段见 §3.1
   hitSoundPackId: string;   // → HitSoundPack（§6）
   hitFxId: string;          // → HitFx（§7）
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
@@ -153,6 +153,8 @@ interface Meta {
 
 理由：≤ 200 局 × ~3 KB ≈ 600 KB，远小于 5 MB 配额；同步读写，无异步状态机。
 
+**训练录像不落库**：`recordTraining` 开启后生成的录像只是当前结算页内存中的临时 `Blob` 与 object URL，不写入 localStorage、IndexedDB（无新增 store/键）或 `Round` schema；结果页只消费展示模型 `ResultRecording`（`fileName`、`sizeLabel`、`durationLabel`、可选 `notice`），不保存字节。刷新、开始下一局、退出或 `pagehide` 后 Blob URL 被 revoke，录像不保留，须在结算页手动下载。
+
 已实装的集合键统一为「集合键 + `:` + id」（`voicepacks` 仍为预留数组）。每条记录为 `{ order: number, value: T }`；`order` 由存储层生成，仅供稳定排序与淘汰，调用方只依赖 `list()`，不依赖数值方向或 `localStorage` 键枚举顺序。
 
 旧数组键只参与读取合并：同 id 的逐条 `value` 覆盖旧数组项；删除或淘汰**旧数组来源**的 id 时写入 JSON `null` 墓碑，避免旧数组项重新出现。清空历史删除旧 `aim:v0:rounds` 键及所有 `aim:v0:rounds:` 前缀键。
@@ -163,7 +165,7 @@ interface Meta {
 
 ### 3.1 M18 曲目与拍谱（共享契约）
 
-[共享类型](../../src/model/types.ts)定义 `MusicRef`、`MusicTrack`、`MusicLibrary`、`MusicTimebase`、`BeatMap` 和 `RhythmSnapshot`。[纯校验](../../src/model/music-library.ts)只判断引用和数据是否合法，不访问磁盘或改变已保存的配置。服务接入时另验原始媒体；合法摘要不能证明文件可解码。
+[共享类型](../../src/model/types.ts)定义 `MusicRef`、`MusicTrack`、`MusicLibrary`、`MusicTimebase`、`BeatMap` 和 `RhythmSnapshot`。[纯校验](../../src/model/music-library.ts)只判断引用和数据是否合法，不访问磁盘或改变已保存的配置。服务接入时另验原始媒体；合法摘要不能证明文件可解码。`MusicTrack.format` 为 `mp3 | wav | ogg | m4a`；`GET /tracks/:id/audio` 对应 MIME 为 `audio/mpeg`、`audio/wav`、`audio/ogg`、`audio/mp4`；曲库原文件为 `source.<format>`（含 `source.m4a`）。
 
 现有 `Settings.preferences` 使用 `musicId`、`musicName`、`musicVolume`（0–1）表示背景选择；`mode` 为 `afterHit | interval | music`，`beatStep` 为 1–8，`leadMs` 为 0（自动）或 1–2000（手动）。自动提前量只取 80–3000 ms 的有效反应时间，均值再钳制到 80–1000 ms；手动值原样使用。继续复用字段，不把播放器、路径或文件字节放入设置。
 
@@ -173,12 +175,14 @@ interface Meta {
 
 位置策略也属于 `preferences`：`position` 为 `uniform | center | circle | x | y | distance`（默认 `uniform`）；`positionRadiusPx` 为 0–10000 整数，默认 120；`positionThresholdPx` 为 0–10000 整数，默认 200；两项始终校验并随 `withFieldDefaults` 补默认值、由配置校验拒绝越界/非整数。`SpawnerConfig.placement` 快照：`strategy` 扩展为 `uniform | sequence | script | center | circle | x | y | distance`（迁移默认 `uniform`）；可选 `circleRadiusPx`/`maxDeltaXPx`/`maxDeltaYPx`/`maxDistancePx` 均为 0–10000 数值，`validateSpawner` 按策略要求对应字段必填（`circle→circleRadiusPx`、`x→maxDeltaXPx`、`y→maxDeltaYPx`、`distance→maxDistancePx`）；会话组装时由 `preferences` 写入对应字段，旧/缺省值在生成端按 0 处理。
 
+录制训练开关也属于 `preferences`：`recordTraining: boolean`，默认 `false`；由设置页「数据与关于」分区（索引 7）的草稿、保存与恢复默认单独拥有，与其他分区互不覆盖。`defaultPreferences()` 与偏好迁移/`withFieldDefaults` 对缺失字段补 `false`，`validateSettings` 按布尔校验并拒绝非布尔值。它不改变任何 `Round` 字段；录像 Blob 的临时性见 §3。
+
 命中音乐反馈策略也属于 `preferences`：`echoStrategy` 为 `slice | boost`（默认 `slice` 回声切片，重放最近拍点；`boost` 短时增强，命中瞬间放大背景音乐一段后恢复），`echoBoostDb` 为 0–12 整数（默认 6，请求增益 dB），`echoBoostMs` 为 50–400 整数（默认 150，总时长 ms）。三项缺失时由默认值补齐（迁移/配置读取）；`echoBoostDb`/`echoBoostMs` 即使策略为 `slice` 也始终校验。三项归设置页「音效」分区（索引 5）草稿与保存/恢复默认所有，与「背景」等其他分区互不覆盖；训练使用开局前保存的值快照，本局不改写。
 
 | 数据 | 归属与最小字段 | 约束 |
 |---|---|---|
 | 曲目引用 | 浏览器配置 `musicId` | 空串为未选；一期 `music_<UUID>` 读原来源 IndexedDB；二期 `library:<64 位小写十六进制 SHA-256>` 读本机库。`musicName` 仅为显示快照，不以文件名回退匹配。 |
-| 曲目摘要 | 本机 `meta.json`：`id, displayName, format, sizeBytes, durationMs, importedAt` | `id` 只含哈希，`importedAt` 为带毫秒的 UTC ISO 字符串，非空显示名至多 512 个 UTF-16 码元。以实际内容为准，大小、时长及目录见 [技术选型 §1.1](tech-stack.md)。 |
+| 曲目摘要 | 本机 `meta.json`：`id, displayName, format, sizeBytes, durationMs, importedAt` | `id` 只含哈希，`format` 为 `mp3 \| wav \| ogg \| m4a`（`m4a` 须为单一 AAC 音轨的 MP4/M4A 容器），`importedAt` 为带毫秒的 UTC ISO 字符串，非空显示名至多 512 个 UTF-16 码元。以实际内容为准，大小、时长及目录见 [技术选型 §1.1](tech-stack.md)。 |
 | 曲库列表 | `MusicLibrary`：`location, tracks[]` | `location` 只用于展示。每首摘要附 `analysis`：`null` 待分析，或 `analyzerVersion` 与 `status`（`rhythm` 可跟拍、`background` 仅配乐）。状态从有效缓存派生，不回写 `meta.json`。 |
 | 拍谱 | `beats-v1.json`：`schemaVersion: 1, trackId, analyzerVersion, timebase, segments[]` | `timebase` 为 `origin: "pcm-start"`、`sampleRate`（Hz）、`frames`（单遍帧数）。时间以可播放 PCM 第 0 帧为原点；浏览器复用前对照实际缓冲，不猜固定 MP3 偏移。 |
 | 拍谱段 | `startMs, endMs, bpm, anchorIndex, beats[]`；每拍 `index, timeMs, strength, confidence` | 段有序不重叠，拍号为非负整数、段内严格递增，允许跳号；时间有限、严格递增且在 `[startMs,endMs)` 内。以 `(index − anchorIndex) mod beatStep = 0` 选拍，不以数组位置取模。强度和置信度按版本归一到 0–1，不等于实验门限。 |

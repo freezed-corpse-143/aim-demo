@@ -29,7 +29,7 @@ export interface DiskLibrary {
 
 const ID = /^[0-9a-f]{64}$/;
 const TEMP = /^\.aim-(upload|delete)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const OWNED = /^(source\.(tmp|mp3|ogg|wav)|meta\.json|beats-v1\.json)$/;
+const OWNED = /^(source\.(tmp|mp3|ogg|wav|m4a)|meta\.json|beats-v1\.json)$/;
 const MAX_BYTES = 64 * 1024 ** 2;
 const MAX_BEATMAP = 4 * 1024 ** 2;
 

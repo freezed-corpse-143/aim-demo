@@ -531,6 +531,77 @@ describe("screens", () => {
     expect(textOf(settingsScreen({ ...settings, section: 7 }))).toEqual(expect.stringContaining("清空全部数据"));
   });
 
+  it("数据与关于分区可切换录制训练并说明限制", () => {
+    const on = settingsScreen({
+      ...settings, section: 7,
+      preferences: { ...settings.preferences, recordTraining: true },
+    });
+    expect(fieldsOf(on)).toEqual(expect.arrayContaining(["saveHistory", "recordTraining", "logSampleHz"]));
+    expect(JSON.stringify(on)).toContain('"data-field":"recordTraining"');
+    expect(JSON.stringify(on)).toContain('"checked":true');
+    expectText(on, [
+      "录制训练",
+      "录制画面与声音",
+      "不包含页面顶部计数 HUD",
+      "仅保留在当前结算页",
+      "手动点击「下载录像」",
+      "最长 5 分钟",
+      "仅保存在本机",
+    ]);
+    const off = settingsScreen({
+      ...settings, section: 7,
+      preferences: { ...settings.preferences, recordTraining: false },
+    });
+    expect(JSON.stringify(off)).toContain('"data-field":"recordTraining"');
+    expect(JSON.stringify(off)).toContain('"checked":false');
+  });
+
+  it("result 有录像时显示下载按钮、信息和保留说明", () => {
+    const root = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+      recording: {
+        status: "ready",
+        fileName: "aim-recording-20260102-030405.webm",
+        sizeLabel: "2.5 MB",
+        durationLabel: "1:05",
+        notice: "已达到 5 分钟录制上限，已停止录制。",
+      },
+    });
+    expectText(root, [
+      "训练录像",
+      "aim-recording-20260102-030405.webm",
+      "2.5 MB",
+      "1:05",
+      "下载录像",
+      "仅保留在当前结算页",
+      "刷新、开始下一局或退出后不保留",
+      "请手动下载保存",
+      "已达到 5 分钟录制上限",
+    ]);
+    const json = JSON.stringify(root);
+    expect(json).toContain('"data-action":"download-recording"');
+    expect(json).toContain('"data-hook":"recording-notice"');
+  });
+
+  it("result 录像失败只显示提示，未开启录制不渲染录像区域", () => {
+    const failed = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+      recording: { status: "unavailable", notice: "当前浏览器不支持训练录制，未能保存录像。" },
+    });
+    expectText(failed, ["当前浏览器不支持训练录制，未能保存录像。"]);
+    const failedJson = JSON.stringify(failed);
+    expect(failedJson).toContain('"role":"status"');
+    expect(failedJson).toContain('"data-hook":"recording-notice"');
+    expect(failedJson).not.toContain("download-recording");
+    expect(textOf(failed)).not.toContain("下载录像");
+
+    const disabled = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+    });
+    expect(textOf(disabled)).not.toContain("训练录像");
+    expect(JSON.stringify(disabled)).not.toContain("recording");
+  });
+
   it("曲库离线不冒充空库，草稿与生效曲目可区分", () => {
     const music = { loading:false, error:"无法连接本机音乐库", currentId:"", currentName:"",
       confirming:false, playing:false, ready:false, waveform:[], durationMs:0, migrating:false, bpm:0, cached:false };
@@ -539,6 +610,16 @@ describe("screens", () => {
     const empty = settingsScreen({ ...settings, section:2, music:{ ...music, error:"",
       library:{ location:"本机", tracks:[] } } });
     expectText(empty, ["本机音乐库还是空的", "当前使用", "待保存", "导入本地音乐"]);
+  });
+
+  it("本地导入未保存时在曲库列表显示待保存项，不冒充空库", () => {
+    const music = { loading:false, error:"", currentId:"", currentName:"",
+      confirming:false, playing:false, ready:true, waveform:[], durationMs:207000, migrating:false, bpm:180, cached:false,
+      library:{ location:"本机", tracks:[] } };
+    const pending = settingsScreen({ ...settings, section:2, music,
+      preferences:{ ...settings.preferences, musicId:`library:${"a".repeat(64)}`, musicName:"Growl.m4a" } });
+    const text = expectText(pending, ["全部曲目  1", "Growl.m4a", "待保存", "保存后入库", "3:27"]);
+    expect(text).not.toContain("本机音乐库还是空的");
   });
 
   it("轨迹存活控件随开关与模式切换", () => {

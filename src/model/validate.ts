@@ -315,7 +315,7 @@ export function validateSettings(s: Settings): ValidationIssue[] {
   const p = s?.preferences;
   if (p !== undefined) {
     if (!p || typeof p !== "object") return [...issues, { path: "preferences", message: "设置格式错误" }];
-    for (const key of ["rawInput", "hollow", "marker", "trail", "saveHistory"] as const)
+    for (const key of ["rawInput", "hollow", "marker", "trail", "saveHistory", "recordTraining"] as const)
       checkBoolean(issues, key, p[key], key);
     for (const key of ["background", "targetColor"] as const)
       if (typeof p[key] !== "string" || !/^#[0-9a-f]{6}$/i.test(p[key])) issues.push({ path: key, message: "颜色格式错误" });

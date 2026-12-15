@@ -56,3 +56,15 @@ it("拍谱缓存只在算法版本一致时采用，404 视为未分析", async 
   expect(await api({ code: "not_found" }, 404).beatmap(track.id, signal)).toBeNull();
   await api(map).saveBeatmap(track.id, map, signal);
 });
+
+it("接受 M4A 曲目并把服务端不支持提示写全", async () => {
+  const m4a = { ...track, displayName: "Growl.m4a", format: "m4a" };
+  const api = createMusicStore(async (url, init) => {
+    if (String(url).endsWith("/session")) return Response.json({ token: "one" });
+    if (init?.method === "POST") return Response.json({ code: "unsupported" }, { status: 422 });
+    return Response.json({ location: "本机", tracks: [{ ...m4a, analysis: null }] });
+  });
+  expect((await api.list(signal)).tracks[0]!.format).toBe("m4a");
+  await expect(api.upload(new Blob(["bad"]), "bad.txt", signal))
+    .rejects.toThrow("仅支持 MP3、WAV、OGG 或 M4A 音乐");
+});

@@ -63,7 +63,7 @@ async function run(name: Tool, fd: number, signal: AbortSignal) {
   signal.throwIfAborted();
   const probe = name === "ffprobe";
   const input = ["-v", "error", "-max_alloc", "67108864", "-protocol_whitelist", "fd",
-    "-format_whitelist", "mp3,wav,ogg", "-max_streams", "8", "-threads", "1", "-i", "fd:"];
+    "-format_whitelist", "mp3,wav,ogg,mov,mp4,m4a", "-max_streams", "8", "-threads", "1", "-i", "fd:"];
   const args = probe
     ? [...input, "-show_entries", "format=format_name:stream=codec_type,codec_name:stream_disposition=attached_pic", "-of", "json"]
     : ["-nostdin", "-xerror", "-err_detect", "explode", ...input, "-map", "0:a:0", "-ac", "1", "-ar", "48000",
@@ -105,16 +105,22 @@ function container(json: string): MusicTrack["format"] {
   if (!info || typeof info !== "object" || !("format" in info) || !info.format || typeof info.format !== "object"
     || !("format_name" in info.format) || !("streams" in info) || !Array.isArray(info.streams)) throw invalid;
   const format = info.format.format_name;
-  if (format !== "wav" && format !== "mp3" && format !== "ogg") throw invalid;
+  if (typeof format !== "string") throw invalid;
+  // mov/mp4/m4a 共用同一解封装器，ffprobe 统一报告逗号分隔的名称列表。
+  const names = format.split(",");
+  const kind: MusicTrack["format"] | null = format === "wav" || format === "mp3" || format === "ogg"
+    ? format : names.includes("mp4") || names.includes("m4a") ? "m4a" : null;
+  if (!kind) throw invalid;
   let audio = 0;
   for (const stream of info.streams) {
     if (stream?.codec_type === "audio") {
-      if (format === "mp3" && stream.codec_name !== "mp3") throw invalid;
+      if (kind === "mp3" && stream.codec_name !== "mp3") throw invalid;
+      if (kind === "m4a" && stream.codec_name !== "aac") throw invalid;
       audio++;
     } else if (stream?.codec_type !== "video" || stream.disposition?.attached_pic !== 1) throw invalid;
   }
   if (audio !== 1) throw invalid;
-  return format;
+  return kind;
 }
 
 export async function verifyMedia(openInput: () => Promise<FileHandle>, cancel: AbortSignal) {

@@ -108,7 +108,7 @@ export function defaultPreferences(): Preferences {
     leadMs: 0, echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150,
     aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
     position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
-    playPolicy: "fixed", playRounds: 3, saveHistory: true,
+    playPolicy: "fixed", playRounds: 3, saveHistory: true, recordTraining: false,
   };
 }
 

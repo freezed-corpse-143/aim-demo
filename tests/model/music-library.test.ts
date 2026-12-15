@@ -30,9 +30,11 @@ describe("音乐元数据", () => {
   it("允许文件和时长的闭区间边界", () => {
     expect(isMusicTrack({ ...track, sizeBytes: 1, durationMs: 200 })).toBe(true);
     expect(isMusicTrack({ ...track, sizeBytes: 64 * 1024 ** 2, durationMs: 900000 })).toBe(true);
+    for (const format of ["mp3", "wav", "ogg", "m4a"])
+      expect(isMusicTrack({ ...track, format })).toBe(true);
   });
   it.each([{ sizeBytes: 0 }, { sizeBytes: 64 * 1024 ** 2 + 1 }, { durationMs: 199.99 },
-    { durationMs: 900001 }, { format: "m3u" }, { id: `library:${track.id}` },
+    { durationMs: 900001 }, { format: "m3u" }, { format: "mp4" }, { id: `library:${track.id}` },
     { importedAt: "invalid" }, { importedAt: "2026-02-30T00:00:00.000Z" }, { displayName: " " }])("拒绝异常摘要 %j", fields => {
     expect(isMusicTrack({ ...track, ...fields })).toBe(false);
   });

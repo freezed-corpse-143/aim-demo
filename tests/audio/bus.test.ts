@@ -8,10 +8,30 @@ interface PlayedSource {
   onended: (() => void) | null;
 }
 
+interface FakeGainNode {
+  gain: {
+    value: number;
+    cancelScheduledValues(time: number): void;
+    setValueAtTime(value: number, time: number): void;
+    linearRampToValueAtTime(value: number, time: number): void;
+  };
+  connected: unknown[];
+  disconnected: unknown[];
+  connect(target: unknown): void;
+  disconnect(target: unknown): void;
+}
+
+interface FakeDestination {
+  node: unknown;
+  track: { stopped: boolean; stop(): void };
+}
+
 function audioHarness() {
   const sources: PlayedSource[] = [];
   const gains: number[] = [];
   const fades: number[] = [];
+  const gainNodes: FakeGainNode[] = [];
+  const destinations: FakeDestination[] = [];
   let synthetic: AudioBuffer | null = null;
   let constructions = 0;
   let throwOnStart = false;
@@ -49,11 +69,25 @@ function audioHarness() {
         setValueAtTime: (value: number) => { param.value = value; },
         linearRampToValueAtTime: (value: number, at: number) => { fades.push(at); param.value = value; },
       };
-      const gain = {
+      const gain: FakeGainNode = {
         gain: param,
-        connect: () => { gains.push(gain.gain.value); },
+        connected: [],
+        disconnected: [],
+        connect: (target: unknown) => {
+          gain.connected.push(target);
+          gains.push(gain.gain.value);
+        },
+        disconnect: (target: unknown) => { gain.disconnected.push(target); },
       };
+      gainNodes.push(gain);
       return gain;
+    }
+    createMediaStreamDestination() {
+      const track = { stopped: false, stop() { track.stopped = true; } };
+      const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+      const node = { stream };
+      destinations.push({ node, track });
+      return node;
     }
     resume = async () => {};
     close = async () => {};
@@ -61,7 +95,7 @@ function audioHarness() {
 
   vi.stubGlobal("window", { AudioContext: FakeAudioContext });
   return {
-    sources, gains, fades,
+    sources, gains, fades, gainNodes, destinations,
     get synthetic() { return synthetic; },
     get constructions() { return constructions; },
     set throwOnStart(value: boolean) { throwOnStart = value; },
@@ -257,6 +291,40 @@ describe("playHit 诊断与停止", () => {
     bus.stop();
     expect(bus.playHit(0)).toMatchObject({ audio: "pack", sampleIndex: 0 });
     expect(bus.stats()).toEqual({ played: 2, blocked: 0, active: 1 });
+    bus.dispose();
+  });
+
+  it("录制抽头捕获已有与后续命中声部增益，停止时断开并停止输出轨", async () => {
+    const audio = audioHarness();
+    const bus = createAudioBus({ getVolume: () => 1, retriggerMs: 0 });
+    await bus.unlock();
+
+    bus.playHit(0);
+    const existing = audio.gainNodes.at(-1)!;
+    expect(existing.connected).toHaveLength(1);
+
+    const track = bus.createRecordingTrack();
+    expect(track).not.toBeNull();
+    expect(audio.destinations).toHaveLength(1);
+    const dest = audio.destinations[0]!;
+    expect(bus.createRecordingTrack()).toBe(track);
+    expect(existing.connected).toContain(dest.node);
+    expect(existing.connected).toHaveLength(2);
+
+    bus.playHit(1);
+    const future = audio.gainNodes.at(-1)!;
+    expect(future.connected).toContain(dest.node);
+    expect(future.connected).toHaveLength(2);
+
+    bus.stopRecordingCapture();
+    expect(dest.track.stopped).toBe(true);
+    expect(existing.disconnected).toContain(dest.node);
+    expect(future.disconnected).toContain(dest.node);
+
+    bus.playHit(2);
+    const after = audio.gainNodes.at(-1)!;
+    expect(after.connected).not.toContain(dest.node);
+    expect(after.connected).toHaveLength(1);
     bus.dispose();
   });
 });

@@ -246,6 +246,8 @@ export class TrainingMusic {
   private started = 0;
   private volume = 1;
   private echo?: { source: AudioBufferSourceNode; gain: GainNode };
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
+  private recordNodes = new Set<AudioNode>();
   /** 本局（同一首曲目）实际播放过的时间轴范围，暂停/恢复保留、重开/换曲清空。 */
   private roundActive = false;
   private roundStartMs = 0;
@@ -506,12 +508,76 @@ export class TrainingMusic {
   /** 音乐通道实际生效的增益；无源或上下文挂起（并未出声）时为 0。开局后不再随外部配置变化。 */
   get channelGain() { return this.source && this.context?.state === 'running' ? this.volume : 0; }
 
+  /** 录制抽头：同时捕获音乐增益（含短时增强）与回声声部；假对象缺可选 API 时降级。 */
+  private connectRecording(node: AudioNode): void {
+    if (this.recordDest === null) return;
+    try {
+      node.connect(this.recordDest);
+      this.recordNodes.add(node);
+    } catch {
+      // 抽头失败不影响正常播放。
+    }
+  }
+
+  private disconnectRecording(node: AudioNode): void {
+    const dest = this.recordDest;
+    this.recordNodes.delete(node);
+    if (dest === null) return;
+    try {
+      node.disconnect(dest);
+    } catch {
+      // 已断开或假节点没有 disconnect：忽略。
+    }
+  }
+
+  /** 创建/复用录制输出节点，返回可加入录像 MediaStream 的音轨。 */
+  createRecordingTrack(): MediaStreamTrack | null {
+    const ctx = this.context;
+    if (!ctx) return null;
+    if (this.recordDest !== null) return this.recordDest.stream.getAudioTracks()[0] ?? null;
+    const context = ctx as AudioContext & {
+      createMediaStreamDestination?: () => MediaStreamAudioDestinationNode;
+    };
+    if (typeof context.createMediaStreamDestination !== 'function') return null;
+    try {
+      this.recordDest = context.createMediaStreamDestination();
+      if (this.gain) this.connectRecording(this.gain);
+      if (this.echo) this.connectRecording(this.echo.gain);
+      return this.recordDest.stream.getAudioTracks()[0] ?? null;
+    } catch {
+      this.recordDest = null;
+      return null;
+    }
+  }
+
+  /** 断开全部录制抽头并停止输出轨。 */
+  stopRecordingCapture(): void {
+    const dest = this.recordDest;
+    this.recordDest = null;
+    if (dest !== null) {
+      for (const node of this.recordNodes) {
+        try {
+          node.disconnect(dest);
+        } catch {
+          // 同上。
+        }
+      }
+      try {
+        for (const track of dest.stream.getTracks()) track.stop();
+      } catch {
+        // 轨道已停止。
+      }
+    }
+    this.recordNodes.clear();
+  }
+
   /** 立即用短淡出停掉当前回声；集成静音时可直接无参调用。 */
   stopEcho(now = this.context?.currentTime ?? 0): void {
     this.cancelHitBoost(now);
     const echo = this.echo;
     this.echo = undefined;
     if (!echo) return;
+    this.disconnectRecording(echo.gain);
     echo.source.onended = null;
     // 取消斜坡会改变当前值，先记住当前增益再淡出。
     const held = echo.gain.gain.value;
@@ -620,6 +686,7 @@ export class TrainingMusic {
     const voiceGain = ctx.createGain();
     source.connect(voiceGain);
     voiceGain.connect(ctx.destination);
+    this.connectRecording(voiceGain);
     const g = voiceGain.gain;
     const roundUs = (time: number): number => Math.round(time * 1e6) / 1e6;
     const atAttack = roundUs(now + attackSec);
@@ -637,7 +704,10 @@ export class TrainingMusic {
     if (decayAt > fastAt) g.exponentialRampToValueAtTime(floor, decayAt);
     g.linearRampToValueAtTime(0, atEnd);
     const offsetSec = chosen.offsetMs / 1000;
-    source.onended = () => { if (this.echo?.source === source) this.echo = undefined; };
+    source.onended = () => {
+      if (this.echo?.source === source) this.echo = undefined;
+      this.disconnectRecording(voiceGain);
+    };
     try {
       source.start(now, offsetSec, durationSec);
     } catch {

@@ -272,6 +272,17 @@ describe("validateSettings", () => {
     ).toContain("logSampleHz");
   });
 
+  it("录制训练偏好必须为布尔值", () => {
+    const base = defaultPreferences();
+    const v = (over: Partial<typeof base>) =>
+      paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
+    expect(v({})).toEqual([]);
+    expect(v({ recordTraining: false })).toEqual([]);
+    expect(v({ recordTraining: true })).toEqual([]);
+    expect(v({ recordTraining: "yes" as unknown as boolean })).toContain("recordTraining");
+    expect(v({ recordTraining: null as unknown as boolean })).toContain("recordTraining");
+  });
+
   it("命中音与背景音乐的静音各自校验", () => {
     const base = makeSettings();
     for (const key of ["hitMuted", "musicMuted"] as const) {

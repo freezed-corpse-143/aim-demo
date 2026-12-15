@@ -96,8 +96,10 @@ function musicPanel(m:SettingsModel, state:MusicLibraryView): [VNode[],VNode,VNo
   const {musicId:id, musicName:name} = m.preferences;
   const selected = library?.tracks.find(t => `library:${t.id}` === id);
   const changed = id !== currentId;
+  // 本地导入在保存前只存在于草稿，列表里补一行待保存项，避免看起来像空库或导入丢失。
+  const pending = !!(library && changed && ready && id.startsWith('library:') && name && !selected);
   const fields = [
-    file(`全部曲目  ${library?.tracks.length ?? '—'}`, 'background-music', '.mp3,.ogg,.wav', '导入本地音乐'),
+    file(`全部曲目  ${library ? library.tracks.length + (pending ? 1 : 0) : '—'}`, 'background-music', '.mp3,.ogg,.wav,.m4a', '导入本地音乐'),
     h('div',{class:'library-tracks'}, ...(library?.tracks ?? []).map(t => {
       const key = `library:${t.id}`;
       const status = t.analysis?.status ?? (key === id && ready ? (m.beats.length ? 'rhythm' : 'background') : null);
@@ -107,13 +109,16 @@ function musicPanel(m:SettingsModel, state:MusicLibraryView): [VNode[],VNode,VNo
         h('span',{},h('strong',{},t.displayName),h('small',{},detail)),
         h('small',{},status==='rhythm'?'可跟拍':status==='background'?'仅背景':'待分析'),
         h('b',{},key===currentId?'当前使用':key===id?'待保存':'选择 →'));
-    })),
+    }), ...(pending ? [h('button',{type:'button',disabled:true,'aria-pressed':'true'},
+      h('span',{},h('strong',{},name),h('small',{},`${duration(state.durationMs)}  /  待保存 · 保存后入库`)),
+      h('small',{},m.beats.length?'可跟拍':'仅背景'),
+      h('b',{},'待保存'))] : [])),
   ];
-  if (library?.tracks.length===0) fields.push(note('本机音乐库还是空的','从电脑选择音乐，保存后即可在这里找到它。'));
+  if (library?.tracks.length===0 && !pending) fields.push(note('本机音乐库还是空的','从电脑选择音乐，保存后即可在这里找到它。'));
   if (error) fields.push(note(error,action('重试','music-retry')));
   else if (loading) fields.push(h('p',{role:'status'},'正在读取音乐…'));
   fields.push(h('p',{class:'library-path'},library ? `保存位置　${library.location}` : '仅保存在这台电脑',
-    h('br',{}),'MP3、WAV、OGG · 单曲最多 64 MiB，最长 15 分钟'));
+    h('br',{}),'MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟'));
   const card = h('div',{class:'library-card'},
     h('span',{},state.playing?'正在试听':changed?'待保存':'当前使用'),
     h('strong',{},id?name:changed?'移除背景音乐？':'无背景音乐'),
@@ -153,7 +158,7 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
       return [[color('背景色','background',p.background),file('背景图片','background-image','image/png,image/jpeg,image/webp',p.imageId?'更换图片':'选择图片',p.imageId?'remove-image':undefined),
       slider('背景亮度','brightness',p.brightness,0,1,0.01,'%'),
       row('背景音乐',action('从本机库选择','music-open'),h('label',{class:'pref-file'},'导入本地音乐',
-        h('input',{type:'file',accept:'.mp3,.wav,.ogg','data-hook':'background-music','aria-label':'导入本地音乐'}))),
+        h('input',{type:'file',accept:'.mp3,.wav,.ogg,.m4a','data-hook':'background-music','aria-label':'导入本地音乐'}))),
       slider('音乐音量','musicVolume',p.musicVolume,0,1,0.01,'%'),
       toggle('静音背景音乐','musicMuted',s.audio.musicMuted)],
       preview('训练预览',h('canvas',{'data-hook':'training-preview'})),note('背景音乐',p.musicName||'未选择音乐',
@@ -231,10 +236,12 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
           '非固定策略不使用固定训练时长：每局按当前音乐文件完整时长（列表循环按每首曲目自身时长）。',
           '非固定策略需先在「背景」中选择并保存背景音乐；保存的修改在下次会话生效。')];
     }
-    default:return [[toggle('保存训练历史','saveHistory',p.saveHistory),toggle('记录鼠标轨迹','logSampleHz',s.logSampleHz!==0),
+    default:return [[toggle('保存训练历史','saveHistory',p.saveHistory),toggle('录制训练','recordTraining',p.recordTraining),toggle('记录鼠标轨迹','logSampleHz',s.logSampleHz!==0),
       row('导出本地配置',action('导出配置','config-export')),row('从文件导入配置',action('导入配置','config-import')),row('清空全部数据',action('清空数据','clear'))],
       preview('本地存储',h('em',{},`${m.storedRounds} 局`),h('div',{},`历史记录占用 ${m.historyKb} KB`),
-        h('span',{},'清空浏览器数据不会删除本机音乐库。')),note('关于 Aim Demo',`版本 ${__APP_VERSION__} · 浏览器本地训练`,'按 Esc 暂停，窗口失焦时自动暂停。')];
+        h('span',{},'清空浏览器数据不会删除本机音乐库。')),note('关于 Aim Demo',`版本 ${__APP_VERSION__} · 浏览器本地训练`,'按 Esc 暂停，窗口失焦时自动暂停。',
+        '录制训练：录制画面与声音，不包含页面顶部计数 HUD；每次训练最长 5 分钟，仅保存在本机。',
+        '录像仅保留在当前结算页，刷新、开始下一局或退出后不保留；需在结算页手动点击「下载录像」保存。')];
   }
 }
 

@@ -15,7 +15,9 @@ interface FakeGainNode {
     cancelScheduledValues(time: number): void;
   };
   connected: unknown[];
+  disconnected: unknown[];
   connect(target: unknown): void;
+  disconnect(target?: unknown): void;
 }
 interface FakeSource {
   buffer: unknown;
@@ -71,6 +73,14 @@ class FakeContext {
   baseLatency: number | undefined = 0.01;
   outputLatency: number | undefined = 0.04;
   destination = {};
+  recordDestinations: { node: unknown; track: { stopped: boolean; stop(): void } }[] = [];
+  createMediaStreamDestination() {
+    const track = { stopped: false, stop() { track.stopped = true; } };
+    const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+    const node = { stream };
+    this.recordDestinations.push({ node, track });
+    return node;
+  }
   createGain() {
     const events: GainEvent[] = [];
     const param: FakeGainNode["gain"] = {
@@ -88,7 +98,9 @@ class FakeContext {
     const node: FakeGainNode = {
       gain: param,
       connected: [],
+      disconnected: [],
       connect: (target) => { node.connected.push(target); },
+      disconnect: (target?: unknown) => { node.disconnected.push(target); },
     };
     gains.push(node);
     return node;
@@ -325,6 +337,49 @@ it("命中回声：多声道片段按所有声道测能量，不把仅右声道�
     audio: "echo", beatMs: 500, offsetMs: 496, gain: 0.2, durationMs: 120,
   });
   expect(starts.at(-1)).toMatchObject({ offset: 0.496, loop: true, duration: 0.12, when: 0.7 });
+});
+
+it("录制抽头捕获音乐增益（含增强）与已有/后续回声，停止时全部断开", async () => {
+  customChannels = makePcm(2, () => 0.5);
+  const music = await loaded();
+  music.beatsMs = [500];
+  music.setVolume(0.5);
+  music.sync(0, true);
+  const musicGain = gains[0]!;
+
+  // 抽头开始前已存在的回声声部在创建抽头时也要接入。
+  ctx.currentTime = 0.7;
+  music.playHitEcho(0.2);
+  const existingEcho = gains.at(-1)!;
+  const track = music.createRecordingTrack();
+  expect(track).not.toBeNull();
+  expect(ctx.recordDestinations).toHaveLength(1);
+  const dest = ctx.recordDestinations[0]!;
+  expect(music.createRecordingTrack()).toBe(track);
+  expect(musicGain.connected).toEqual([ctx.destination, dest.node]);
+  expect(existingEcho.connected).toEqual([ctx.destination, dest.node]);
+
+  // 短时增强复用音乐增益节点，不需要额外抽头。
+  music.playHitBoost({ boostDb: 6, boostFactor: 2, durationMs: 150 });
+  expect(musicGain.connected).toContain(dest.node);
+
+  // 抽头开始后新出现的回声直接连接抽头，替换旧回声时解除旧连接。
+  ctx.currentTime = 0.9;
+  music.playHitEcho(0.2);
+  const futureEcho = gains.at(-1)!;
+  expect(futureEcho.connected).toEqual([ctx.destination, dest.node]);
+  expect(existingEcho.disconnected).toContain(dest.node);
+
+  music.stopRecordingCapture();
+  expect(dest.track.stopped).toBe(true);
+  expect(musicGain.disconnected).toContain(dest.node);
+  expect(futureEcho.disconnected).toContain(dest.node);
+
+  // 停止录制后的回声不再连接录制输出。
+  ctx.currentTime = 1.1;
+  music.playHitEcho(0.2);
+  const afterEcho = gains.at(-1)!;
+  expect(afterEcho.connected).toEqual([ctx.destination]);
 });
 
 it("命中回声：无拍或长空档使用有界 100 ms 近期历史回退", async () => {

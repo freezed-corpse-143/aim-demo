@@ -108,3 +108,16 @@ it("reloadCurrent 用保留的未保存文件恢复，不改选择也不重新�
   expect(fetches).toBe(0);
   expect({ id: selection.id, name: selection.name }).toEqual(before);
 });
+it("接受 M4A 扩展名或音频 MIME，拒绝其他格式且保持原格式可用", async () => {
+  const { selection } = setup();
+  for (const [name, type] of [["Growl.m4a", "audio/mp4"], ["Growl.m4a", "audio/x-m4a"],
+    ["Growl.m4a", "audio/m4a"], ["Growl.m4a", ""], ["Growl.m4a", "text/plain"], ["改名.bin", "audio/mp4"]] as const) {
+    await expect(selection.importFile(new Blob(["abc"], { type }), name)).resolves.toBeUndefined();
+    expect(selection.id).toBe(ref);
+  }
+  for (const name of ["demo.mp3", "demo.wav", "demo.ogg", "DEMO.M4A"]) {
+    await expect(selection.importFile(new Blob(["abc"], { type: "" }), name)).resolves.toBeUndefined();
+  }
+  await expect(selection.importFile(new Blob(["abc"], { type: "text/plain" }), "Growl.txt"))
+    .rejects.toThrow("请选择 MP3、WAV、OGG 或 M4A 音乐");
+});

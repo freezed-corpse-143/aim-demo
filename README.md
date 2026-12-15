@@ -26,6 +26,8 @@ node server/launch.ts --production     # 供已构建的 dist
 
 `bunx` 不在 PATH，命令统一走 `./node_modules/.bin/*`。曲库默认目录为 `%LOCALAPPDATA%\AimDemo\music`；验音工具用 `node server/trust-media.ts <ffmpeg> <ffprobe>` 显式信任本机绝对路径（写入被忽略的 `server/.tmp-media/tools.json`），发行包则使用同目录固定二进制与清单。
 
+本机音乐库支持 MP3、WAV、OGG、M4A（单曲最多 64 MiB、最长 15 分钟；M4A 仅接受单一 AAC 音轨，真实视频流、多音轨与非 AAC 编码被拒绝）。
+
 ## 目录
 
 ```text

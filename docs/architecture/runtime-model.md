@@ -248,6 +248,8 @@ interface TargetView {           // 运行时实例，SpawnerScript 拿到的是
 - **生成规则**：静态靶点可在指定区域均匀随机出现或固定在画布中心。支持命中补靶、固定间隔、跟随音乐，后两者按时间替换未命中的靶并计漏球。未实现脚本和移动靶。
 - **音乐训练**：先在「背景」从本机音乐库选择并保存，再到「生成策略」选择跟随音乐。当前曲目存本机曲库（`library:<sha256>`）；一期 `music_<UUID>` 仍从浏览器 IndexedDB 只读兼容，显式迁入前不写回。拍谱由 Worker 分块 STFT（常规 1024 点 Hann、512 hop；采样率 ≥ 88000 时 2048 点、1024 hop；`stft-2`）多频带正谱通量分析，经自相关周期与相位网格得到拍；缓存键含曲目哈希、算法版本与解码基准，不匹配才重算。音乐随训练暂停/恢复，短曲循环。自动提前量只取 80–3000 ms 的有效反应时间，最多最近 100 个样本求均值，结果钳制到 80–1000 ms；无有效历史用 280 ms。本局每次有效命中加入累计均值，供后续排定靶使用。单靶不抢在上一鼓点之前替换。`Hit.beatOffsetMs` 为命中相对鼓点的有符号偏差，负早正晚。
 
+**音乐导入校验与格式（2026-12-16）**：设置页两处音乐文件入口接受 `.mp3,.ogg,.wav,.m4a`（背景面板）与 `.mp3,.wav,.ogg,.m4a`（曲库面板）。`MusicSelection` 校验扩展名 `mp3|wav|ogg|m4a` 或音频 MIME `audio/mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|m4a`，大小 1 B–64 MiB，不合法类型报「请选择 MP3、WAV、OGG 或 M4A 音乐」；提示文案「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」。服务端 `ffprobe/ffmpeg` 以 `-protocol_whitelist fd -format_whitelist mp3,wav,ogg,mov,mp4,m4a` 调用；ffprobe 的 `format_name` 为 `wav`/`mp3`/`ogg` 时原样入库，否则名称列表含 `mp4` 或 `m4a` 时归为 `m4a`。M4A 必须恰有 1 条 `aac` 音频流，多音轨、非 AAC（如 ALAC）与真实视频流均拒绝（`attached_pic` 封面图沿用既有豁免）；`ffmpeg` 全曲解码并计数校验时长约 0.2–900 秒。入库文件为 `<sha256>/source.m4a`，`meta.json` 的 `format` 为 `m4a`，`GET /tracks/:id/audio` 返回 `Content-Type: audio/mp4`；`isMusicTrack` 接受 `m4a`，服务不支持提示「仅支持 MP3、WAV、OGG 或 M4A 音乐」。客户端曲库列表对未保存的导入草稿补一行禁用「待保存 · 保存后入库」并计入总数，不显示空库提示；重选/重导已保存且当前生效的同一首不标脏、不拦截离开。分析与播放沿用既有路径：浏览器取回音频字节后用 `decodeAudioData` 解码/试听，拍谱由 Worker 从解码 PCM 计算，无按格式分叉。
+
 #### M18 节奏训练二期（设计评审，未实现）
 
 跨模块边界及异常处理以 [主程序接入设计](music-integration.md) 为准；本文定义节拍与调度语义。已采纳“整体听感优先，不追求逐拍完美”。一期能量检测与下述二期流程分开描述。
@@ -473,6 +475,21 @@ type LogEvent = { t: number; type: string; targetId?: number; x?: number; y?: nu
 - 会话从已保存配置构建独立快照，设置修改只在下一会话生效。首轮 3 s 倒数；策略为 `fixed` 单轮、`rounds` 同曲 `playRounds` 轮、`endless-single` 同曲无限轮、`endless-list` 本机曲库顺序循环轮换。`fixed` 用 `training.durationSec * 1000`；非 `fixed` 隐藏并忽略已保存的 `training.durationSec`，`prepareRound` 要求当前曲目已加载，按 `roundDurationMs(policy, fixedMs, music.durationMs) = max(1, Math.round(music.durationMs))` 取完整曲目精确毫秒，`endless-list` 每首各用自身时长。首轮后自动进入下一轮不倒计时；活动 canvas、input、renderer 复用，不重建会话外壳。
 - 同一首曲连续轮次使用累计 `baseMs`（按精确轮长推进），严格跟拍通过 `TrainingMusic.timelineWindow(baseMs, durationMs)` 取该轮时间窗内拍点，保持跨轮拍点对齐；切换曲目时加载新曲并重置对应历史。无尽列表从已保存的库内曲目开始（否则第一首），按列表顺序每首一轮并回绕，跳过加载失败或拍谱不可用的曲目且尝试有界；全部失败进入结算并提示，结束/退出恢复已保存背景选择。
 - 每完成一轮正常落库（独立 `Round` 与行为日志）；非 `fixed` 轮次 `Round.durationMs` 为精确曲目毫秒，`Round.params.durationSec = ceil(ms / 1000)`（1–900 整数；`validateRound` 放宽到 1–900，训练设置校验/默认仍 10–300，`migrateParams` 保留）；`SessionConfig.durationMs` 由组局精确传入。中间轮次不显示结算页，仅最终轮/结束/全部失败后显示结算。暂停冻结当前轮，重开当前轮重置其状态与音乐历史，退出本局（Esc 暂停 → 退出本局确认）仅丢弃当前未完成轮次，已保存轮次保留；离开路由/退出清理会话并停止音乐。策略与字段校验见需求与数据模型。
+
+## 10. 训练录制（2026-12-15）
+
+- **开关**：设置页「数据与关于」（分区索引 7）`Preferences.recordTraining`（默认 `false`），随本分区草稿保存/恢复默认；开局使用本局保存的偏好快照，局内修改下一局生效。
+- **起止**：仅当本局保存的 `recordTraining=true` 时，在 play run 的首个 `playing` 帧（3-2-1 倒数结束）启动，倒数不入镜；每个 play run 只录一份，跨连续轮次（`rounds` / `endless-*`）持续录制，直到整次会话结束、`finalizePlayRun` 先 `await recording.stop()` 再进入结算页。
+- **画面**：`canvas.play-canvas.captureStream(60)`，录制实际训练画布（靶点、准星、背景、轨迹、命中动效），不含 DOM 顶部计数 HUD。
+- **声音**：启动时二选一，录制期间不切换音源：`music.channelGain > 0` 时取 `TrainingMusic`（`MediaStreamAudioDestinationNode` 抽头 `gain` 节点，含短时增强 boost 包络与 echo 声部）；否则取 `AudioBus`（命中音效包/合成 click，同法抽头）。`TrainingMusic` 与 `AudioBus` 各新增 `createRecordingTrack()` / `stopRecordingCapture()`，只在输出端并联录制目的节点并在结束/丢弃时断开、停止该轨；不改原播放图、增益、调度或既有音频行为。
+- **编码**：原生 `MediaRecorder`；MIME 依次尝试 `video/webm;codecs=vp9,opus` → `video/webm;codecs=vp8,opus` → `video/webm` → `video/mp4`，无候选时回退浏览器默认并按 webm 命名。扩展名仅 `video/mp4` 用 `mp4`，其余 `webm`。
+- **暂停/恢复**：Esc、失锁/失焦触发的暂停同步 `recorder.pause()`，恢复同步 `resume()`；暂停时段不计入录像时长。
+- **5 分钟上限**：`MAX_RECORDING_MS = 300_000`，到时自动停止，保留已录分片并附提示「已达到 5 分钟录制上限，已停止录制。」。
+- **丢弃**：开始新局 / replay / restart / quit / 离开路由 / `pagehide` 一律 `discard()`：停止录制与轨道、释放音频抽头并 revoke 已生成的 Blob URL；新一局开始时清空上一局结果。
+- **结果与下载**：成功时结算页显示 `data-hook="recording"` 卡片（文件名、大小、时长）与「下载录像」按钮（`data-action="download-recording"`）；点击用该结果的 `Blob` object URL 下载，文件名 `aim-recording-YYYYMMDD-HHmmss.webm`（mp4 时为 `.mp4`）。
+- **不持久化**：录像不写 IndexedDB / localStorage，也不进入 `Round` schema；只是当前结算页内存中的 Blob + object URL，刷新、开始下一局或退出后不保留，须手动下载保存。
+- **失败/降级提示**（`data-hook="recording-notice"`，不阻断结算）：不支持（`MediaRecorder` 缺失/构造失败：`当前浏览器不支持训练录制，未能保存录像。`；`captureStream` 缺失或失败：`无法捕获训练画面，未能保存录像。`）、录制失败（`录制失败，未能保存录像。`）、空数据（`录制未产生有效数据，未能保存录像。`）、无音轨（`未捕获到声音输出，已仅保存画面。`，画面仍保留）。
+- **限制**：画面只含画布；音轨只含启动时选中的单一音频源（有可听音乐时不含命中音效包/click）；可用性取决于浏览器对 `captureStream` / `MediaRecorder` / 编码的支持；最长 5 分钟；仅在当前结算页可下载；跨轮连续录制中途暂停的等待不计入时长。
 
 ## 需求里没提、但缺了会返工的
 

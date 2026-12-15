@@ -1,6 +1,16 @@
 import type { BeatStats, BehaviorStats, RoundStats, VNode } from "../../model/types";
 import { h } from "../dom";
 
+export type ResultRecording =
+  | {
+      status: "ready";
+      fileName: string;
+      sizeLabel: string;
+      durationLabel: string;
+      notice?: string;
+    }
+  | { status: "unavailable"; notice: string };
+
 export interface ResultModel {
   stats: RoundStats;
   beatOffsetMs?: number;
@@ -20,6 +30,8 @@ export interface ResultModel {
   area?: { w: number; h: number };
   /** 成绩未写入历史时的页面提示（主动关闭时不传）。 */
   historyNotice?: string;
+  /** 未开启录制时不传；失败/不支持/空录像只给提示。 */
+  recording?: ResultRecording;
 }
 
 const pct = (value: number | null): string => {
@@ -131,6 +143,35 @@ export function resultScreen(m: ResultModel): VNode {
           ]
         : [h("p", { class: "note" }, "旧局没有记录命中坐标，无法还原分布。")]),
     ),
+    ...(m.recording
+      ? m.recording.status === "ready"
+        ? [
+            h(
+              "div",
+              { class: "card result-recording", "data-hook": "recording" },
+              h("p", { class: "card__label" }, "训练录像"),
+              h(
+                "p",
+                { class: "note" },
+                `${m.recording.fileName} · ${m.recording.sizeLabel} · ${m.recording.durationLabel}`,
+              ),
+              ...(m.recording.notice
+                ? [h("p", { class: "note", role: "status", "data-hook": "recording-notice" }, m.recording.notice)]
+                : []),
+              h(
+                "button",
+                { class: "btn", type: "button", "data-action": "download-recording" },
+                "下载录像",
+              ),
+              h(
+                "p",
+                { class: "note" },
+                "录像仅保留在当前结算页，刷新、开始下一局或退出后不保留；请手动下载保存。",
+              ),
+            ),
+          ]
+        : [h("p", { class: "note", role: "status", "data-hook": "recording-notice" }, m.recording.notice)]
+      : []),
     h(
       "div",
       { class: "result-actions" },

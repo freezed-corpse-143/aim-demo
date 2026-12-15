@@ -13,7 +13,7 @@ const sections: { settings?: (keyof Settings)[]; audio?: AudioKey[]; prefs?: (ke
   { prefs: ['mode','intervalMs','beatStep','leadMs','aliveMode','aliveMs','aliveLimit','position','positionRadiusPx','positionThresholdPx'], training: ['areaW','areaH','refreshDelayMs'] },
   { audio: ['masterVolume','hitVolume','muted','hitMuted'], settings: ['hitSoundPackId'], prefs: ['echoStrategy','echoBoostDb','echoBoostMs'] },
   { prefs: ['playPolicy','playRounds'], training: ['durationSec'] },
-  { settings: ['logSampleHz'], prefs: ['saveHistory'] },
+  { settings: ['logSampleHz'], prefs: ['saveHistory', 'recordTraining'] },
 ];
 
 function pick<T extends object>(from: T, keys: (keyof T)[] = []) {

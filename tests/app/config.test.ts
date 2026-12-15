@@ -116,6 +116,47 @@ describe("config store", () => {
     expect(data.changes(snapshot).training).toEqual({});
   });
 
+  it("数据分区负责 saveHistory 与 recordTraining，保存/重置不覆盖其他偏好", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    expect(config.snapshot().settings.preferences?.recordTraining).toBe(false);
+    const draft = new SettingsDraft(7, config.snapshot());
+    draft.preferences.recordTraining = true;
+    draft.preferences.saveHistory = false;
+    const patch = draft.changes(config.snapshot());
+    expect(patch.settings.preferences).toMatchObject({ recordTraining: true, saveHistory: false });
+    expect(await config.saveSection(patch.settings, patch.training)).toEqual([]);
+    expect(mem.read().settings.preferences).toMatchObject({ recordTraining: true, saveHistory: false });
+
+    const other = new SettingsDraft(6, config.snapshot());
+    other.reset();
+    expect(other.preferences.recordTraining).toBe(true);
+    expect(other.changes(config.snapshot()).settings.preferences?.recordTraining).toBe(true);
+
+    const reset = new SettingsDraft(7, config.snapshot());
+    reset.reset();
+    expect(reset.preferences.recordTraining).toBe(false);
+    expect(reset.preferences.saveHistory).toBe(true);
+    expect(reset.preferences.playPolicy).toBe("fixed");
+
+    const old = { ...defaultPreferences() } as Record<string, unknown>;
+    delete old.recordTraining;
+    const fresh = memorySource();
+    const otherConfig = await createConfigStore(fresh.src);
+    const text = JSON.stringify({
+      settings: { ...defaultSettings(), preferences: old },
+      training: defaultTraining(),
+    });
+    expect(await otherConfig.importJson(text)).toEqual([]);
+    expect(otherConfig.snapshot().settings.preferences?.recordTraining).toBe(false);
+
+    const bad = JSON.stringify({
+      settings: { ...defaultSettings(), preferences: { ...defaultPreferences(), recordTraining: "yes" } },
+      training: defaultTraining(),
+    });
+    expect((await otherConfig.importJson(bad)).some((issue) => issue.path === "recordTraining")).toBe(true);
+  });
+
   it("训练配置时长仍限制 10–300 秒，不随回合快照放宽", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);

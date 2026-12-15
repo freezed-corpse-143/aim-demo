@@ -62,8 +62,8 @@ export class MusicSelection {
     this.cancel();
     const signal = this.signal;
     if (!file.size || file.size > 64 * 1024 ** 2) throw new Error("请选择非空且不超过 64 MiB 的音乐");
-    if (!/\.(mp3|wav|ogg)$/i.test(name) && !/^audio\/(mpeg|mp3|wav|x-wav|ogg)$/.test(file.type))
-      throw new Error("请选择 MP3、WAV 或 OGG 音乐");
+    if (!/\.(mp3|wav|ogg|m4a)$/i.test(name) && !/^audio\/(mpeg|mp3|wav|x-wav|ogg|mp4|x-m4a|m4a)$/.test(file.type))
+      throw new Error("请选择 MP3、WAV、OGG 或 M4A 音乐");
     const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
     signal.throwIfAborted();
     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");

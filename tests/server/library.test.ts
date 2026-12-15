@@ -29,9 +29,18 @@ afterEach(async () => {
 async function sample(format = "wav", duration = 0.5, ...args: string[]) {
   const ffmpeg = await mediaTool("ffmpeg", new AbortController().signal);
   // 使用可寻址输出，保证 RIFF 长度写回；管道生成的 WAV 长度为 0xffffffff。
+  const muxer = format === "m4a" ? "ipod" : format;
   const path = join(sandbox, `${randomUUID()}.${format}`);
   execFileSync(ffmpeg, ["-n", "-v", "error", "-f", "lavfi", "-i", `sine=duration=${duration}`,
-    ...args, "-f", format, path]);
+    ...(format === "m4a" ? ["-c:a", "aac"] : []), ...args, "-f", muxer, path]);
+  return readFile(path);
+}
+
+async function videoSample() {
+  const ffmpeg = await mediaTool("ffmpeg", new AbortController().signal);
+  const path = join(sandbox, `${randomUUID()}.mp4`);
+  execFileSync(ffmpeg, ["-n", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=0.5:size=64x64:rate=10",
+    "-f", "lavfi", "-i", "sine=duration=0.5", "-c:v", "mpeg4", "-c:a", "aac", "-shortest", path]);
   return readFile(path);
 }
 
@@ -76,6 +85,24 @@ it("拒绝播放列表、多音轨、过短、损坏的尾帧和路径名，不�
   await expect(upload(wav.subarray(0, -1))).rejects.toMatchObject({ code: "decode" });
   await expect(upload(wav, "..\\song.wav")).rejects.toMatchObject({ code: "invalid" });
   expect(await readdir(root)).toEqual([]);
+});
+
+it("M4A 音频按 m4a 入库；视频 MP4、多音轨与非 AAC 被拒", async () => {
+  const bytes = await sample("m4a");
+  const { track } = await upload(bytes, "Growl.m4a");
+  expect(track).toMatchObject({ format: "m4a", displayName: "Growl.m4a", sizeBytes: bytes.length });
+  expect(await readFile(join(root, track.id, "source.m4a"))).toEqual(bytes);
+  const { stream, format } = await library.audio(track.id);
+  expect(format).toBe("m4a");
+  expect(await buffer(stream)).toEqual(bytes);
+  expect((await library.list()).tracks.map(t => t.format)).toContain("m4a");
+
+  await expect(upload(await videoSample(), "video.mp4")).rejects.toMatchObject({ code: "unsupported" });
+  await expect(upload(await sample("m4a", 0.5, "-map", "0:a", "-map", "0:a"), "multi.m4a"))
+    .rejects.toMatchObject({ code: "unsupported" });
+  await expect(upload(await sample("m4a", 0.5, "-c:a", "alac"), "alac.m4a"))
+    .rejects.toMatchObject({ code: "unsupported" });
+  expect((await library.list()).tracks).toHaveLength(1);
 });
 
 it("按多个实际分块限额；断流不发布且可重新导入", async () => {

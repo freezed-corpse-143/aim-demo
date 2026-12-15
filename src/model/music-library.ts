@@ -41,7 +41,7 @@ export function isMusicTrack(raw: unknown): raw is MusicTrack {
   return Number.isFinite(date.getTime()) && date.toISOString() === raw.importedAt
     && typeof raw.id === "string" && HASH.test(raw.id)
     && typeof raw.displayName === "string" && raw.displayName.length <= 512 && raw.displayName.trim() !== ""
-    && (raw.format === "mp3" || raw.format === "wav" || raw.format === "ogg")
+    && (raw.format === "mp3" || raw.format === "wav" || raw.format === "ogg" || raw.format === "m4a")
     && nonnegativeInt(raw.sizeBytes) && raw.sizeBytes > 0 && raw.sizeBytes <= 64 * 1024 ** 2
     && within(raw.durationMs, 200, 900000);
 }

@@ -1,8 +1,8 @@
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
 import { ANALYZER_VERSION } from "../../src/model/music-library";
+import { mediaTool } from "../../server/media.ts";
 
 function start(script: string, args: string[] = [], env: Record<string, string> = {}, root = ".") {
   const child = fork(join(root, "server", `${script}.ts`), ["--test-library", ...args], {
@@ -338,6 +339,38 @@ it("经同源入口流式导入合成音频、去重、读回原字节并删除"
     expect(audio.equals(Buffer.from(await retrieved.arrayBuffer()))).toBe(true);
     expect((await fetch(`${url}/${id}`, { method: "DELETE", headers })).status).toBe(204);
     expect((await fetch(`${url}/${id}/audio`)).status).toBe(404);
+  } finally {
+    await app.stop();
+  }
+});
+
+async function m4a500() {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "aim-m4a-"));
+  try {
+    const path = join(dir, "sample.m4a");
+    execFileSync(await mediaTool("ffmpeg", new AbortController().signal),
+      ["-n", "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.5", "-c:a", "aac", "-f", "ipod", path]);
+    return await readFile(path);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+it("经同源入口导入 M4A 并以 audio/mp4 读回原字节", async () => {
+  const audio = await m4a500();
+  const app = await launch("--production");
+  try {
+    const { origin } = app;
+    const { token } = await (await fetch(`${origin}/api/music/session`)).json();
+    const headers = { origin, "x-music-token": token, "x-music-name": "Growl.m4a" };
+    const url = `${origin}/api/music/tracks`;
+    const id = createHash("sha256").update(audio).digest("hex");
+    const imported = await fetch(url, { method: "POST", headers, body: audio });
+    expect(imported.status).toBe(201);
+    expect(await imported.json()).toMatchObject({ id, displayName: "Growl.m4a", format: "m4a" });
+    const retrieved = await fetch(`${url}/${id}/audio`);
+    expect(retrieved.headers.get("content-type")).toBe("audio/mp4");
+    expect(audio.equals(Buffer.from(await retrieved.arrayBuffer()))).toBe(true);
   } finally {
     await app.stop();
   }

@@ -11,6 +11,16 @@ describe("migrateSettings 命中音量", () => {
   });
 });
 
+describe("migrateSettings 录制训练", () => {
+  it("默认关闭，旧配置缺项补 false，已有值保留", () => {
+    expect(defaultSettings().preferences!.recordTraining).toBe(false);
+    const old = migrateSettings({ preferences: { mode: "afterHit" } }).preferences!;
+    expect(old.recordTraining).toBe(false);
+    const on = migrateSettings({ preferences: { recordTraining: true } }).preferences!;
+    expect(on.recordTraining).toBe(true);
+  });
+});
+
 describe("migrateSettings 进行策略", () => {
   it("旧配置缺省补 fixed/3，显式非法值原样留给校验", () => {
     const defaults = defaultSettings().preferences!;

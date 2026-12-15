@@ -74,6 +74,7 @@ function withFieldDefaults(settings: Settings): Settings {
     if (p.echoStrategy === undefined) p.echoStrategy = d.echoStrategy;
     if (p.echoBoostDb === undefined) p.echoBoostDb = d.echoBoostDb;
     if (p.echoBoostMs === undefined) p.echoBoostMs = d.echoBoostMs;
+    if (p.recordTraining === undefined) p.recordTraining = d.recordTraining;
   }
   const audio = settings.audio as Partial<Settings["audio"]> | null | undefined;
   if (audio && typeof audio === "object" && audio.hitVolume === undefined) {

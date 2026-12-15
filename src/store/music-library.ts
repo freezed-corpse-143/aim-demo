@@ -5,7 +5,7 @@ const offline = "无法连接本机音乐库，请检查应用服务后重试";
 const messages: Record<string, string> = {
   unavailable: "音乐库或验音工具不可用，请检查服务配置", busy: "音乐库正忙，请稍后重试",
   no_space: "磁盘空间不足，请释放空间后重试", forbidden: "音乐库访问被拒绝，请检查权限",
-  invalid: "音乐文件或参数无效", unsupported: "仅支持 MP3、WAV、OGG 音乐",
+  invalid: "音乐文件或参数无效", unsupported: "仅支持 MP3、WAV、OGG 或 M4A 音乐",
   decode: "音乐解码失败，请检查文件", duration: "音乐时长须为 0.2 秒至 15 分钟",
   too_large: "单曲不能超过 64 MiB", not_found: "原曲已不存在，请重新选择", io: "读写本机音乐库失败",
 };
