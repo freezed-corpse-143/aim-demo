@@ -200,7 +200,7 @@ describe("validateRound", () => {
       [{ durationSec: 0 }, "params.durationSec"],
       [{ durationSec: 901 }, "params.durationSec"],
       [{ durationSec: 60.5 }, "params.durationSec"],
-      [{ radiusPx: 7 }, "params.radiusPx"],
+      [{ radiusPx: 1 }, "params.radiusPx"],
       [{ radiusPx: 41 }, "params.radiusPx"],
       [{ areaW: 0.1 }, "params.areaW"],
       [{ areaH: 1.1 }, "params.areaH"],
@@ -213,6 +213,36 @@ describe("validateRound", () => {
       Object.assign(r.params, patch);
       expect(paths(validateRound(r)), JSON.stringify(patch)).toContain(path);
     }
+  });
+
+  it("生成位置策略快照校验：接受新策略与参数，拒绝非法/缺失参数", () => {
+    const withPlacement = (placement: Partial<SpawnerConfig["placement"]>) =>
+      makeRound({ spawner: { ...spawner, placement: { ...spawner.placement, ...placement } } });
+    expect(validateRound(withPlacement({ strategy: "circle", circleRadiusPx: 90 }))).toEqual([]);
+    expect(validateRound(withPlacement({ strategy: "x", maxDeltaXPx: 0 }))).toEqual([]);
+    expect(validateRound(withPlacement({ strategy: "y", maxDeltaYPx: 10000 }))).toEqual([]);
+    expect(validateRound(withPlacement({ strategy: "distance", maxDistancePx: 30 }))).toEqual([]);
+    expect(paths(validateRound(withPlacement({ strategy: "bogus" as never }))))
+      .toContain("spawner.placement.strategy");
+    expect(paths(validateRound(withPlacement({ strategy: "circle", circleRadiusPx: -1 }))))
+      .toContain("spawner.placement.circleRadiusPx");
+    expect(paths(validateRound(withPlacement({ strategy: "circle", circleRadiusPx: 10001 }))))
+      .toContain("spawner.placement.circleRadiusPx");
+    expect(paths(validateRound(withPlacement({ strategy: "x", maxDeltaXPx: Number.NaN }))))
+      .toContain("spawner.placement.maxDeltaXPx");
+    expect(paths(validateRound(withPlacement({ strategy: "y", maxDeltaYPx: undefined }))))
+      .toContain("spawner.placement.maxDeltaYPx");
+    expect(paths(validateRound(withPlacement({ strategy: "distance", maxDistancePx: undefined }))))
+      .toContain("spawner.placement.maxDistancePx");
+    expect(paths(validateRound(withPlacement({ strategy: "circle", circleRadiusPx: undefined }))))
+      .toContain("spawner.placement.circleRadiusPx");
+  });
+
+  it("radiusPx 最小 2 在参数与生成器快照中合法", () => {
+    const r = makeRound();
+    r.params.radiusPx = 2;
+    r.spawner = { ...spawner, size: { radiusPx: 2 }, targets: [{ ...defaultTarget(), radiusPx: 2 }] };
+    expect(validateRound(r)).toEqual([]);
   });
 
   it("clicks 必须是非负整数", () => {
@@ -279,6 +309,40 @@ describe("validateSettings", () => {
     expect(v({ playPolicy: "endless-single", musicId: "" })).toContain("musicId");
     expect(v({ playPolicy: "endless-list", musicId: "" })).toContain("musicId");
     expect(v({ playPolicy: "rounds", playRounds: 50, musicId: "library:x" })).toEqual([]);
+  });
+
+  it("生成位置策略与半径/阈值始终校验", () => {
+    const base = defaultPreferences();
+    const v = (over: Partial<typeof base>) =>
+      paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
+    expect(v({})).toEqual([]);
+    for (const position of ["uniform", "center", "circle", "x", "y", "distance"] as const) {
+      expect(v({ position, positionRadiusPx: 0, positionThresholdPx: 10000 })).toEqual([]);
+    }
+    expect(v({ position: "bogus" as never })).toContain("mode");
+    for (const bad of [-1, 10001, 1.5, Number.NaN]) {
+      expect(v({ positionRadiusPx: bad })).toContain("positionRadiusPx");
+      expect(v({ positionThresholdPx: bad })).toContain("positionThresholdPx");
+    }
+    expect(v({ position: "center", positionRadiusPx: null as unknown as number })).toContain("positionRadiusPx");
+  });
+
+  it("命中音乐反馈策略与增益/时长始终校验", () => {
+    const base = defaultPreferences();
+    const v = (over: Partial<typeof base>) =>
+      paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
+    expect(v({})).toEqual([]);
+    expect(v({ echoStrategy: "slice", echoBoostDb: 0, echoBoostMs: 50 })).toEqual([]);
+    expect(v({ echoStrategy: "boost", echoBoostDb: 12, echoBoostMs: 400 })).toEqual([]);
+    expect(v({ echoStrategy: "bogus" as never })).toContain("echoStrategy");
+    for (const bad of [-1, 13, 1.5, Number.NaN]) {
+      expect(v({ echoBoostDb: bad as number })).toContain("echoBoostDb");
+      expect(v({ echoBoostMs: bad as number })).toContain("echoBoostMs");
+    }
+    expect(v({ echoBoostMs: 49 })).toContain("echoBoostMs");
+    expect(v({ echoBoostMs: 401 })).toContain("echoBoostMs");
+    expect(v({ echoBoostDb: 100.5 })).toContain("echoBoostDb");
+    expect(v({ echoStrategy: "slice", echoBoostDb: null as unknown as number })).toContain("echoBoostDb");
   });
 
   it("空 id 与非法校准被拒绝", () => {

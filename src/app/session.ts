@@ -50,7 +50,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       || (timing.mode === "music" && (!timing.beatsMs?.length || (timing.beatStep ?? 1) < 1))) {
     throw new Error(`无效的 timing.mode=${timing.mode}`);
   }
-  if (!["uniform", "center"].includes(spawner.placement.strategy)) {
+  if (!["uniform", "center", "circle", "x", "y", "distance"].includes(spawner.placement.strategy)) {
     throw new Error(`未实现 placement.strategy=${spawner.placement.strategy}`);
   }
   const moving = spawner.targets.find((spec) => spec.motion.kind !== "static");
@@ -68,6 +68,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   let misses = 0;
   let hits: Hit[] = [];
   let alive: TargetView[] = [];
+  /** 最近一次生成的位置（按生成顺序），不随目标命中/过期/替换而清除。 */
+  let lastSpawnPosition: { x: number; y: number } | null = null;
   let spawnSeq = 0;
   let nextIndex = 0;
   let reactionSum = 0;
@@ -140,6 +142,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     misses = 0;
     hits = [];
     alive = [];
+    lastSpawnPosition = null;
     spawnSeq = 0;
     nextIndex = 0;
     reactionSum = 0;
@@ -158,7 +161,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     const spec = pickTargetSpec(spawner, rng);
     const position = spawner.placement.strategy === "center"
       ? { x: canvas.w / 2, y: canvas.h / 2 }
-      : pickSpawnPosition(spawner, rng, canvas, alive);
+      : pickSpawnPosition(spawner, rng, canvas, alive, lastSpawnPosition);
+    lastSpawnPosition = position;
     spawnSeq++;
     alive.push({
       id: `t${spawnSeq}`,

@@ -131,11 +131,22 @@ export interface Preferences {
   intervalMs: number;
   beatStep: number;
   leadMs: number;
+  /** 命中音乐反馈策略：slice=重放最近拍点回声；boost=短时放大背景音乐。 */
+  echoStrategy: "slice" | "boost";
+  /** boost 策略的请求增益（dB，0–12 整数）；命中音量按比例缩放。 */
+  echoBoostDb: number;
+  /** boost 策略的持续时长（ms，50–400 整数）。 */
+  echoBoostMs: number;
   /** 跟拍靶点存活策略；time 用 aliveMs，count 用 aliveLimit。 */
   aliveMode: "sticky" | "time" | "count";
   aliveMs: number;
   aliveLimit: number;
-  position: "uniform" | "center";
+  /** 生成位置策略：uniform 区域内随机；center 画布中心；circle 中心圆内随机；x/y/distance 限制与上一生成靶的坐标/距离变化。 */
+  position: "uniform" | "center" | "circle" | "x" | "y" | "distance";
+  /** circle 策略的圆半径（CSS px，0–10000）；实际半径按生成区域半宽/半高收窄。 */
+  positionRadiusPx: number;
+  /** x/y/distance 策略的相邻生成阈值（CSS px，0–10000）；0 表示坐标/位置不变。 */
+  positionThresholdPx: number;
   /** 进行策略：fixed=单局 training.durationSec；rounds=同曲 x 局后结算；endless-single=同曲无限至退出；endless-list=无限按库顺序轮换。 */
   playPolicy: PlayPolicy;
   /** rounds 策略下的同曲局数 x（1–50）。 */
@@ -357,10 +368,18 @@ export interface SpawnerConfig {
   };
   lifetime: { ms: number | null; countsAsMiss: boolean };
   placement: {
-    strategy: "uniform" | "sequence" | "script" | "center";
+    strategy: "uniform" | "sequence" | "script" | "center" | "circle" | "x" | "y" | "distance";
     region: { cx: number; cy: number; w: number; h: number };
     minDistancePx: number;
     sequence?: Array<{ x: number; y: number }>;
+    /** circle：中心圆半径（CSS px），实际按区域半宽/半高收窄。 */
+    circleRadiusPx?: number;
+    /** x：连续生成目标 |x2-x1| 上限（CSS px）。 */
+    maxDeltaXPx?: number;
+    /** y：连续生成目标 |y2-y1| 上限（CSS px）。 */
+    maxDeltaYPx?: number;
+    /** distance：连续生成目标欧氏距离上限（CSS px）。 */
+    maxDistancePx?: number;
   };
   size: { radiusPx: number };
   drift?: { vxPxPerSec: number; vyPxPerSec: number; bounce: boolean };

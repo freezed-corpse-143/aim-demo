@@ -27,7 +27,7 @@ describe("importConfigFile", () => {
     const sink = memorySink();
     const log = createLogger(sink);
     const issues = [
-      { path: "training.radiusPx", message: "必须是 8–40 的整数" },
+      { path: "training.radiusPx", message: "必须是 2–40 的整数" },
       { path: "settings.dpi", message: "必须大于 0" },
     ];
     let seen = "";
@@ -37,7 +37,7 @@ describe("importConfigFile", () => {
     expect(seen).toBe('{"x":1}');
     expect(result.ok).toBe(false);
     expect(result.issues).toBe(issues);
-    expect(result.message).toContain("training.radiusPx：必须是 8–40 的整数");
+    expect(result.message).toContain("training.radiusPx：必须是 2–40 的整数");
     expect(result.message).toContain("settings.dpi：必须大于 0");
     expect(sink.entries).toEqual([
       { level: "warn", event: "config.import_rejected", detail: { file: "aim-config.json", count: 2,

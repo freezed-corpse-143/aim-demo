@@ -187,6 +187,123 @@ describe("config store", () => {
     expect(issues.some((issue) => issue.path === "audio.hitVolume")).toBe(true);
   });
 
+  it("生成策略分区保存/重置位置策略与参数，并校验旧配置补齐默认值", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const draft = new SettingsDraft(4, config.snapshot());
+    expect(draft.preferences).toMatchObject({
+      position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
+    });
+    draft.preferences.position = "circle";
+    draft.preferences.positionRadiusPx = 80;
+    draft.preferences.positionThresholdPx = 45;
+    const patch = draft.changes(config.snapshot());
+    expect(patch.settings.preferences).toMatchObject({
+      position: "circle", positionRadiusPx: 80, positionThresholdPx: 45,
+    });
+    expect(await config.saveSection(patch.settings, patch.training)).toEqual([]);
+    expect(mem.read().settings.preferences).toMatchObject({
+      position: "circle", positionRadiusPx: 80, positionThresholdPx: 45,
+    });
+    const reset = new SettingsDraft(4, config.snapshot());
+    reset.reset();
+    expect(reset.preferences).toMatchObject({
+      position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
+    });
+    expect(reset.changes(config.snapshot()).settings.preferences).toMatchObject({
+      position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
+    });
+
+    const old = { ...defaultPreferences() } as Record<string, unknown>;
+    delete old.positionRadiusPx;
+    delete old.positionThresholdPx;
+    const fresh = memorySource();
+    const other = await createConfigStore(fresh.src);
+    const text = JSON.stringify({
+      settings: { ...defaultSettings(), preferences: old },
+      training: defaultTraining(),
+    });
+    expect(await other.importJson(text)).toEqual([]);
+    expect(other.snapshot().settings.preferences).toMatchObject({
+      position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
+    });
+    const bad = JSON.stringify({
+      settings: { ...defaultSettings(), preferences: { ...defaultPreferences(), positionThresholdPx: -1 } },
+      training: defaultTraining(),
+    });
+    expect((await other.importJson(bad)).some((issue) => issue.path === "positionThresholdPx")).toBe(true);
+  });
+
+  it("生成位置参数区间/枚举校验，非法值不落库", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const base = config.snapshot().settings.preferences!;
+    expect(await config.updateSettings({ preferences: {
+      ...base, position: "circle", positionRadiusPx: 0, positionThresholdPx: 10000,
+    } })).toEqual([]);
+    expect(config.snapshot().settings.preferences).toMatchObject({
+      position: "circle", positionRadiusPx: 0, positionThresholdPx: 10000,
+    });
+    for (const [over, path] of [
+      [{ position: "bogus" }, "mode"],
+      [{ positionRadiusPx: -1 }, "positionRadiusPx"],
+      [{ positionRadiusPx: 10001 }, "positionRadiusPx"],
+      [{ positionThresholdPx: 1.5 }, "positionThresholdPx"],
+    ] as const) {
+      const issues = await config.updateSettings({ preferences: { ...base, ...over } as typeof base });
+      expect(issues.map((issue) => issue.path)).toContain(path);
+    }
+  });
+
+  it("音效分区负责回声策略与短时增强参数，保存/重置不覆盖其他偏好", async () => {
+    const mem = memorySource();
+    const config = await createConfigStore(mem.src);
+    const draft = new SettingsDraft(5, config.snapshot());
+    expect(draft.preferences).toMatchObject({ echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150 });
+    draft.preferences.echoStrategy = "boost";
+    draft.preferences.echoBoostDb = 9;
+    draft.preferences.echoBoostMs = 220;
+    const patch = draft.changes(config.snapshot());
+    expect(patch.settings.preferences).toMatchObject({
+      echoStrategy: "boost", echoBoostDb: 9, echoBoostMs: 220,
+    });
+    expect(await config.saveSection(patch.settings, patch.training)).toEqual([]);
+    expect(mem.read().settings.preferences).toMatchObject({
+      echoStrategy: "boost", echoBoostDb: 9, echoBoostMs: 220,
+    });
+    const reset = new SettingsDraft(5, config.snapshot());
+    reset.reset();
+    expect(reset.preferences).toMatchObject({ echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150 });
+    expect(reset.changes(config.snapshot()).settings.preferences).toMatchObject({
+      echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150,
+    });
+
+    const old = { ...defaultPreferences() } as Record<string, unknown>;
+    delete old.echoStrategy;
+    delete old.echoBoostDb;
+    delete old.echoBoostMs;
+    const fresh = memorySource();
+    const other = await createConfigStore(fresh.src);
+    const text = JSON.stringify({
+      settings: { ...defaultSettings(), preferences: old },
+      training: defaultTraining(),
+    });
+    expect(await other.importJson(text)).toEqual([]);
+    expect(other.snapshot().settings.preferences).toMatchObject({
+      echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150,
+    });
+    for (const [over, path] of [
+      [{ echoStrategy: "bogus" }, "echoStrategy"],
+      [{ echoBoostDb: 13 }, "echoBoostDb"],
+      [{ echoBoostMs: 49 }, "echoBoostMs"],
+    ] as const) {
+      const issues = await other.updateSettings({
+        preferences: { ...other.snapshot().settings.preferences!, ...over } as typeof draft.preferences,
+      });
+      expect(issues.map((issue) => issue.path)).toContain(path);
+    }
+  });
+
   it("rejects invalid settings without writing or notifying", async () => {
     const mem = memorySource();
     const config = await createConfigStore(mem.src);
@@ -208,6 +325,10 @@ describe("config store", () => {
 
     expect(await config.updateTraining({ radiusPx: 24, preset: "casual" })).toEqual([]);
     expect(config.snapshot().training.radiusPx).toBe(24);
+    expect(await config.updateTraining({ radiusPx: 2 })).toEqual([]);
+    expect(config.snapshot().training.radiusPx).toBe(2);
+    expect((await config.updateTraining({ radiusPx: 1 })).length).toBeGreaterThan(0);
+    expect(config.snapshot().training.radiusPx).toBe(2);
 
     const issues = await config.updateTraining({ areaW: 1.5 });
     expect(issues.length).toBeGreaterThan(0);

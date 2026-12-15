@@ -38,7 +38,7 @@ function validateTraining(t: RoundParams): ValidationIssue[] {
     if (!ok) issues.push({ path, message });
   };
   check(Number.isInteger(t.durationSec) && t.durationSec >= 10 && t.durationSec <= 300, "training.durationSec", "必须是 10–300 的整数");
-  check(Number.isInteger(t.radiusPx) && t.radiusPx >= 8 && t.radiusPx <= 40, "training.radiusPx", "必须是 8–40 的整数");
+  check(Number.isInteger(t.radiusPx) && t.radiusPx >= 2 && t.radiusPx <= 40, "training.radiusPx", "必须是 2–40 的整数");
   const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   check(finite(t.areaW) && t.areaW >= 0.2 && t.areaW <= 1, "training.areaW", "必须是 0.2–1");
   check(finite(t.areaH) && t.areaH >= 0.2 && t.areaH <= 1, "training.areaH", "必须是 0.2–1");
@@ -69,6 +69,11 @@ function withFieldDefaults(settings: Settings): Settings {
     if (p.trailMode === undefined) p.trailMode = d.trailMode;
     if (p.trailLengthPx === undefined) p.trailLengthPx = d.trailLengthPx;
     if (p.trailLengthMs === undefined) p.trailLengthMs = d.trailLengthMs;
+    if (p.positionRadiusPx === undefined) p.positionRadiusPx = d.positionRadiusPx;
+    if (p.positionThresholdPx === undefined) p.positionThresholdPx = d.positionThresholdPx;
+    if (p.echoStrategy === undefined) p.echoStrategy = d.echoStrategy;
+    if (p.echoBoostDb === undefined) p.echoBoostDb = d.echoBoostDb;
+    if (p.echoBoostMs === undefined) p.echoBoostMs = d.echoBoostMs;
   }
   const audio = settings.audio as Partial<Settings["audio"]> | null | undefined;
   if (audio && typeof audio === "object" && audio.hitVolume === undefined) {

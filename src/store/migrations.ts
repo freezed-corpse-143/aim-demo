@@ -87,7 +87,7 @@ export function migrateTraining(raw: unknown): RoundParams {
   const preset = raw.preset;
   return {
     durationSec: Math.round(clamp(raw.durationSec, 10, 300, fallback.durationSec)),
-    radiusPx: Math.round(clamp(raw.radiusPx, 8, 40, fallback.radiusPx)),
+    radiusPx: Math.round(clamp(raw.radiusPx, 2, 40, fallback.radiusPx)),
     areaW: clamp(raw.areaW, 0.2, 1, fallback.areaW),
     areaH: clamp(raw.areaH, 0.2, 1, fallback.areaH),
     refreshDelayMs: Math.round(clamp(raw.refreshDelayMs, 0, 300, fallback.refreshDelayMs)),
@@ -105,8 +105,10 @@ export function defaultPreferences(): Preferences {
     brightness: 0.35, musicVolume: 0.6, targetColor: "#FF8067", hollow: false,
     marker: true, trail: false, trailMode: "hit", trailLengthPx: 300, trailLengthMs: 150,
     mode: "afterHit", intervalMs: 1000, beatStep: 2,
-    leadMs: 0, aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
-    position: "uniform", playPolicy: "fixed", playRounds: 3, saveHistory: true,
+    leadMs: 0, echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150,
+    aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
+    position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
+    playPolicy: "fixed", playRounds: 3, saveHistory: true,
   };
 }
 
@@ -301,7 +303,7 @@ function migrateSpawner(v: unknown): SpawnerConfig {
     placement: {
       strategy: oneOf(
         placement.strategy,
-        ["uniform", "sequence", "script", "center"] as const,
+        ["uniform", "sequence", "script", "center", "circle", "x", "y", "distance"] as const,
         "uniform",
       ),
       region: {
@@ -312,6 +314,10 @@ function migrateSpawner(v: unknown): SpawnerConfig {
       },
       minDistancePx: int(placement.minDistancePx, 120),
       ...(sequence ? { sequence } : {}),
+      ...(typeof placement.circleRadiusPx === "number" ? { circleRadiusPx: placement.circleRadiusPx } : {}),
+      ...(typeof placement.maxDeltaXPx === "number" ? { maxDeltaXPx: placement.maxDeltaXPx } : {}),
+      ...(typeof placement.maxDeltaYPx === "number" ? { maxDeltaYPx: placement.maxDeltaYPx } : {}),
+      ...(typeof placement.maxDistancePx === "number" ? { maxDistancePx: placement.maxDistancePx } : {}),
     },
     size: { radiusPx: int(size.radiusPx, 16) },
     targetPick: oneOf(o.targetPick, ["weighted", "cycle"] as const, "weighted"),

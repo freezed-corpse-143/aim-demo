@@ -604,6 +604,110 @@ describe("暂停、记录精度与失败快", () => {
   });
 });
 
+describe("生成位置相邻约束", () => {
+  const canvas = { w: 800, h: 600 };
+  const xPlacement = { strategy: "x" as const, region: { cx: 0.5, cy: 0.5, w: 0.4, h: 0.4 }, minDistancePx: 0, maxDeltaXPx: 0 };
+
+  function scriptedRng(values: number[]): () => number {
+    let i = 0;
+    return () => values[Math.min(i++, values.length - 1)]!;
+  }
+
+  function hitCurrent(fc: FakeClock, session: SessionController): void {
+    const target = session.snapshot().frame.targets[0]!;
+    const crosshair = session.snapshot().frame.crosshair;
+    session.moveBy(target.x - crosshair.x, target.y - crosshair.y);
+    expect(session.click()).toBe(true);
+    pump(fc, STEP);
+  }
+
+  it("afterHit：上一靶命中移除后，下一靶仍按生成顺序受 X 阈值约束", () => {
+    const rng = scriptedRng([0.5, 0.1, 0.2, 0.3, 0.4, 0.9, 0.8]);
+    const { fc, session } = setup({ spawner: spawner({ placement: xPlacement }) }, { rng });
+    session.start();
+    settle(fc);
+    const first = session.snapshot().frame.targets[0]!;
+    expect(first.x).toBeCloseTo(240 + 0.1 * 320, 9);
+    expect(first.y).toBeCloseTo(180 + 0.2 * 240, 9);
+    hitCurrent(fc, session);
+    const second = session.snapshot().frame.targets[0]!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.x).toBeCloseTo(first.x, 9);
+    // 若错误地当作“无存活靶”重新均匀采样，x 会落到 240+0.9*320。
+    expect(second.x).not.toBeCloseTo(240 + 0.9 * 320, 6);
+    expect(second.y).toBeCloseTo(180 + 0.8 * 240, 9);
+  });
+
+  it("interval：旧靶过期移除后，新靶仍与上一生成靶比较", () => {
+    const rng = scriptedRng([0.5, 0.1, 0.2, 0.4, 0.9, 0.8]);
+    const { fc, session } = setup({ spawner: spawner({
+      placement: xPlacement,
+      timing: { mode: "interval", delayMs: 0, jitterMs: 0, intervalMs: 100, maxAlive: 1 },
+    }) }, { rng });
+    session.start();
+    settle(fc);
+    const first = session.snapshot().frame.targets[0]!;
+    pump(fc, 110);
+    const second = session.snapshot().frame.targets[0]!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.x).toBeCloseTo(first.x, 9);
+    expect(second.x).not.toBeCloseTo(240 + 0.9 * 320, 6);
+    expect(second.y).toBeCloseTo(180 + 0.8 * 240, 9);
+  });
+
+  it("music count 策略：旧靶被替换后仍与上一生成靶比较", () => {
+    const rng = scriptedRng([0.5, 0.1, 0.2, 0.4, 0.9, 0.8]);
+    const { fc, session } = setup({ durationMs: 500, spawner: spawner({
+      placement: xPlacement,
+      timing: {
+        mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1,
+        beatsMs: [50, 150], beatStep: 1, leadMs: 20,
+        lifetime: { mode: "count", ms: 1200, limit: 1 },
+      },
+    }) }, { rng });
+    session.start();
+    settle(fc);
+    pump(fc, 40);
+    const first = session.snapshot().frame.targets[0]!;
+    pump(fc, 110);
+    const second = session.snapshot().frame.targets[0]!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.x).toBeCloseTo(first.x, 9);
+    expect(second.x).not.toBeCloseTo(240 + 0.9 * 320, 6);
+    expect(second.y).toBeCloseTo(180 + 0.8 * 240, 9);
+  });
+
+  it("restart 后首靶不再受上一局位置限制", () => {
+    const rng = scriptedRng([0.5, 0.1, 0.2, 0.4, 0.9, 0.8]);
+    const { session } = setup({ spawner: spawner({ placement: xPlacement }) }, { rng });
+    session.start();
+    const first = session.snapshot().frame.targets[0]!;
+    expect(first.x).toBeCloseTo(240 + 0.1 * 320, 9);
+    session.restart();
+    const restarted = session.snapshot().frame.targets[0]!;
+    expect(restarted.id).toBe("t1");
+    expect(restarted.x).toBeCloseTo(240 + 0.9 * 320, 9);
+  });
+
+  it("circle/center 策略在会话中可用且落在区域/画布内", () => {
+    const { session } = setup({ spawner: spawner({
+      placement: {
+        strategy: "circle",
+        region: { cx: 0.5, cy: 0.5, w: 0.4, h: 0.4 },
+        minDistancePx: 0,
+        circleRadiusPx: 40,
+      },
+    }) });
+    session.start();
+    const target = session.snapshot().frame.targets[0]!;
+    expect(Math.hypot(target.x - canvas.w / 2, target.y - canvas.h / 2)).toBeLessThanOrEqual(40 + 1e-9);
+    expect(target.x).toBeGreaterThanOrEqual(240);
+    expect(target.x).toBeLessThanOrEqual(560);
+    expect(target.y).toBeGreaterThanOrEqual(180);
+    expect(target.y).toBeLessThanOrEqual(420);
+  });
+});
+
 describe("行为日志", () => {
   it("开启采样时记录样本与事件", () => {
     const { fc, session } = setup({ durationMs: 1000, logSampleHz: 60 });
@@ -692,6 +796,28 @@ describe("行为日志", () => {
     expect(decoded.events.filter((event) => event.type === "hit").map((event) => event.meta))
       .toEqual(expectedMeta);
     expect(events.filter((event) => event.type === "click")[1]?.meta).toEqual({ hit: 0 });
+  });
+
+  it("boost 命中音 meta 原样写入日志并通过编码往返", () => {
+    const { fc, session } = setup({ durationMs: 300, logSampleHz: 60 }, {
+      onHitAudio: () => ({
+        audio: "boost", gain: 0.72, boost: 1.5, boostDb: 6, durationMs: 150, boostClipped: 0,
+      }),
+    });
+    session.start();
+    settle(fc);
+    const target = session.snapshot().frame.targets[0]!;
+    const start = session.snapshot().frame.crosshair;
+    session.moveBy(target.x - start.x, target.y - start.y);
+    expect(session.click()).toBe(true);
+    pump(fc, 400);
+    const log = session.snapshot().result?.log;
+    const expected = {
+      audio: "boost", gain: 0.72, boost: 1.5, boostDb: 6, durationMs: 150, boostClipped: 0,
+    };
+    expect(log?.events.find((event) => event.type === "hit")?.meta).toEqual(expected);
+    const decoded = decodeRoundLog(encodeRoundLog(log!));
+    expect(decoded.events.find((event) => event.type === "hit")?.meta).toEqual(expected);
   });
 
   it("未开启日志时仍触发命中音，但不产生日志", () => {

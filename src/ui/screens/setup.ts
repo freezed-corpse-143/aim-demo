@@ -84,7 +84,7 @@ export function setupScreen(m: SetupModel): VNode {
             h("input", {
               class: "slider",
               type: "range",
-              min: 8,
+              min: 2,
               max: 40,
               value: m.radiusPx,
               "data-training": "radiusPx",

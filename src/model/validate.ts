@@ -98,7 +98,7 @@ export function validateTargetSpec(spec: TargetSpec, base = "target"): Validatio
   checkNonEmptyString(issues, `${base}.id`, spec?.id, "id");
   checkNonEmptyString(issues, `${base}.name`, spec?.name, "name");
   checkNumber(issues, `${base}.weight`, spec?.weight, 0.01, 1000, "weight");
-  checkNumber(issues, `${base}.radiusPx`, spec?.radiusPx, 4, 200, "radiusPx");
+  checkNumber(issues, `${base}.radiusPx`, spec?.radiusPx, 2, 200, "radiusPx");
   checkInt(issues, `${base}.armedMs`, spec?.armedMs, 0, 10_000, "armedMs");
   checkInt(issues, `${base}.hitsRequired`, spec?.hitsRequired, 1, 10, "hitsRequired");
   checkNumber(issues, `${base}.scoreWeight`, spec?.scoreWeight, 0.1, 10, "scoreWeight");
@@ -112,7 +112,7 @@ export function validateTargetSpec(spec: TargetSpec, base = "target"): Validatio
 
   const curve = spec?.sizeCurve;
   if (curve) {
-    checkNumber(issues, `${base}.sizeCurve.fromPx`, curve.fromPx, 4, 400, "fromPx");
+    checkNumber(issues, `${base}.sizeCurve.fromPx`, curve.fromPx, 2, 400, "fromPx");
     checkNumber(issues, `${base}.sizeCurve.toPx`, curve.toPx, 1, 400, "toPx");
     checkInt(issues, `${base}.sizeCurve.overMs`, curve.overMs, 50, 600_000, "overMs");
     if (curve.easing !== "linear" && curve.easing !== "easeOut") {
@@ -162,6 +162,33 @@ export function validateSpawner(spawner: SpawnerConfig): ValidationIssue[] {
 
   if (spawner.targetPick !== "weighted" && spawner.targetPick !== "cycle") {
     issues.push({ path: "spawner.targetPick", message: "未知抽取规则" });
+  }
+
+  const placement = spawner.placement;
+  if (placement) {
+    const strategies = ["uniform", "sequence", "script", "center", "circle", "x", "y", "distance"];
+    if (!strategies.includes(placement.strategy)) {
+      issues.push({ path: "spawner.placement.strategy", message: "未知生成位置策略" });
+    }
+    const checkOptional = (key: "circleRadiusPx" | "maxDeltaXPx" | "maxDeltaYPx" | "maxDistancePx", what: string) => {
+      if (placement[key] !== undefined) {
+        checkNumber(issues, `spawner.placement.${key}`, placement[key], 0, 10_000, what);
+      }
+    };
+    checkOptional("circleRadiusPx", "中心圆半径");
+    checkOptional("maxDeltaXPx", "X 坐标变化阈值");
+    checkOptional("maxDeltaYPx", "Y 坐标变化阈值");
+    checkOptional("maxDistancePx", "相邻靶距离阈值");
+    const required: Record<string, "circleRadiusPx" | "maxDeltaXPx" | "maxDeltaYPx" | "maxDistancePx"> = {
+      circle: "circleRadiusPx",
+      x: "maxDeltaXPx",
+      y: "maxDeltaYPx",
+      distance: "maxDistancePx",
+    };
+    const field = required[placement.strategy];
+    if (field && placement[field] === undefined) {
+      issues.push({ path: `spawner.placement.${field}`, message: "缺少该位置策略的参数" });
+    }
   }
 
   return issues;
@@ -217,7 +244,7 @@ export function validateRound(round: Round): ValidationIssue[] {
       params.durationSec >= 1 &&
       params.durationSec <= 900;
     if (durationSecValid) maxDurationMs = (params.durationSec + 5) * 1000;
-    checkInt(issues, "params.radiusPx", params.radiusPx, 8, 40, "radiusPx");
+    checkInt(issues, "params.radiusPx", params.radiusPx, 2, 40, "radiusPx");
     checkNumber(issues, "params.areaW", params.areaW, 0.2, 1.0, "areaW");
     checkNumber(issues, "params.areaH", params.areaH, 0.2, 1.0, "areaH");
     checkInt(issues, "params.refreshDelayMs", params.refreshDelayMs, 0, 300, "refreshDelayMs");
@@ -294,13 +321,21 @@ export function validateSettings(s: Settings): ValidationIssue[] {
       if (typeof p[key] !== "string" || !/^#[0-9a-f]{6}$/i.test(p[key])) issues.push({ path: key, message: "颜色格式错误" });
     for (const key of ["musicId", "imageId", "musicName"] as const)
       if (typeof p[key] !== "string" || p[key].length > 512) issues.push({ path: key, message: "素材信息错误" });
-    if (!["afterHit", "interval", "music"].includes(p.mode) || !["uniform", "center"].includes(p.position))
+    if (!["afterHit", "interval", "music"].includes(p.mode)
+      || !["uniform", "center", "circle", "x", "y", "distance"].includes(p.position))
       issues.push({ path: "mode", message: "生成策略无效" });
+    checkInt(issues, "positionRadiusPx", p.positionRadiusPx, 0, 10000, "中心圆半径");
+    checkInt(issues, "positionThresholdPx", p.positionThresholdPx, 0, 10000, "相邻生成阈值");
     checkNumber(issues, "brightness", p.brightness, 0, 1, "亮度");
     checkNumber(issues, "musicVolume", p.musicVolume, 0, 1, "音乐音量");
     checkInt(issues, "intervalMs", p.intervalMs, 100, 10000, "生成间隔");
     checkInt(issues, "beatStep", p.beatStep, 1, 8, "鼓点间隔");
     checkInt(issues, "leadMs", p.leadMs, 0, 2000, "出靶提前量");
+    if (!["slice", "boost"].includes(p.echoStrategy))
+      issues.push({ path: "echoStrategy", message: "命中音乐反馈策略无效" });
+    /* boost 两项始终校验：未启用的策略也不能保留非法值。 */
+    checkInt(issues, "echoBoostDb", p.echoBoostDb, 0, 12, "短时增强增益");
+    checkInt(issues, "echoBoostMs", p.echoBoostMs, 50, 400, "短时增强时长");
     if (!["hit", "length", "time"].includes(p.trailMode))
       issues.push({ path: "trailMode", message: "轨迹存活策略无效" });
     /* 两项始终校验：导入或手改的非法值不能借未启用的模式留在配置里。 */

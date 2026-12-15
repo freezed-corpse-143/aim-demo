@@ -76,6 +76,23 @@ describe("buildRound", () => {
     expect(round.logId).toBeNull();
   });
 
+  it("新位置策略快照随 Round 保存并通过校验", () => {
+    const session = sessionConfig();
+    session.spawner = {
+      ...session.spawner,
+      placement: { ...session.spawner.placement, strategy: "distance", maxDistancePx: 150 },
+    };
+    const { round, issues } = buildRound({
+      result,
+      session,
+      settings: settings(),
+      canvas: { w: 800, h: 600, dpr: 1 },
+      startedAt: STARTED_AT,
+    });
+    expect(issues).toEqual([]);
+    expect(round.spawner.placement).toMatchObject({ strategy: "distance", maxDistancePx: 150 });
+  });
+
   it("到期漏球随会话结果写进对局记录", () => {
     const { round, issues } = buildRound({
       result: { ...result, misses: 2 },

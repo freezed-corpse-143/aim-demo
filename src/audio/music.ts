@@ -1,6 +1,7 @@
 import { ANALYZER_VERSION, beatsOf, type Analysis } from './beats';
 import { isBeatMap } from '../model/music-library';
 import type { BeatMap, LogEvent, MusicTimebase } from '../model/types';
+import { capMusicBoost, type HitContextDiagnostics } from './hit-gain';
 
 export interface LoadOptions {
   trackId?: string;
@@ -83,6 +84,27 @@ const ECHO_WEAK_PEAK = 0.25;
 const ECHO_MAX_BOOST = 4;
 /** 新一轮/回跳判定容差：暂停恢复的 elapsed 不会倒退，只有明显回退才清空本局历史。 */
 const ROUND_RESET_TOLERANCE_MS = 1;
+/** 命中短时增强包络：约 5 ms 起音、25 ms 保持，其余时间指数回到基准音量。 */
+const BOOST_ATTACK_SEC = 0.005;
+const BOOST_HOLD_SEC = 0.025;
+
+export interface HitBoostOptions {
+  /** 请求增益（dB）。 */
+  boostDb: number;
+  /** 已按命中音量/静音缩放后的请求倍数（>1 才增强）。 */
+  boostFactor: number;
+  /** 总持续时长（ms）。 */
+  durationMs: number;
+}
+
+interface BoostEnvelope {
+  base: number;
+  target: number;
+  start: number;
+  attackEnd: number;
+  holdEnd: number;
+  end: number;
+}
 
 interface BeatOccurrence {
   /** 拍点在原曲缓冲中的时间戳（ms）。 */
@@ -96,6 +118,10 @@ interface EchoCandidate {
   offsetMs: number;
   durationMs: number;
   peak: number;
+  rms: number;
+  /** 本局时间轴上的拍点发生时间；回退时为片段起点。 */
+  occurrenceMs: number;
+  type: 'strong' | 'weak' | 'fallback';
 }
 
 interface FragmentEnergy {
@@ -117,6 +143,19 @@ function upperBound(sorted: readonly number[], value: number): number {
 function wrapMs(value: number, durationMs: number): number {
   const wrapped = value % durationMs;
   return wrapped < 0 ? wrapped + durationMs : wrapped;
+}
+
+function roundTo(value: number, digits: number): number {
+  if (!Number.isFinite(value)) return value;
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/** 保留有效数字，避免日志里出现 Float32 尾数噪声。 */
+function roundSignificant(value: number, digits = 6): number {
+  if (!Number.isFinite(value) || value === 0) return value;
+  const factor = 10 ** (digits - 1 - Math.floor(Math.log10(Math.abs(value))));
+  return Math.round(value * factor) / factor;
 }
 
 /** 只读候选片段（≤120 ms）的实际采样峰值与 RMS；合并所有声道，不复制整曲。 */
@@ -211,6 +250,10 @@ export class TrainingMusic {
   private roundActive = false;
   private roundStartMs = 0;
   private playedMaxMs = 0;
+  private syncDriftRawMs = 0;
+  private syncRestartsCount = 0;
+  /** 当前（或最后一次）短时增强包络；用于重触发时连续衔接当前增益。 */
+  private boostState?: BoostEnvelope;
 
   private audio() {
     if (!this.context) {
@@ -357,9 +400,47 @@ export class TrainingMusic {
   }
 
   setVolume(volume: number) {
+    const now = this.context?.currentTime ?? 0;
     this.volume = volume;
-    if (this.gain) this.gain.gain.value = volume;
+    if (this.gain) {
+      if (this.boostState) {
+        this.boostState = undefined;
+        this.gain.gain.cancelScheduledValues(now);
+        this.gain.gain.setValueAtTime(volume, now);
+      }
+      this.gain.gain.value = volume;
+    }
     if (!(volume > 0)) this.stopEcho();
+  }
+
+  /** 取消未结束的短时增强并把音乐增益落回当前基准音量。 */
+  private cancelHitBoost(now: number): void {
+    const gain = this.gain;
+    const state = this.boostState;
+    this.boostState = undefined;
+    if (!gain || !state || !(now < state.end)) return;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(this.volume, now);
+  }
+
+  /** 按已调度包络计算 now 时刻的音乐增益，供重触发连续衔接（无状态或已结束取基准音量）。 */
+  private boostValueAt(now: number): number {
+    const state = this.boostState;
+    if (!state || now >= state.end) return this.volume;
+    if (now <= state.attackEnd) {
+      const span = state.attackEnd - state.start;
+      const progress = span > 0 ? Math.max(0, (now - state.start) / span) : 1;
+      return state.base + (state.target - state.base) * progress;
+    }
+    if (now < state.holdEnd) return state.target;
+    const span = state.end - state.holdEnd;
+    const progress = span > 0 ? Math.max(0, Math.min(1, (now - state.holdEnd) / span)) : 1;
+    return state.target * Math.pow(state.base / state.target, progress);
+  }
+
+  /** 公开给静音/停止等外部切换使用：立即取消短时增强，音乐回到基准音量。 */
+  stopHitBoost(now = this.context?.currentTime ?? 0): void {
+    this.cancelHitBoost(now);
   }
 
   /** 本局/曲目播放推进；明显回退视为新一轮或回跳，清空旧历史。 */
@@ -368,6 +449,8 @@ export class TrainingMusic {
       this.roundActive = true;
       this.roundStartMs = Math.max(0, sessionMs);
       this.playedMaxMs = Math.max(0, sessionMs);
+      this.syncDriftRawMs = 0;
+      this.syncRestartsCount = 0;
     } else if (sessionMs > this.playedMaxMs) {
       this.playedMaxMs = sessionMs;
     }
@@ -404,11 +487,28 @@ export class TrainingMusic {
     return result;
   }
 
+  /** 只读上下文与同步诊断，供 main 附到所有命中音路由。 */
+  get contextDiagnostics(): HitContextDiagnostics {
+    const ctx = this.context;
+    const num = (value: unknown): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    return {
+      contextState: ctx ? ctx.state : 'none',
+      sampleRate: num(ctx?.sampleRate),
+      baseLatencyMs: roundTo(num(ctx?.baseLatency) * 1000, 2),
+      outputLatencyMs: roundTo(num(ctx?.outputLatency) * 1000, 2),
+      hasSource: this.source ? 1 : 0,
+      syncDriftMs: roundTo(this.syncDriftRawMs, 1),
+      syncRestarts: this.syncRestartsCount,
+    };
+  }
+
   /** 音乐通道实际生效的增益；无源或上下文挂起（并未出声）时为 0。开局后不再随外部配置变化。 */
   get channelGain() { return this.source && this.context?.state === 'running' ? this.volume : 0; }
 
   /** 立即用短淡出停掉当前回声；集成静音时可直接无参调用。 */
   stopEcho(now = this.context?.currentTime ?? 0): void {
+    this.cancelHitBoost(now);
     const echo = this.echo;
     this.echo = undefined;
     if (!echo) return;
@@ -430,8 +530,13 @@ export class TrainingMusic {
    * 有界近期历史。gain 是调用方给出的绝对线性增益上限，不再乘音乐通道增益。
    */
   playHitEcho(gain: number): NonNullable<LogEvent['meta']> {
-    const silent = (reason: string): NonNullable<LogEvent['meta']> => ({ audio: 'silent', gain: 0, reason });
     const ctx = this.context;
+    const silent = (reason: string): NonNullable<LogEvent['meta']> => {
+      const meta: NonNullable<LogEvent['meta']> = { audio: 'silent', gain: 0, reason };
+      if (Number.isFinite(gain)) meta.echoBase = gain;
+      meta.contextState = ctx ? ctx.state : 'none';
+      return meta;
+    };
     const buffer = this.buffer;
     if (!ctx || !buffer || !this.gain) return silent('no-buffer');
     if (ctx.state !== 'running') return silent('suspended');
@@ -450,14 +555,23 @@ export class TrainingMusic {
     let weak: EchoCandidate | null = null;
     let strong: EchoCandidate | null = null;
     let strongRms = -1;
-    for (const occurrence of this.recentBeatOccurrences(playheadMs, playedStartMs)) {
+    const occurrences = this.recentBeatOccurrences(playheadMs, playedStartMs);
+    for (const occurrence of occurrences) {
       const startMs = Math.max(playedStartMs, occurrence.occurrenceMs - ECHO_PREROLL_MS);
       const sliceMs = Math.min(ECHO_DURATION_MS, playheadMs - startMs);
       if (!(sliceMs > 0)) continue;
       const offsetMs = wrapMs(startMs, durationMs);
       const energy = measureFragment(buffer, offsetMs, sliceMs);
       if (energy.peak < ECHO_SILENT_PEAK) continue;
-      const candidate: EchoCandidate = { beatMs: occurrence.beatMs, offsetMs, durationMs: sliceMs, peak: energy.peak };
+      const candidate: EchoCandidate = {
+        beatMs: occurrence.beatMs,
+        offsetMs,
+        durationMs: sliceMs,
+        peak: energy.peak,
+        rms: energy.rms,
+        occurrenceMs: occurrence.occurrenceMs,
+        type: energy.peak >= ECHO_WEAK_PEAK ? 'strong' : 'weak',
+      };
       if (energy.peak >= ECHO_WEAK_PEAK) {
         // 最多 4 个候选全部评估：取 120 ms 片段 RMS 最强的强拍；平手保留先遇到的最新拍。
         if (!strong || energy.rms > strongRms) {
@@ -473,10 +587,18 @@ export class TrainingMusic {
     if (!chosen) {
       const sliceMs = Math.min(ECHO_DURATION_MS, ECHO_FALLBACK_MS, playheadMs - playedStartMs);
       if (!(sliceMs > 0)) return silent('no-history');
-      const offsetMs = wrapMs(playheadMs - sliceMs, durationMs);
+      const startMs = playheadMs - sliceMs;
+      const offsetMs = wrapMs(startMs, durationMs);
       const energy = measureFragment(buffer, offsetMs, sliceMs);
       if (energy.peak < ECHO_SILENT_PEAK) return silent('silent');
-      chosen = { offsetMs, durationMs: sliceMs, peak: energy.peak };
+      chosen = {
+        offsetMs,
+        durationMs: sliceMs,
+        peak: energy.peak,
+        rms: energy.rms,
+        occurrenceMs: startMs,
+        type: 'fallback',
+      };
     }
     const peakGain = echoScheduledGain(gain, chosen.peak);
     const floor = Math.fround(peakGain * ECHO_FLOOR_RATIO);
@@ -529,9 +651,76 @@ export class TrainingMusic {
       gain: peakGain,
       offsetMs: chosen.offsetMs,
       durationMs: chosen.durationMs,
+      echoBase: gain,
+      chosenType: chosen.type,
+      candidateCount: occurrences.length,
+      peak: roundSignificant(chosen.peak),
+      rms: roundSignificant(chosen.rms),
+      boost: roundTo(peakGain / gain, 2),
+      playheadMs: roundTo(playheadMs, 1),
+      playedStartMs: roundTo(playedStartMs, 1),
+      chosenOccurrenceMs: roundTo(chosen.occurrenceMs, 1),
+      chosenAgeMs: roundTo(playheadMs - chosen.occurrenceMs, 1),
+      outputPeakEstimate: roundSignificant(chosen.peak * peakGain),
+      analysisBpm: this.analysis.bpm,
+      beatCount: this.beatsMs.length,
+      beatCached: this.cachedBeatmap ? 1 : 0,
+      syncDriftMs: roundTo(this.syncDriftRawMs, 1),
+      syncRestarts: this.syncRestartsCount,
     };
     if (chosen.beatMs !== undefined) meta.beatMs = chosen.beatMs;
     return meta;
+  }
+
+  /**
+   * 命中短时增强：在已有音乐增益节点上做短促包络（起音→保持→回到基准音量），
+   * 受削波上限 0.98 约束且绝不压低已有增益。
+   */
+  playHitBoost(options: HitBoostOptions): NonNullable<LogEvent['meta']> {
+    const ctx = this.context;
+    const silent = (reason: string): NonNullable<LogEvent['meta']> => ({
+      audio: 'silent', gain: 0, reason,
+    });
+    if (!ctx || !this.buffer || !this.gain) return silent('no-buffer');
+    if (ctx.state !== 'running') return silent('suspended');
+    if (!this.source) return silent('no-source');
+    if (!(this.volume > 0)) return silent('muted');
+    const { boostDb, boostFactor, durationMs } = options;
+    if (!Number.isFinite(boostDb) || !Number.isFinite(boostFactor) || !(boostFactor > 1)) return silent('gain');
+    if (!Number.isFinite(durationMs) || !(durationMs > 0)) return silent('gain');
+    const base = this.volume;
+    const capped = capMusicBoost(base, boostFactor);
+    const now = ctx.currentTime;
+    const totalSec = durationMs / 1000;
+    const attackSec = Math.min(BOOST_ATTACK_SEC, totalSec * 0.2);
+    const holdEndSec = Math.min(attackSec + BOOST_HOLD_SEC, totalSec * 0.6);
+    const roundUs = (time: number): number => Math.round(time * 1e6) / 1e6;
+    const atAttack = roundUs(now + attackSec);
+    const atHold = roundUs(now + Math.max(attackSec, holdEndSec));
+    const atEnd = roundUs(now + totalSec);
+    const param = this.gain.gain;
+    const held = this.boostState ? this.boostValueAt(now) : base;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(held, now);
+    param.linearRampToValueAtTime(capped.target, atAttack);
+    if (atHold > atAttack) param.setValueAtTime(capped.target, atHold);
+    if (atEnd > atHold) param.exponentialRampToValueAtTime(base, atEnd);
+    this.boostState = {
+      base,
+      target: capped.target,
+      start: now,
+      attackEnd: atAttack,
+      holdEnd: atHold,
+      end: atEnd,
+    };
+    return {
+      audio: 'boost',
+      gain: capped.target,
+      boost: roundTo(capped.factor, 2),
+      boostDb,
+      durationMs,
+      boostClipped: capped.clipped ? 1 : 0,
+    };
   }
 
   sync(elapsedMs: number, playing: boolean) {
@@ -541,11 +730,13 @@ export class TrainingMusic {
     const now = ctx.currentTime;
     if (this.source && playing && Math.abs(now - this.started - offset) < 0.065) {
       this.advancePlayed(elapsedMs);
+      this.syncDriftRawMs = (now - this.started) * 1000 - elapsedMs;
       return;
     }
     this.stopEcho(now);
     this.source?.stop();
     this.source = undefined;
+    this.syncDriftRawMs = 0;
     if (!playing || ctx.state !== 'running') return;
     this.advancePlayed(elapsedMs);
     const source = ctx.createBufferSource();
@@ -555,14 +746,19 @@ export class TrainingMusic {
     this.started = now - offset;
     source.start(0, offset % this.buffer.duration);
     this.source = source;
+    this.syncRestartsCount++;
+    this.syncDriftRawMs = (now - this.started) * 1000 - elapsedMs;
   }
 
   clear() {
     this.stopPreview();
     this.sync(0, false);
+    this.boostState = undefined;
     this.roundActive = false;
     this.roundStartMs = 0;
     this.playedMaxMs = 0;
+    this.syncDriftRawMs = 0;
+    this.syncRestartsCount = 0;
     this.buffer = undefined;
     this.beatsMs = [];
     this.waveform = [];

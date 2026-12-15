@@ -64,7 +64,8 @@ describe("靶点属性校验", () => {
   });
 
   it("半径越界被拒", () => {
-    expect(paths(validateTargetSpec(target({ radiusPx: 2 })))).toContain("target.radiusPx");
+    expect(paths(validateTargetSpec(target({ radiusPx: 1 })))).toContain("target.radiusPx");
+    expect(paths(validateTargetSpec(target({ radiusPx: 2 })))).toEqual([]);
   });
 
   it("sizeCurve 的 toPx 必须为正", () => {

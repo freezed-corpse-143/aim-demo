@@ -500,8 +500,27 @@ describe("screens", () => {
     expectText(endlessList, ["列表循环 · 每局各自曲目时长", "每首曲目自身时长"]);
   });
 
+  it("音效分区显示回声策略，短时增强参数仅在 boost 时出现", () => {
+    const audio = (over: Partial<typeof settings.preferences>) =>
+      settingsScreen({ ...settings, section: 5, preferences: { ...settings.preferences, ...over } });
+    const slice = audio({ echoStrategy: "slice" });
+    const sliceFields = fieldsOf(slice);
+    expect(sliceFields).toEqual(expect.arrayContaining(["echoStrategy", "hitVolume"]));
+    expect(sliceFields).not.toContain("echoBoostDb");
+    expect(sliceFields).not.toContain("echoBoostMs");
+    expectText(slice, [
+      "回声策略", "回声切片（重放拍点）", "短时增强（放大背景音乐）",
+      "播放背景音乐时，命中会触发所选音乐反馈（回声切片或短时增强）。没有配乐或音乐静音时，使用所选命中音。",
+      "命中音量同时控制回声强度与短时增强幅度",
+    ]);
+    const boost = audio({ echoStrategy: "boost", echoBoostDb: 8, echoBoostMs: 200 });
+    const boostFields = fieldsOf(boost);
+    expect(boostFields).toEqual(expect.arrayContaining(["echoStrategy", "echoBoostDb", "echoBoostMs"]));
+    expectText(boost, ["短时增强增益 (dB)", "短时增强时长 (ms)", "受削波余量限制"]);
+  });
+
   it("只显示选中分区，恢复与保存入口一致", () => {
-    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "生成位置", "custom.wav", "进行策略", "清空全部数据"];
+    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "位置策略", "custom.wav", "进行策略", "清空全部数据"];
     panels.forEach((label, section) => {
       const root = settingsScreen({ ...settings, section });
       expectScreen(root, "settings");
@@ -541,6 +560,31 @@ describe("screens", () => {
     expect(hit).not.toContain("路径长度 (px)");
     expect(hit).not.toContain("存活时长 (ms)");
     expect(hit).not.toContain("保留最近一段移动路径");
+  });
+
+  it("生成位置策略按类型显示半径/阈值控件并说明约束语义", () => {
+    const position = (over: Partial<typeof settings.preferences>) =>
+      settingsScreen({ ...settings, section: 4, preferences: { ...settings.preferences, ...over } });
+    const uniform = position({ position: "uniform" });
+    expect(fieldsOf(uniform)).toEqual(expect.arrayContaining(["position", "areaW", "areaH"]));
+    expect(fieldsOf(uniform)).not.toContain("positionRadiusPx");
+    expect(fieldsOf(uniform)).not.toContain("positionThresholdPx");
+    const center = position({ position: "center" });
+    expect(fieldsOf(center)).not.toContain("areaW");
+    expect(fieldsOf(center)).not.toContain("positionRadiusPx");
+    const circle = position({ position: "circle", positionRadiusPx: 90 });
+    expect(fieldsOf(circle)).toContain("positionRadiusPx");
+    expect(fieldsOf(circle)).not.toContain("positionThresholdPx");
+    expectText(circle, ["中心圆半径 (px)", "中心圆在生成区域中心", "自动收窄", "生成区域内"]);
+    const x = position({ position: "x", positionThresholdPx: 35 });
+    expect(fieldsOf(x)).toContain("positionThresholdPx");
+    expect(fieldsOf(x)).not.toContain("positionRadiusPx");
+    expectText(x, ["相邻 X 坐标最大变化 (px)", "按生成顺序与上一靶比较", "上一靶已命中、过期或被替换", "首靶不受限制", "阈值 0"]);
+    const y = position({ position: "y", positionThresholdPx: 36 });
+    expectText(y, ["相邻 Y 坐标最大变化 (px)"]);
+    const distance = position({ position: "distance", positionThresholdPx: 37 });
+    expectText(distance, ["相邻靶最大距离 (px)", "位置不变"]);
+    expect(fieldsOf(distance)).not.toContain("positionRadiusPx");
   });
 
   it("节奏模式使用个人提前量并提示缺少音乐", () => {

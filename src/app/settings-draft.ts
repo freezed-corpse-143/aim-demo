@@ -10,8 +10,8 @@ const sections: { settings?: (keyof Settings)[]; audio?: AudioKey[]; prefs?: (ke
   { settings: ['crosshairId','crosshairScale'] },
   { audio: ['musicMuted'], prefs: ['background','imageId','musicId','musicName','brightness','musicVolume'] },
   { prefs: ['targetColor','hollow','marker','trail','trailMode','trailLengthPx','trailLengthMs'], training: ['radiusPx'] },
-  { prefs: ['mode','intervalMs','beatStep','leadMs','aliveMode','aliveMs','aliveLimit','position'], training: ['areaW','areaH','refreshDelayMs'] },
-  { audio: ['masterVolume','hitVolume','muted','hitMuted'], settings: ['hitSoundPackId'] },
+  { prefs: ['mode','intervalMs','beatStep','leadMs','aliveMode','aliveMs','aliveLimit','position','positionRadiusPx','positionThresholdPx'], training: ['areaW','areaH','refreshDelayMs'] },
+  { audio: ['masterVolume','hitVolume','muted','hitMuted'], settings: ['hitSoundPackId'], prefs: ['echoStrategy','echoBoostDb','echoBoostMs'] },
   { prefs: ['playPolicy','playRounds'], training: ['durationSec'] },
   { settings: ['logSampleHz'], prefs: ['saveHistory'] },
 ];

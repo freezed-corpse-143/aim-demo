@@ -58,11 +58,64 @@ describe("encodeRoundLog / decodeRoundLog", () => {
     expect(decoded.events).toEqual(log.events);
   });
 
+  it("hit.meta 的 boost 字段随 JSON 头往返保留", () => {
+    const recorder = createLogRecorder(60);
+    const meta: NonNullable<LogEvent["meta"]> = {
+      audio: "boost", gain: 0.72, boost: 1.5, boostDb: 6, durationMs: 150, boostClipped: 0,
+    };
+    recorder.event({ t: 100, type: "hit", targetId: "t1", x: 0.5, y: 0.5, rtMs: 120, meta });
+    const log = { ...recorder.finish({ durationMs: 1000, inputHz: 0 }), roundId: "boost" };
+    expect(decodeRoundLog(encodeRoundLog(log)).events[0]?.meta).toEqual(meta);
+  });
   it("空日志也能往返", () => {
     const recorder = createLogRecorder(120);
     const log = { ...recorder.finish({ durationMs: 0, inputHz: 0 }), roundId: "1-x" };
     const decoded = decodeRoundLog(encodeRoundLog(log));
     expect(decoded.columns.t).toHaveLength(0);
     expect(decoded.events).toEqual([] as LogEvent[]);
+  });
+
+  it("hit.meta 的回声、混音与上下文诊断字段随 JSON 头往返保留", () => {
+    const recorder = createLogRecorder(60);
+    const meta: NonNullable<LogEvent["meta"]> = {
+      audio: "echo",
+      gain: 0.24,
+      offsetMs: 496,
+      beatMs: 500,
+      durationMs: 120,
+      echoBase: 0.48,
+      chosenType: "weak",
+      candidateCount: 2,
+      peak: 0.05,
+      rms: 0.03,
+      boost: 4,
+      playheadMs: 620,
+      playedStartMs: 0,
+      chosenOccurrenceMs: 500,
+      chosenAgeMs: 120,
+      outputPeakEstimate: 0.04,
+      analysisBpm: 120.5,
+      beatCount: 12,
+      beatCached: 1,
+      syncDriftMs: 12.5,
+      syncRestarts: 2,
+      musicGain: 0.48,
+      masterVolume: 0.8,
+      musicVolume: 0.6,
+      hitVolume: 1,
+      muted: 0,
+      hitMuted: 0,
+      musicMuted: 0,
+      contextState: "running",
+      sampleRate: 48000,
+      baseLatencyMs: 10,
+      outputLatencyMs: 40,
+      hasSource: 1,
+    };
+    recorder.event({ t: 100, type: "hit", targetId: "t1", x: 0.5, y: 0.5, rtMs: 120, meta });
+    const log = { ...recorder.finish({ durationMs: 1000, inputHz: 0 }), roundId: "diag" };
+    const decoded = decodeRoundLog(encodeRoundLog(log));
+    expect(decoded.events).toEqual(log.events);
+    expect(decoded.events[0]?.meta).toEqual(meta);
   });
 });

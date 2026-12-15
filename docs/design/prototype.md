@@ -24,7 +24,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 04 | Paused | `#/paused` | `ui/screens/paused.ts` | 冻结画面 + 遮罩 + 继续/重开/调参/退出 |
 | 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、三出口 |
 | 06 | Stats | `#/stats` | `ui/screens/stats.ts` | 准确率实线 + 反应虚线、筛选、历史表 |
-| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
+| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「生成策略」分区 4 的「位置策略」下拉顺序为 默认随机（区域内）/范围随机（中心圆内）/限制 X 坐标变化/限制 Y 坐标变化/限制与上一靶距离/画布中心（固定），按所选策略条件显示生成区域、中心圆半径（`positionRadiusPx`，默认 120）或相邻阈值（`positionThresholdPx`，默认 200）字段，均 0–10000 整数；区域预览显示区域宽高比例与靶点颜色；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
 | 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
 ### 2.1 样式归属与改动规则
@@ -42,10 +42,12 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 |---|---|---|---|
 | Header（品牌 + 导航） | 全部外壳页（设置除外） | `index.html` `.app-nav` | 唯一全局头部；设置页隐藏它，由 `settings.ts` 输出独立 header（标题 + 返回首页）。配置导入导出在「数据与关于」 |
 | 主按钮 / 次按钮 | Home/Setup/Paused/Result | `.btn`、`.btn--primary` | 每屏最多一个主按钮 |
-| 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 松手后生效，Settings 随分区草稿保存 |
-| 训练预览 | Setup | `.preview` + 数据驱动 CSS 变量 | 靶点直径取 `radiusPx × 2`，虚线框取 `areaWPct / areaHPct`；松手保存后随参数重绘 |
+| 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 松手后生效，Settings 随分区草稿保存；球半径/靶点半径范围 2–40 px（直径最小 4 px） |
+| 位置策略输入 | Settings → 生成策略 | `select[data-field=position]` + `input[data-field=positionRadiusPx/positionThresholdPx]` | 标签「位置策略」，六选项顺序与条件字段见 §3.1；数值 0–10000 整数，保存后下一局写入 `spawner.placement` 快照 |
+| 训练预览 | Setup | `.preview` + 数据驱动 CSS 变量 | 靶点直径取 `radiusPx × 2`（最小 4 px），虚线框取 `areaWPct / areaHPct`；松手保存后随参数重绘 |
 | 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 线性缩放，默认 50%，同时作用于音乐回声与命中音；有可听音乐时回声以音乐通道为 0 dB 基准并受 `1 − 可听音乐增益` 削波余量约束（弱片段回声提升受该绝对峰值上限约束），无音乐回退音效包仍比音乐通道低约 9 dB。无音乐或音乐静音/音量为 0 时按主音量播放所选命中音，不压低音乐；为 0 时提示「命中音已静音」 |
 | 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
+| 回声策略 | Settings → 音效 | `select[data-field=echoStrategy]` + 条件 `input[data-field=echoBoostDb/echoBoostMs]` | 标签「回声策略」，选项顺序：回声切片（重放拍点）`slice`（默认）、短时增强（放大背景音乐）`boost`；仅 `boost` 显示「短时增强增益 (dB)」（0–12 整数，默认 6）与「短时增强时长 (ms)」（50–400 整数，默认 150）。本区「恢复默认」重置为 `slice/6/150`；保存后写入 `preferences`，下一局生效 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
 | 开关 | Settings（Y 轴/静音等） | `input[type=checkbox]` + `data-field` | 自定义开关外观，随分区草稿保存 |
 | 分区导航 | Settings | `data-section` + `aria-current` | 左侧纵向分区，切换前确认未保存修改 |
@@ -94,6 +96,25 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 移除 / 删除 | 「移除背景音乐」仅解除引用；「从本机库删除」在曲库内单独二次确认，提示会影响其他浏览器。删除当前曲目须先解除引用。 |
 
 界面只发出操作意图；保存顺序、错误恢复和旧曲迁移见 [接入设计 §2](../architecture/music-integration.md)。
+
+### 3.1 设置 · 生成策略（位置策略，2026-12-14 接入）
+
+「生成策略」分区（索引 4）保留生成模式、时序、存活策略、音乐节奏预览与出靶规则提示，并新增位置策略：
+
+- 字段标签为「位置策略」（`data-field=position`），选项顺序固定：默认随机（区域内）`uniform`、范围随机（中心圆内）`circle`、限制 X 坐标变化 `x`、限制 Y 坐标变化 `y`、限制与上一靶距离 `distance`、画布中心（固定）`center`。原「生成位置」标签与旧两项文案已替换，`center` 语义不变。
+- 条件字段：`center` 隐藏生成区域；其余策略显示生成区域宽/高（20–100% 整数百分比）。`circle` 显示「中心圆半径 (px)」，`x`/`y` 显示「相邻 X/Y 坐标最大变化 (px)」，`distance` 显示「相邻靶最大距离 (px)」；数值均为 0–10000 整数，输入框空值或越界不写入草稿。
+- 提示区：`circle` 补充说明「中心圆在生成区域中心，半径按 CSS px 计；超过区域半宽或半高时自动收窄，点始终落在生成区域内」；`x`/`y`/`distance` 补充说明「相邻限制按生成顺序与上一靶比较（即使上一靶已命中、过期或被替换）；每局开始或重开后的首靶不受限制，阈值 0 表示对应坐标或位置不变」。
+- 恢复默认只重置本分区草稿为 `position=uniform`、`positionRadiusPx=120`、`positionThresholdPx=200`，保存后写入 `aim:v0:settings` 的 `preferences`；其他分区草稿不受影响。训练中修改设置于下一局生效，本局使用 `Round.spawner.placement` 快照。
+
+### 3.2 设置 · 音效（回声策略，2026-12-15）
+
+「音效」分区（索引 5）在主音量、命中音量之后新增：
+
+- 分区副标题：「播放背景音乐时，命中会触发所选音乐反馈（回声切片或短时增强）。没有配乐或音乐静音时，使用所选命中音。」同时覆盖 `slice` 与 `boost` 两种策略。
+- 字段标签「回声策略」（`data-field=echoStrategy`），两个选项按固定顺序：回声切片（重放拍点）`slice`、短时增强（放大背景音乐）`boost`。默认 `slice` 时隐藏短时增强字段，旧保存配置缺字段按默认补齐。
+- 选择 `boost` 时显示条件字段：短时增强增益 (dB)（`data-field=echoBoostDb`，0–12 整数，默认 6）与短时增强时长 (ms)（`data-field=echoBoostMs`，50–400 整数，默认 150）；输入框空值或越界不写入草稿。切回 `slice` 隐藏字段但保留已填草稿值，仍随本分区保存。
+- 提示区说明：回声切片从最近可用拍点中选起音，弱音会适当增强；短时增强在命中瞬间放大一段背景音乐后恢复原音量，受削波余量限制；命中音量同时控制回声强度与短时增强幅度，命中音静音或命中音量为 0 时两者均不生效。
+- 恢复默认只重置本分区草稿（含 `echoStrategy=slice`、`echoBoostDb=6`、`echoBoostMs=150`），保存后写入 `aim:v0:settings` 的 `preferences`；其他分区草稿不受影响。训练中修改设置于下一局生效。
 
 ## 4. 交互与状态约定
 

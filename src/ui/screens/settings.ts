@@ -26,7 +26,7 @@ const names = ['输入','准星','背景','靶点','生成策略','音效','进�
 const subtitles = [
   '调整鼠标移动方式，校准后可跨设备比较训练表现。', '调整训练中的实际尺寸，右侧预览会同步更新。',
   '选择训练画布和背景音乐。音乐也可用于节奏训练。', '在训练背景上查看靶点，半径与训练准备页同步。',
-  '让命中落在鼓点上。系统会根据你的平均命中耗时提前出靶。', '播放背景音乐时，命中会产生短回声。没有配乐或音乐静音时，使用所选命中音。',
+  '让命中落在鼓点上。系统会根据你的平均命中耗时提前出靶。', '播放背景音乐时，命中会触发所选音乐反馈（回声切片或短时增强）。没有配乐或音乐静音时，使用所选命中音。',
   '设置单局时长、连续局数与背景音乐循环策略。',
   '管理本地配置和训练记录。清空数据需要单独确认。',
 ];
@@ -159,7 +159,7 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
       preview('训练预览',h('canvas',{'data-hook':'training-preview'})),note('背景音乐',p.musicName||'未选择音乐',
         ...(p.musicId ? [action('移除背景音乐','remove-music')] : []),
         h('button',{'data-section':4},'前往生成策略，设置跟随鼓点出靶 →'))];
-    case 3: return [[color('靶点颜色','targetColor',p.targetColor),slider('靶点半径','radiusPx',t.radiusPx,8,40,1,' px'),
+    case 3: return [[color('靶点颜色','targetColor',p.targetColor),slider('靶点半径','radiusPx',t.radiusPx,2,40,1,' px'),
       select('靶点外观','hollow',String(p.hollow),[['false','实心圆'],['true','空心圆']]),toggle('命中标记','marker',p.marker),
       toggle('显示移动轨迹','trail',p.trail),
       ...trailFields(p)],
@@ -177,13 +177,25 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
         ...(p.mode==='interval'?[number('生成间隔 (ms)','intervalMs',p.intervalMs,100,10000)]:[]),
         slider(p.mode==='interval'?'首次生成延迟':'命中后延迟','refreshDelayMs',t.refreshDelayMs,0,300,5,' ms')];
       return [[select('生成模式','mode',p.mode,[['afterHit','命中后刷新'],['interval','固定间隔'],['music','跟随音乐鼓点']]),...timing,
-        select('生成位置','position',p.position,[['uniform','区域内随机'],['center','画布中心']]),
-        ...(p.position==='uniform'?[row('生成区域（宽 × 高）',...(['areaW','areaH'] as const).map(k=>input(k,'number',Math.round(t[k]*100),{min:20,max:100,'aria-label':k==='areaW'?'宽度 %':'高度 %'})),h('span',{},'%'))]:[])],
+        select('位置策略','position',p.position,[['uniform','默认随机（区域内）'],['circle','范围随机（中心圆内）'],['x','限制 X 坐标变化'],['y','限制 Y 坐标变化'],['distance','限制与上一靶距离'],['center','画布中心（固定）']]),
+        ...(p.position!=='center'?[row('生成区域（宽 × 高）',...(['areaW','areaH'] as const).map(k=>input(k,'number',Math.round(t[k]*100),{min:20,max:100,'aria-label':k==='areaW'?'宽度 %':'高度 %'})),h('span',{},'%'))]:[]),
+        ...(p.position==='circle'?[number('中心圆半径 (px)','positionRadiusPx',p.positionRadiusPx,0,10000,true)]:[]),
+        ...(p.position==='x'?[number('相邻 X 坐标最大变化 (px)','positionThresholdPx',p.positionThresholdPx,0,10000,true)]:[]),
+        ...(p.position==='y'?[number('相邻 Y 坐标最大变化 (px)','positionThresholdPx',p.positionThresholdPx,0,10000,true)]:[]),
+        ...(p.position==='distance'?[number('相邻靶最大距离 (px)','positionThresholdPx',p.positionThresholdPx,0,10000,true)]:[])],
         music?preview('节奏预览',m.beats.length?h('div',{class:'pref-wave'},...m.peaks.map(v=>h('i',{style:`--peak:${v}`})),h('b',{},'出靶'),h('b',{},'鼓点')):h('span',{},'尚未检测到鼓点'),h('span',{},`提前 ${lead} ms`)):
         preview('生成区域',h('div',{class:'pref-region',style:`--area-w:${t.areaW};--area-h:${t.areaH};--target-color:${p.targetColor}`},h('i'))),
-        music?note(`${p.leadMs?'手动':'自动'}提前量 · ${lead} ms`,p.musicName?`${p.musicName} · ${m.beats.length} 个鼓点`:'请先在背景中保存音乐。',action('选择音乐 →','music-open'),'自动模式根据个人平均命中耗时调整。'):note('出靶规则',p.mode==='interval'?'下一靶出现时，未命中的旧靶计为漏球。':'命中后按设定延迟刷新，空枪不刷新。','在「背景」中添加音乐即可设置节奏训练。')];
+        music?note(`${p.leadMs?'手动':'自动'}提前量 · ${lead} ms`,p.musicName?`${p.musicName} · ${m.beats.length} 个鼓点`:'请先在背景中保存音乐。',action('选择音乐 →','music-open'),'自动模式根据个人平均命中耗时调整。'):note('出靶规则',p.mode==='interval'?'下一靶出现时，未命中的旧靶计为漏球。':'命中后按设定延迟刷新，空枪不刷新。',
+          ...(p.position==='circle'?['中心圆在生成区域中心，半径按 CSS px 计；超过区域半宽或半高时自动收窄，点始终落在生成区域内。']:[]),
+          ...(['x','y','distance'].includes(p.position)?['相邻限制按生成顺序与上一靶比较（即使上一靶已命中、过期或被替换）；每局开始或重开后的首靶不受限制，阈值 0 表示对应坐标或位置不变。']:[]),
+          '在「背景」中添加音乐即可设置节奏训练。')];
     }
     case 5: return [[slider('主音量','volume',s.audio.masterVolume,0,1,0.01,'%'),slider('命中音量','hitVolume',s.audio.hitVolume,0,1,0.01,'%'),
+      select('回声策略','echoStrategy',p.echoStrategy,[['slice','回声切片（重放拍点）'],['boost','短时增强（放大背景音乐）']]),
+      ...(p.echoStrategy==='boost'?[
+        number('短时增强增益 (dB)','echoBoostDb',p.echoBoostDb,0,12,true),
+        number('短时增强时长 (ms)','echoBoostMs',p.echoBoostMs,50,400,true),
+      ]:[]),
       select('命中音','hitSoundPackId',s.hitSoundPackId,m.hitSoundOptions.map(o=>[o.id,o.name])),
       row('自定义单段命中音',action('选择文件','import-hit-sound'),h('input',{hidden:true,type:'file',accept:'audio/*','data-hook':'hit-sound-file'})),
       row('自定义五段命中音',action('选择五段','import-kill-sequence'),h('input',{hidden:true,type:'file',multiple:true,accept:'audio/*','data-hook':'kill-sequence-files'})),
@@ -193,7 +205,8 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
         h('span',{'data-hud':'audio'},m.audioNotice)),
       note('命中音试听与音量','试听只播放所选音效。五段音效按命中顺序循环，空枪不推进。',
         '文件名需含 Kill 1 至 Kill 5，单文件 ≤ 3 MB。',
-        '命中音量也控制回声。回声从最近可用拍点中选起音，弱音会适当增强。')];
+        '命中音乐反馈：回声切片从最近可用拍点中选起音，弱音会适当增强；短时增强在命中瞬间放大一段背景音乐后恢复原音量，受削波余量限制。',
+        '命中音量同时控制回声强度与短时增强幅度；命中音静音或命中音量为 0 时两者均不生效。')];
     case 6: {
       const summary = p.playPolicy === 'fixed' ? `固定时间 · ${t.durationSec} 秒`
         : p.playPolicy === 'rounds' ? `同曲 ${p.playRounds} 局 · 每局整曲时长`

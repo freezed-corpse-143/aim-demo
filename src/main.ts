@@ -4,6 +4,7 @@ import type {
   Clock,
   CrosshairPreset,
   HitSoundPack,
+  LogEvent,
   LogStore,
   MusicLibrary,
   MusicTrack,
@@ -64,7 +65,7 @@ import { createCanvasRenderer } from "./render/canvas";
 import { crosshairPreviewStyle } from "./render/crosshair";
 import { createPointerInput, type PointerInput } from "./game/input";
 import { createAudioBus, type AudioBus } from "./audio/bus";
-import { echoHitGain, hitVolumeGain } from "./audio/hit-gain";
+import { attachHitDiagnostics, echoHitGain, hitBoostFactor, hitVolumeGain } from "./audio/hit-gain";
 import { importHitSound, importKillSequence, sha256Hex, SoundImportError } from "./audio/import";
 import { h, render } from "./ui/dom";
 import { createRouter, type RouteId } from "./ui/router";
@@ -181,11 +182,6 @@ let audioPackId = "hs_click";
 /** 训练用本局音乐通道的实际增益做基准，跨标签改音乐也保持开局口径。 */
 function trainingHitGain(): number {
   return hitVolumeGain(config.snapshot().settings.audio, music.channelGain);
-}
-
-/** 回声分支独立增益：以可听音乐为 0 dB 基准并保留削波余量，不经过 pack 的 −9 dB 上限。 */
-function echoTrainingHitGain(): number {
-  return echoHitGain(config.snapshot().settings.audio, music.channelGain);
 }
 
 /** 试听随草稿；仅当选曲实际就绪时用草稿音乐增益作基准，无歌仍可独立试听。 */
@@ -736,11 +732,29 @@ function launchRound(
       clock: rafClock,
       rng: mulberry32(prepared.session.seed),
       onHitAudio: (index) => {
-        if (music.channelGain > 0) return music.playHitEcho(echoTrainingHitGain());
-        const played = audio?.playHit(index);
-        if (!played) return { audio: "silent", gain: 0, reason: "unavailable" };
-        if (played.audio === "pack") played.packId = audioPackId;
-        return played;
+        const channelGain = music.channelGain;
+        const { settings: current } = config.snapshot();
+        const prefs = current.preferences ?? defaultPreferences();
+        let meta: NonNullable<LogEvent["meta"]>;
+        if (channelGain > 0) {
+          if (prefs.echoStrategy === "boost") {
+            const boostFactor = hitBoostFactor(current.audio, prefs.echoBoostDb);
+            meta = boostFactor > 1
+              ? music.playHitBoost({ boostDb: prefs.echoBoostDb, boostFactor, durationMs: prefs.echoBoostMs })
+              : { audio: "silent", gain: 0, reason: "gain" };
+          } else {
+            meta = music.playHitEcho(echoHitGain(current.audio, channelGain));
+          }
+        } else {
+          const played = audio?.playHit(index);
+          if (!played) {
+            meta = { audio: "silent", gain: 0, reason: "unavailable" };
+          } else {
+            if (played.audio === "pack") played.packId = audioPackId;
+            meta = played;
+          }
+        }
+        return attachHitDiagnostics(meta, current.audio, prefs.musicVolume, channelGain, music.contextDiagnostics);
       },
       onFrame: (frame) => {
         if (ended) return;
@@ -1678,8 +1692,9 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
   const value = el.value;
   const n = Number(value);
   const checked = el instanceof HTMLInputElement && el.checked;
-  /* 清空或越界的轨迹数值先不写入草稿，避免隐藏字段污染保存。 */
-  if ((key === "trailLengthPx" || key === "trailLengthMs")
+  /* 清空或越界的轨迹/位置数值先不写入草稿，避免隐藏字段污染保存。 */
+  if ((key === "trailLengthPx" || key === "trailLengthMs" || key === "positionRadiusPx" || key === "positionThresholdPx"
+      || key === "echoBoostDb" || key === "echoBoostMs")
     && !(el instanceof HTMLInputElement && value && el.validity.valid)) return;
   const { settings: s, preferences: p, training: t } = draft;
   draft.dirty = true;
@@ -1736,6 +1751,16 @@ function editField(el: HTMLInputElement | HTMLSelectElement) {
       paint("settings");
       return;
     case "trailLengthPx": case "trailLengthMs": p[key] = n; break;
+    case "positionRadiusPx": case "positionThresholdPx":
+      if (Number.isFinite(n)) p[key] = Math.round(n);
+      break;
+    case "echoBoostDb": case "echoBoostMs":
+      if (Number.isFinite(n)) p[key] = Math.round(n);
+      break;
+    case "echoStrategy":
+      p.echoStrategy = value as typeof p.echoStrategy;
+      paint("settings");
+      return;
     case "background": case "targetColor": p[key] = value; break;
     case "musicVolume": case "brightness": case "beatStep": case "intervalMs": case "leadMs":
     case "aliveMs": case "aliveLimit": p[key] = n; break;
@@ -2035,7 +2060,10 @@ async function boot(): Promise<void> {
     const silenceHits = muteHits && !(old.muted || old.hitMuted || old.hitVolume === 0);
     if (activeSession && musicChange) music.setVolume(muteMusic ? 0 : roundMusicVolume);
     if (silenceHits || (musicChange && music.channelGain > 0)) audio?.stop();
-    if (silenceHits || (musicChange && muteMusic)) music.stopEcho();
+    if (silenceHits || (musicChange && muteMusic)) {
+      music.stopEcho();
+      music.stopHitBoost();
+    }
     if (silenceHits) previewBus?.stop();
     if (musicChange && muteMusic) music.stopPreview();
     const changed = previous.preferences?.musicId !== settings.preferences?.musicId;

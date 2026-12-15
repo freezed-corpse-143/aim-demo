@@ -25,6 +25,67 @@ describe("migrateSettings 进行策略", () => {
   });
 });
 
+describe("migrateSettings 生成位置策略", () => {
+  it("旧配置补齐位置参数默认值，显式非法值原样留给校验", () => {
+    const defaults = defaultSettings().preferences!;
+    expect(defaults.position).toBe("uniform");
+    expect(defaults.positionRadiusPx).toBe(120);
+    expect(defaults.positionThresholdPx).toBe(200);
+    const old = migrateSettings({ preferences: { position: "uniform" } }).preferences!;
+    expect(old.positionRadiusPx).toBe(120);
+    expect(old.positionThresholdPx).toBe(200);
+    const bad = migrateSettings({
+      preferences: { position: "bogus", positionRadiusPx: -1, positionThresholdPx: 10001 },
+    }).preferences!;
+    expect(bad.position).toBe("bogus");
+    expect(bad.positionRadiusPx).toBe(-1);
+    expect(bad.positionThresholdPx).toBe(10001);
+  });
+});
+
+describe("migrateSettings 命中音乐反馈策略", () => {
+  it("缺省补 slice/6/150，显式非法值原样留给校验", () => {
+    const defaults = defaultSettings().preferences!;
+    expect(defaults.echoStrategy).toBe("slice");
+    expect(defaults.echoBoostDb).toBe(6);
+    expect(defaults.echoBoostMs).toBe(150);
+    const old = migrateSettings({ preferences: { mode: "afterHit" } }).preferences!;
+    expect(old.echoStrategy).toBe("slice");
+    expect(old.echoBoostDb).toBe(6);
+    expect(old.echoBoostMs).toBe(150);
+    const bad = migrateSettings({
+      preferences: { echoStrategy: "bogus", echoBoostDb: 99, echoBoostMs: 1 },
+    }).preferences!;
+    expect(bad.echoStrategy).toBe("bogus");
+    expect(bad.echoBoostDb).toBe(99);
+    expect(bad.echoBoostMs).toBe(1);
+  });
+});
+
+describe("migrateRound 生成位置快照", () => {
+  it("保留新策略与参数", () => {
+    const round = migrateRound({
+      id: "x",
+      spawner: {
+        placement: {
+          strategy: "circle",
+          circleRadiusPx: 88,
+          maxDeltaXPx: 10,
+          maxDeltaYPx: 20,
+          maxDistancePx: 30,
+        },
+      },
+    });
+    expect(round.spawner.placement).toMatchObject({
+      strategy: "circle",
+      circleRadiusPx: 88,
+      maxDeltaXPx: 10,
+      maxDeltaYPx: 20,
+      maxDistancePx: 30,
+    });
+  });
+});
+
 describe("migrateRound 音乐驱动时长", () => {
   it("1–900 秒回合参数原样保留，训练配置仍夹在 10–300 秒", () => {
     for (const durationSec of [4, 600]) {
@@ -34,6 +95,9 @@ describe("migrateRound 音乐驱动时长", () => {
     }
     expect(migrateTraining({ durationSec: 4 }).durationSec).toBe(10);
     expect(migrateTraining({ durationSec: 600 }).durationSec).toBe(300);
+    expect(migrateTraining({ radiusPx: 1 }).radiusPx).toBe(2);
+    expect(migrateTraining({ radiusPx: 2 }).radiusPx).toBe(2);
+    expect(migrateTraining({ radiusPx: 41 }).radiusPx).toBe(40);
     expect(defaultSettings().preferences!.playPolicy).toBe("fixed");
     expect(defaultTraining().durationSec).toBe(60);
   });

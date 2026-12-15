@@ -46,6 +46,10 @@ export function buildSessionSetup(input: SessionSetupInput): SessionSetup {
   const { timing, placement } = spawner;
   timing.mode = prefs.mode;
   placement.strategy = prefs.position;
+  if (prefs.position === "circle") placement.circleRadiusPx = prefs.positionRadiusPx;
+  if (prefs.position === "x") placement.maxDeltaXPx = prefs.positionThresholdPx;
+  if (prefs.position === "y") placement.maxDeltaYPx = prefs.positionThresholdPx;
+  if (prefs.position === "distance") placement.maxDistancePx = prefs.positionThresholdPx;
   if (prefs.mode === "interval") timing.intervalMs = prefs.intervalMs;
   if (prefs.mode === "music") {
     if (!input.beats.length) {

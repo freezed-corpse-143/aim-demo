@@ -45,6 +45,21 @@ describe("buildSessionSetup", () => {
     expect(result.config.spawner.placement.strategy).toBe("center");
   });
 
+  it("新位置策略把半径/共享阈值写入 placement 快照", () => {
+    const cases: Array<[Partial<Preferences>, Record<string, unknown>]> = [
+      [{ position: "circle", positionRadiusPx: 90 }, { strategy: "circle", circleRadiusPx: 90 }],
+      [{ position: "x", positionThresholdPx: 35 }, { strategy: "x", maxDeltaXPx: 35 }],
+      [{ position: "y", positionThresholdPx: 36 }, { strategy: "y", maxDeltaYPx: 36 }],
+      [{ position: "distance", positionThresholdPx: 37 }, { strategy: "distance", maxDistancePx: 37 }],
+    ];
+    for (const [prefs, expected] of cases) {
+      const result = buildSessionSetup(input({}, prefs));
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.config.spawner.placement).toMatchObject(expected);
+    }
+  });
+
   it("可覆盖本局精确时长，params 保留传入的训练参数", () => {
     const training = { ...defaultTraining(), durationSec: 60 };
     const result = buildSessionSetup(input({ training, durationMs: 199.5 }));
