@@ -21,52 +21,68 @@ describe("migrateSettings 录制训练", () => {
   });
 });
 
-describe("migrateSettings 进行策略", () => {
-  it("旧配置缺省补 fixed/3，显式非法值原样留给校验", () => {
+describe("migrateSettings 正交进行策略", () => {
+  it("缺省为固定单轮;旧四策略迁移为正交 duration/rounds/repeat 并保留旧值", () => {
     const defaults = defaultSettings().preferences!;
-    expect(defaults.playPolicy).toBe("fixed");
-    expect(defaults.playRounds).toBe(3);
-    const old = migrateSettings({ preferences: { mode: "afterHit" } }).preferences!;
-    expect(old.playPolicy).toBe("fixed");
-    expect(old.playRounds).toBe(3);
+    expect(defaults.durationMode).toBe("fixed");
+    expect(defaults.rounds).toBe(1);
+    expect(defaults.musicRepeat).toBe("single");
+    expect("playPolicy" in defaults).toBe(false);
+    const fixed = migrateSettings({ preferences: { playPolicy: "fixed", playRounds: 3, musicId: "library:" + "a".repeat(64) } }).preferences!;
+    expect(fixed).toMatchObject({ durationMode: "fixed", rounds: 1, musicRepeat: "single", musicId: "library:" + "a".repeat(64) });
+    const rounds = migrateSettings({ preferences: { playPolicy: "rounds", playRounds: 4, musicId: "library:" + "a".repeat(64) } }).preferences!;
+    expect(rounds).toMatchObject({ durationMode: "track", rounds: 4, musicRepeat: "single" });
+    const single = migrateSettings({ preferences: { playPolicy: "endless-single", playRounds: 9, musicId: "library:" + "a".repeat(64) } }).preferences!;
+    expect(single).toMatchObject({ durationMode: "track", rounds: null, musicRepeat: "single" });
+    const list = migrateSettings({ preferences: { playPolicy: "endless-list", playRounds: 9, musicId: "library:" + "a".repeat(64) } }).preferences!;
+    expect(list).toMatchObject({ durationMode: "track", rounds: null, musicRepeat: "list" });
     const bad = migrateSettings({ preferences: { playPolicy: "bogus", playRounds: 0 } }).preferences!;
-    expect(bad.playPolicy).toBe("bogus");
-    expect(bad.playRounds).toBe(0);
+    expect(bad.durationMode).toBe("bogus");
   });
 });
 
-describe("migrateSettings 生成位置策略", () => {
-  it("旧配置补齐位置参数默认值，显式非法值原样留给校验", () => {
+describe("migrateSettings 位置策略迁移为脚本", () => {
+  it("默认 uniform 保持无脚本;非 uniform 迁移为内置脚本和基础参数", () => {
     const defaults = defaultSettings().preferences!;
-    expect(defaults.position).toBe("uniform");
-    expect(defaults.positionRadiusPx).toBe(120);
-    expect(defaults.positionThresholdPx).toBe(200);
-    const old = migrateSettings({ preferences: { position: "uniform" } }).preferences!;
-    expect(old.positionRadiusPx).toBe(120);
-    expect(old.positionThresholdPx).toBe(200);
-    const bad = migrateSettings({
-      preferences: { position: "bogus", positionRadiusPx: -1, positionThresholdPx: 10001 },
-    }).preferences!;
-    expect(bad.position).toBe("bogus");
-    expect(bad.positionRadiusPx).toBe(-1);
-    expect(bad.positionThresholdPx).toBe(10001);
+    expect(defaults.spawnScript).toBeNull();
+    expect(defaults.spawnParams).toEqual({});
+    expect("position" in defaults).toBe(false);
+    const uniform = migrateSettings({ preferences: { position: "uniform" } }).preferences!;
+    expect(uniform.spawnScript).toBeNull();
+    const center = migrateSettings({ preferences: { position: "center" } }).preferences!;
+    expect(center.spawnScript).toBe("center.lua");
+    const circle = migrateSettings({ preferences: { position: "circle", positionRadiusPx: 88 } }).preferences!;
+    expect(circle.spawnScript).toBe("circle.lua");
+    expect(circle.spawnParams).toEqual({ radiusPx: 88 });
+    const x = migrateSettings({ preferences: { position: "x", positionThresholdPx: 150 } }).preferences!;
+    expect(x).toMatchObject({ spawnScript: "x.lua", spawnParams: { thresholdPx: 150 } });
+    const bad = migrateSettings({ preferences: { position: "bogus" } }).preferences!;
+    expect(bad.spawnScript).toBe("bogus");
   });
 });
 
-describe("migrateSettings 命中音乐反馈策略", () => {
-  it("缺省补 slice/6/150，显式非法值原样留给校验", () => {
+describe("migrateSettings 命中音乐短时增强", () => {
+  it("移除旧 echoStrategy，缺省补 6/150，已有合法参数保留、显式非法值原样留给校验", () => {
     const defaults = defaultSettings().preferences!;
-    expect(defaults.echoStrategy).toBe("slice");
+    expect("echoStrategy" in defaults).toBe(false);
     expect(defaults.echoBoostDb).toBe(6);
     expect(defaults.echoBoostMs).toBe(150);
     const old = migrateSettings({ preferences: { mode: "afterHit" } }).preferences!;
-    expect(old.echoStrategy).toBe("slice");
+    expect("echoStrategy" in old).toBe(false);
     expect(old.echoBoostDb).toBe(6);
     expect(old.echoBoostMs).toBe(150);
+    for (const echoStrategy of ["slice", "boost", "bogus"]) {
+      const legacy = migrateSettings({
+        preferences: { echoStrategy, echoBoostDb: 9, echoBoostMs: 220 },
+      }).preferences!;
+      expect("echoStrategy" in legacy).toBe(false);
+      expect(legacy.echoBoostDb).toBe(9);
+      expect(legacy.echoBoostMs).toBe(220);
+    }
     const bad = migrateSettings({
-      preferences: { echoStrategy: "bogus", echoBoostDb: 99, echoBoostMs: 1 },
+      preferences: { echoStrategy: "boost", echoBoostDb: 99, echoBoostMs: 1 },
     }).preferences!;
-    expect(bad.echoStrategy).toBe("bogus");
+    expect("echoStrategy" in bad).toBe(false);
     expect(bad.echoBoostDb).toBe(99);
     expect(bad.echoBoostMs).toBe(1);
   });
@@ -108,7 +124,7 @@ describe("migrateRound 音乐驱动时长", () => {
     expect(migrateTraining({ radiusPx: 1 }).radiusPx).toBe(2);
     expect(migrateTraining({ radiusPx: 2 }).radiusPx).toBe(2);
     expect(migrateTraining({ radiusPx: 41 }).radiusPx).toBe(40);
-    expect(defaultSettings().preferences!.playPolicy).toBe("fixed");
+    expect(defaultSettings().preferences!.durationMode).toBe("fixed");
     expect(defaultTraining().durationSec).toBe(60);
   });
 });

@@ -612,3 +612,62 @@ body[data-route=settings] #app { padding: 0; }
   .pref-lines input,
   .prefs nav button { scroll-margin-bottom: 112px; }
 }
+
+/* 基础设置折叠区、紧凑行与次要分区入口 */
+.pref-basic .pref-row {
+  min-height: 48px;
+  padding: 3px 0;
+}
+.pref-basic .pref-row > span:first-child { font-size: 17px; }
+.pref-basic .pref-advanced > summary { padding: 6px 0; }
+.pref-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pref-actions > span:first-child { margin-right: 0; min-width: 84px; }
+.pref-actions button {
+  min-height: 40px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+.prefs nav .pref-nav-more {
+  display: grid;
+  gap: clamp(6px, 1.78vh, 16px);
+}
+.prefs nav .pref-nav-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  min-height: 48px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.prefs nav .pref-nav-more > summary::-webkit-details-marker { display: none; }
+.prefs nav .pref-nav-more > summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--muted);
+}
+.prefs nav .pref-nav-more[open] > summary::after { content: "▴"; }
+.prefs nav .pref-nav-more > summary:hover { background: var(--surface); }
+.prefs nav .pref-nav-more > button { width: 100%; }
+.pref-advanced {
+  margin: 8px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.pref-advanced > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+.pref-advanced__body { display: grid; }
+@media (max-width: 1150px) {
+  .pref-basic .pref-row { min-height: 58px; }
+}

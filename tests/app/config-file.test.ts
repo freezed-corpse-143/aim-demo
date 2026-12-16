@@ -14,6 +14,8 @@ function configWith(issues: ValidationIssue[], onImport?: (text: string) => void
     saveSection: unused,
     resetTraining: async () => [],
     exportJson: () => "{}",
+    exportConfigV2: () => ({}) as never,
+    applyConfigV2: async () => [],
     importJson: async (text) => {
       onImport?.(text);
       return issues;

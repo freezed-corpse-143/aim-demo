@@ -133,10 +133,18 @@ describe("local store · settings", () => {
     const { storage } = mem();
     const settings = await createLocalStore(storage).settings.load();
     expect(settings.calibration).toBeNull();
-    expect(settings.logSampleHz).toBe(60);
+    expect(settings.logSampleHz).toBe(120);
     expect(settings.yawPerCountDeg).toBe(0.07);
     expect(settings.sensitivity).toBe(0.42);
     expect(settings.dpi).toBe(800);
+  });
+
+  it("旧设置显式 0/60/120 采样率原样保留", async () => {
+    for (const hz of [0, 60, 120] as const) {
+      const { storage, data } = mem();
+      data.set(STORAGE_KEYS.settings, JSON.stringify({ ...defaultSettings(), logSampleHz: hz }));
+      expect((await createLocalStore(storage).settings.load()).logSampleHz).toBe(hz);
+    }
   });
 
   it("falls back to defaults on corrupt JSON", async () => {

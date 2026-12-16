@@ -467,93 +467,225 @@ describe("screens", () => {
 
   const settings = {
     settings: defaultSettings(), training: defaultTraining(), preferences: defaultPreferences(),
-    crosshair: defaultCrosshair(), crosshairOptions: [], crosshairCode: "", storedRounds: 12, historyKb: 48,
+    crosshair: defaultCrosshair(), crosshairOptions: [{ id: "ch_standard_cyan", name: "默认" }], crosshairCode: "",
+    storedRounds: 12, historyKb: 48,
     hitSoundOptions: [{ id: "hs_abc", name: "custom.wav" }], audioNotice: "", leadMs: 330,
     beats: [], peaks: [], message: "", busy: false,
+    configText: '{"version": 2}', configIssues: [],
+    scriptOptions: [
+      { value: "", label: "内置默认（无 Lua 运行时）" },
+      { value: "center.lua", label: "内置 · center.lua" },
+    ],
+    scriptSummary: "内置默认（无 Lua 运行时）",
   };
 
-  it("进行分区显示策略与时长，同曲局数仅在连续局策略出现", () => {
-    const policy = (over: Partial<typeof settings.preferences>) =>
-      settingsScreen({ ...settings, section: 6, preferences: { ...settings.preferences, ...over } });
-    const fixed = policy({ playPolicy: "fixed", musicId: "", musicName: "" });
-    const fixedFields = fieldsOf(fixed);
-    expect(fixedFields).toEqual(expect.arrayContaining(["playPolicy", "durationSec"]));
-    expect(fixedFields).not.toContain("playRounds");
-    const fixedText = expectText(fixed, ["进行策略", "固定时间（单局，可调时长）", "单局时长 (s)", "一直单曲循环同一背景音乐（等待退出）"]);
-    expect(fixedText).toContain("固定时间 · 60 秒");
-    expect(fixedText).not.toContain("同曲局数 x");
+  it("基础分区紧凑展示高频设置，次要项折叠在更多基础设置", () => {
+    const root = settingsScreen({ ...settings, section: 0 });
+    const fields = fieldsOf(root);
+    expect(fields).toEqual(expect.arrayContaining([
+      "trainPreset", "spawnScript", "durationMode", "durationSec", "radiusPx", "sensitivity",
+      "crosshairId", "hitVolume", "roundsInfinite", "rounds", "musicRepeat", "rawInput",
+    ]));
+    expect(fields).not.toContain("echoBoostDb");
+    expect(fields).not.toContain("echoBoostMs");
+    const text = expectText(root, [
+      "训练预设", "出靶脚本", "轮长", "单局时长 (s)", "靶点半径", "灵敏度", "准星预设",
+      "选择音乐", "命中反馈音量", "更多基础设置", "无限轮（手动退出）", "轮数", "音乐循环",
+      "60 秒 × 1 轮 · 单曲循环", "高级项在「更多基础设置」里",
+      "命中增强参数（feedback.boostDb / feedback.boostMs）可在「配置文件」中调整",
+    ]);
+    expect(text).not.toContain("短时增强增益 (dB)");
 
-    const rounds = policy({ playPolicy: "rounds", playRounds: 4, musicId: "library:x", musicName: "track.wav" });
-    const roundsFields = fieldsOf(rounds);
-    expect(roundsFields).toEqual(expect.arrayContaining(["playPolicy", "playRounds"]));
-    expect(roundsFields).not.toContain("durationSec");
-    const roundsText = expectText(rounds, ["x 局同一背景音乐", "同曲局数 x", "同曲 4 局 · 每局整曲时长", "背景音乐：track.wav", "Esc → 退出本局", "按本机曲库顺序", "保存的修改在下次会话生效", "非固定策略不使用固定训练时长"]);
-    expect(roundsText).toContain("非固定策略需先在「背景」中选择并保存背景音乐");
-
-    const endlessSingle = policy({ playPolicy: "endless-single", musicId: "library:x", musicName: "track.wav" });
-    expect(fieldsOf(endlessSingle)).not.toContain("durationSec");
-    expect(fieldsOf(endlessSingle)).not.toContain("playRounds");
-    expectText(endlessSingle, ["单曲循环 · 每局整曲时长", "背景音乐：track.wav"]);
-    const endlessList = policy({ playPolicy: "endless-list", musicId: "library:x", musicName: "track.wav" });
-    expect(fieldsOf(endlessList)).not.toContain("durationSec");
-    expect(fieldsOf(endlessList)).not.toContain("playRounds");
-    expectText(endlessList, ["列表循环 · 每局各自曲目时长", "每首曲目自身时长"]);
+    const track = settingsScreen({ ...settings, section: 0, preferences: { ...settings.preferences, durationMode: "track", rounds: null, musicRepeat: "list" } });
+    expect(fieldsOf(track)).not.toContain("durationSec");
+    expect(fieldsOf(track)).not.toContain("rounds");
+    expectText(track, ["整曲时长", "整曲时长 × 无限轮 · 列表循环", "需要先选择背景音乐"]);
   });
 
-  it("音效分区显示回声策略，短时增强参数仅在 boost 时出现", () => {
-    const audio = (over: Partial<typeof settings.preferences>) =>
-      settingsScreen({ ...settings, section: 5, preferences: { ...settings.preferences, ...over } });
-    const slice = audio({ echoStrategy: "slice" });
-    const sliceFields = fieldsOf(slice);
-    expect(sliceFields).toEqual(expect.arrayContaining(["echoStrategy", "hitVolume"]));
-    expect(sliceFields).not.toContain("echoBoostDb");
-    expect(sliceFields).not.toContain("echoBoostMs");
-    expectText(slice, [
-      "回声策略", "回声切片（重放拍点）", "短时增强（放大背景音乐）",
-      "播放背景音乐时，命中会触发所选音乐反馈（回声切片或短时增强）。没有配乐或音乐静音时，使用所选命中音。",
-      "命中音量同时控制回声强度与短时增强幅度",
+  it("配置文件分区共用草稿并显示字段错误、导入预览与操作按钮", () => {
+    const root = settingsScreen({
+      ...settings, section: 1,
+      configImportName: "old.json", configLegacy: true,
+      configIssues: [{ path: "training.rounds", message: "必须是 1–999 的整数或 null（手动退出）" }],
+    });
+    expectText(root, [
+      "配置文件 JSON (v2)", "配置文件 v2", "格式化", "恢复默认", "导入文件预览", "导出配置",
+      "恢复当前已保存", "应用配置", "校验问题", "training.rounds：必须是 1–999 的整数或 null（手动退出）",
+      "旧版配置预览（已迁移为 v2，尚未应用）", "old.json", "点击「应用配置」后才会写入并生效",
+      "导出不含本机路径、令牌、音乐二进制、历史或脚本源码", "基础表单只编辑其中的高频字段",
     ]);
-    const boost = audio({ echoStrategy: "boost", echoBoostDb: 8, echoBoostMs: 200 });
-    const boostFields = fieldsOf(boost);
-    expect(boostFields).toEqual(expect.arrayContaining(["echoStrategy", "echoBoostDb", "echoBoostMs"]));
-    expectText(boost, ["短时增强增益 (dB)", "短时增强时长 (ms)", "受削波余量限制"]);
+    const json = JSON.stringify(root);
+    expect(json).toContain('"data-hook":"config-json"');
+    expect(json).toContain('"data-hook":"config-errors"');
+    expect(json).toContain('"data-action":"config-apply"');
+    expect(json).toContain('"data-action":"config-revert"');
+  });
+
+  it("训练脚本分区显示脚本状态、本地源码信息和显式同意提示", () => {
+    const local = {
+      schemaVersion: 1 as const, name: "custom.lua", source: "-- x", bytes: 12,
+      hash: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", consentedAt: "2026-12-16T00:00:00.000Z",
+    };
+    const root = settingsScreen({
+      ...settings, section: 2, localScript: local,
+      scriptSummary: "本地脚本 · custom.lua（已同意，12 B）", scriptWarning: "本地脚本未找到",
+    });
+    expectText(root, [
+      "训练脚本", "当前脚本", "本地脚本 · custom.lua（已同意，12 B）", "选择本地脚本（需确认运行）",
+      "已保存本地脚本", "custom.lua · 12 B", "SHA-256 abcdef0123456789…", "移除本地脚本", "脚本状态", "本地脚本未找到",
+      "脚本边界", "专用 Worker", "回退内置生成", "不会自动执行或加载本地脚本", "不会从网络或配置路径加载源码",
+    ]);
+    expect(JSON.stringify(root)).toContain('"data-hook":"script-params"');
+    const empty = settingsScreen({ ...settings, section: 2, localScript: null });
+    expectText(empty, ["尚未保存本地脚本", "源码单独保存在本机"]);
   });
 
   it("只显示选中分区，恢复与保存入口一致", () => {
-    const panels = ["开始校准", "VALORANT 主准星代码", "背景图片", "靶点半径", "位置策略", "custom.wav", "进行策略", "清空全部数据"];
-    panels.forEach((label, section) => {
+    const panels = [
+      [0, "开始校准", "恢复默认", "保存设置"],
+      [1, "配置文件 JSON (v2)", "恢复当前已保存", "应用配置"],
+      [2, "选择本地脚本（需确认运行）", "恢复默认", "保存设置"],
+      [3, "VALORANT 主准星代码", "恢复默认", "保存设置"],
+      [4, "读取本机音乐库", "恢复默认", "保存设置"],
+      [5, "生成模式", "恢复默认", "保存设置"],
+      [6, "自定义五段命中音", "恢复默认", "保存设置"],
+      [7, "清空全部数据", "恢复默认", "保存设置"],
+    ] as const;
+    for (const [section, label, restore, save] of panels) {
       const root = settingsScreen({ ...settings, section });
       expectScreen(root, "settings");
-      const text = expectText(root, [label, "恢复默认", "保存设置"]);
-      for (const other of panels) if (other !== label) expect(text).not.toContain(other);
-    });
-    expect(textOf(settingsScreen({ ...settings, section: 6 }))).toMatch(/进行/);
+      expectText(root, [label, restore, save]);
+    }
+    expect(textOf(settingsScreen({ ...settings, section: 6 }))).toMatch(/音效/);
     expect(textOf(settingsScreen({ ...settings, section: 7 }))).toEqual(expect.stringContaining("清空全部数据"));
+    const secondary = settingsScreen({ ...settings, section: 6 });
+    const json = JSON.stringify(secondary);
+    expect(json).toContain('"class":"pref-nav-more","open":true');
+    expectText(secondary, ["基础", "配置文件", "训练脚本", "更多设置 · 音效"]);
+    expect(JSON.stringify(settingsScreen({ ...settings, section: 0 }))).toContain('"open":false');
   });
 
-  it("数据与关于分区可切换录制训练并说明限制", () => {
+  it("数据与关于分区可切换录制训练、采样率并说明保留与导出限制", () => {
     const on = settingsScreen({
       ...settings, section: 7,
       preferences: { ...settings.preferences, recordTraining: true },
+      logRetention: 50, logExportInfo: "已导出 1 个有效日志（V1 0 / V2 1）；缺失 0 局；损坏 0 局；导出范围：全部历史 1 局。",
     });
     expect(fieldsOf(on)).toEqual(expect.arrayContaining(["saveHistory", "recordTraining", "logSampleHz"]));
     expect(JSON.stringify(on)).toContain('"data-field":"recordTraining"');
     expect(JSON.stringify(on)).toContain('"checked":true');
     expectText(on, [
-      "录制训练",
-      "录制画面与声音",
-      "不包含页面顶部计数 HUD",
-      "仅保留在当前结算页",
-      "手动点击「下载录像」",
-      "最长 5 分钟",
-      "仅保存在本机",
+      "录制训练", "录制画面与声音", "不包含页面顶部计数 HUD", "仅保留在当前结算页",
+      "手动点击「下载录像」", "最长 5 分钟", "仅保存在本机", "导出行为日志（.aimlog ZIP）",
+      "行为日志最多保留最近 50 局", "已导出 1 个有效日志", "掉帧错过的采样槽计入 droppedSamples",
     ]);
-    const off = settingsScreen({
-      ...settings, section: 7,
-      preferences: { ...settings.preferences, recordTraining: false },
-    });
-    expect(JSON.stringify(off)).toContain('"data-field":"recordTraining"');
+    expect(JSON.stringify(on)).toContain('"data-action":"export-logs"');
+    expect(textOf(on)).not.toContain("记录鼠标轨迹 记录鼠标轨迹");
+    const off = settingsScreen({ ...settings, section: 7, preferences: { ...settings.preferences, recordTraining: false } });
     expect(JSON.stringify(off)).toContain('"checked":false');
+  });
+
+  it("音效分区保留主音量/音效包/试听，反馈增强说明指向基础分区且无回声策略", () => {
+    const root = settingsScreen({ ...settings, section: 6 });
+    const fields = fieldsOf(root);
+    expect(fields).toEqual(expect.arrayContaining(["volume", "hitSoundPackId", "hitMuted", "muted"]));
+    expect(fields).not.toContain("echoStrategy");
+    expect(fields).not.toContain("echoBoostDb");
+    const text = expectText(root, [
+      "主音量", "命中音", "自定义单段命中音", "自定义五段命中音", "静音命中音", "全部静音",
+      "命中音量在「基础」", "feedback.boostDb / feedback.boostMs 可在「配置文件」中调整",
+      "试听只播放所选音效",
+    ]);
+    expect(text).not.toContain("回声策略");
+    expect(text).not.toContain("回声切片");
+  });
+
+  it("外观分区保留准星、背景素材与靶点外观；轨迹存活控件随开关和模式切换", () => {
+    const root = settingsScreen({ ...settings, section: 3 });
+    expectText(root, [
+      "外观预览", "VALORANT 主准星代码", "背景图片", "靶点颜色", "命中标记", "显示移动轨迹",
+      "背景色", "背景亮度", "直径 32 px，圆内均可命中",
+    ]);
+    expect(JSON.stringify(root)).toContain('"data-hook":"crosshair-preview"');
+    const trail = (over: Partial<typeof settings.preferences>) =>
+      settingsScreen({ ...settings, section: 3, preferences: { ...settings.preferences, ...over } });
+    const off = expectText(trail({ trail: false, trailMode: "length" }), ["显示移动轨迹"]);
+    expect(off).not.toContain("轨迹存活");
+    const length = expectText(trail({ trail: true, trailMode: "length" }),
+      ["轨迹存活", "路径长度 (px)", "保留最近一段移动路径，停下后不会消失。"]);
+    expect(length).not.toContain("存活时长 (ms)");
+    const time = expectText(trail({ trail: true, trailMode: "time" }),
+      ["存活时长 (ms)", "只保留最近一段时间的轨迹，停下后逐渐消失。"]);
+    expect(time).not.toContain("路径长度 (px)");
+    const hit = expectText(trail({ trail: true, trailMode: "hit" }),
+      ["每次命中重新起笔", "从开局位置起画", "空点或漏球不会清除轨迹"]);
+    expect(hit).not.toContain("路径长度 (px)");
+  });
+
+  it("曲库离线不冒充空库，草稿与生效曲目可区分", () => {
+    const music = {
+      loading: false, error: "无法连接本机音乐库", currentId: "", currentName: "",
+      confirming: false, playing: false, ready: false, waveform: [], durationMs: 0, migrating: false, bpm: 0, cached: false,
+    };
+    const offline = settingsScreen({ ...settings, section: 4, music });
+    expect(expectText(offline, ["无法连接本机音乐库", "重试", "音乐音量", "静音背景音乐"])).not.toContain("本机音乐库还是空的");
+    const empty = settingsScreen({
+      ...settings, section: 4,
+      music: { ...music, error: "", library: { location: "本机", tracks: [] } },
+    });
+    expectText(empty, ["本机音乐库还是空的", "当前使用", "待保存", "导入本地音乐", "MP3、WAV、OGG、M4A"]);
+  });
+
+  it("本地导入未保存时在曲库列表显示待保存项，不冒充空库", () => {
+    const music = {
+      loading: false, error: "", currentId: "", currentName: "",
+      confirming: false, playing: false, ready: true, waveform: [], durationMs: 207000, migrating: false, bpm: 180, cached: false,
+      library: { location: "本机", tracks: [] },
+    };
+    const pending = settingsScreen({
+      ...settings, section: 4, music,
+      preferences: { ...settings.preferences, musicId: `library:${"a".repeat(64)}`, musicName: "Growl.m4a" },
+    });
+    const text = expectText(pending, ["全部曲目  1", "Growl.m4a", "待保存", "保存后入库", "3:27"]);
+    expect(text).not.toContain("本机音乐库还是空的");
+  });
+
+  it("出靶与靶点分区保留传统生成模式、区域与脚本接管说明", () => {
+    const root = settingsScreen({ ...settings, section: 5 });
+    expect(fieldsOf(root)).toEqual(expect.arrayContaining(["mode", "areaW", "areaH", "refreshDelayMs"]));
+    expect(fieldsOf(root)).not.toContain("position");
+    expectText(root, ["生成模式", "生成区域（宽 × 高）", "位置策略已迁移为内置 Lua 脚本", "命中后延迟"]);
+    const script = settingsScreen({ ...settings, section: 5, preferences: { ...settings.preferences, spawnScript: "center.lua" } });
+    expectText(script, ["脚本接管出靶", "当前已选择脚本 center.lua"]);
+    const interval = settingsScreen({ ...settings, section: 5, preferences: { ...settings.preferences, mode: "interval", intervalMs: 700 } });
+    expect(fieldsOf(interval)).toEqual(expect.arrayContaining(["intervalMs"]));
+  });
+
+  it("节奏模式使用个人提前量并提示缺少音乐", () => {
+    const root = settingsScreen({
+      ...settings, section: 5, beats: [100, 200], peaks: [0.2, 0.8],
+      preferences: { ...settings.preferences, mode: "music", musicId: "" },
+    });
+    expectText(root, ["自动 · 鼓点前 330 ms", "每 2 拍生成 1 个", "请先在背景中保存音乐", "选择音乐 →", "提前 330 ms"]);
+    const survival = settingsScreen({
+      ...settings, section: 5,
+      preferences: { ...settings.preferences, mode: "music", aliveMode: "time", aliveMs: 1200 },
+    });
+    expect(fieldsOf(survival)).toEqual(expect.arrayContaining(["aliveMode", "aliveMs"]));
+  });
+
+  it("result 汇总按总计数显示连续轮次并显示脚本提示", () => {
+    const root = resultScreen({
+      stats, durationSec: 60, radiusPx: 16, presetLabel: "标准难度", startedAtLabel: "12-11 20:31",
+      runSummary: { rounds: 3, hits: 10, clicks: 12, misses: 2, accuracy: 10 / 14, rtAvg: 300 },
+      scriptNotice: "脚本初始化失败：超时",
+    });
+    expectText(root, [
+      "本次连续训练汇总", "轮数 3 · 总命中 10 · 总点击 12 · 总漏球 2", "71.4%",
+      "准确率按总命中 ÷（总点击 + 总漏球）计算 · 平均反应 300 ms", "脚本初始化失败：超时",
+    ]);
+    expect(JSON.stringify(root)).toContain('"data-hook":"run-summary"');
+    expect(JSON.stringify(root)).toContain('"data-hook":"script-notice"');
   });
 
   it("result 有录像时显示下载按钮、信息和保留说明", () => {
@@ -602,76 +734,6 @@ describe("screens", () => {
     expect(JSON.stringify(disabled)).not.toContain("recording");
   });
 
-  it("曲库离线不冒充空库，草稿与生效曲目可区分", () => {
-    const music = { loading:false, error:"无法连接本机音乐库", currentId:"", currentName:"",
-      confirming:false, playing:false, ready:false, waveform:[], durationMs:0, migrating:false, bpm:0, cached:false };
-    const offline = settingsScreen({ ...settings, section:2, music });
-    expect(expectText(offline, ["无法连接本机音乐库", "重试"])).not.toContain("本机音乐库还是空的");
-    const empty = settingsScreen({ ...settings, section:2, music:{ ...music, error:"",
-      library:{ location:"本机", tracks:[] } } });
-    expectText(empty, ["本机音乐库还是空的", "当前使用", "待保存", "导入本地音乐"]);
-  });
-
-  it("本地导入未保存时在曲库列表显示待保存项，不冒充空库", () => {
-    const music = { loading:false, error:"", currentId:"", currentName:"",
-      confirming:false, playing:false, ready:true, waveform:[], durationMs:207000, migrating:false, bpm:180, cached:false,
-      library:{ location:"本机", tracks:[] } };
-    const pending = settingsScreen({ ...settings, section:2, music,
-      preferences:{ ...settings.preferences, musicId:`library:${"a".repeat(64)}`, musicName:"Growl.m4a" } });
-    const text = expectText(pending, ["全部曲目  1", "Growl.m4a", "待保存", "保存后入库", "3:27"]);
-    expect(text).not.toContain("本机音乐库还是空的");
-  });
-
-  it("轨迹存活控件随开关与模式切换", () => {
-    const trail = (over: Partial<typeof settings.preferences>) =>
-      settingsScreen({ ...settings, section: 3, preferences: { ...settings.preferences, ...over } });
-    const off = expectText(trail({ trail: false, trailMode: "length" }), ["显示移动轨迹"]);
-    expect(off).not.toContain("轨迹存活");
-    const length = expectText(trail({ trail: true, trailMode: "length" }),
-      ["轨迹存活", "路径长度 (px)", "保留最近一段移动路径，停下后不会消失。"]);
-    expect(length).not.toContain("存活时长 (ms)");
-    expect(length).not.toContain("从开局位置起画");
-    expect(length).not.toContain("只保留最近一段时间的轨迹");
-    const time = expectText(trail({ trail: true, trailMode: "time" }),
-      ["轨迹存活", "存活时长 (ms)", "只保留最近一段时间的轨迹，停下后逐渐消失。"]);
-    expect(time).not.toContain("路径长度 (px)");
-    expect(time).not.toContain("从开局位置起画");
-    const hit = expectText(trail({ trail: true, trailMode: "hit" }),
-      ["每次命中重新起笔", "从开局位置起画", "空点或漏球不会清除轨迹"]);
-    expect(hit).not.toContain("路径长度 (px)");
-    expect(hit).not.toContain("存活时长 (ms)");
-    expect(hit).not.toContain("保留最近一段移动路径");
-  });
-
-  it("生成位置策略按类型显示半径/阈值控件并说明约束语义", () => {
-    const position = (over: Partial<typeof settings.preferences>) =>
-      settingsScreen({ ...settings, section: 4, preferences: { ...settings.preferences, ...over } });
-    const uniform = position({ position: "uniform" });
-    expect(fieldsOf(uniform)).toEqual(expect.arrayContaining(["position", "areaW", "areaH"]));
-    expect(fieldsOf(uniform)).not.toContain("positionRadiusPx");
-    expect(fieldsOf(uniform)).not.toContain("positionThresholdPx");
-    const center = position({ position: "center" });
-    expect(fieldsOf(center)).not.toContain("areaW");
-    expect(fieldsOf(center)).not.toContain("positionRadiusPx");
-    const circle = position({ position: "circle", positionRadiusPx: 90 });
-    expect(fieldsOf(circle)).toContain("positionRadiusPx");
-    expect(fieldsOf(circle)).not.toContain("positionThresholdPx");
-    expectText(circle, ["中心圆半径 (px)", "中心圆在生成区域中心", "自动收窄", "生成区域内"]);
-    const x = position({ position: "x", positionThresholdPx: 35 });
-    expect(fieldsOf(x)).toContain("positionThresholdPx");
-    expect(fieldsOf(x)).not.toContain("positionRadiusPx");
-    expectText(x, ["相邻 X 坐标最大变化 (px)", "按生成顺序与上一靶比较", "上一靶已命中、过期或被替换", "首靶不受限制", "阈值 0"]);
-    const y = position({ position: "y", positionThresholdPx: 36 });
-    expectText(y, ["相邻 Y 坐标最大变化 (px)"]);
-    const distance = position({ position: "distance", positionThresholdPx: 37 });
-    expectText(distance, ["相邻靶最大距离 (px)", "位置不变"]);
-    expect(fieldsOf(distance)).not.toContain("positionRadiusPx");
-  });
-
-  it("节奏模式使用个人提前量并提示缺少音乐", () => {
-    expectText(settingsScreen({ ...settings, section: 4, preferences: { ...settings.preferences, mode: "music" } }),
-      ["鼓点前 330 ms", "请先在背景中保存音乐", "每 2 拍生成 1 个"]);
-  });
 });
 
 describe("calibration", () => {

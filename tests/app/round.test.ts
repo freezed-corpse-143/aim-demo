@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRound, spawnerFromParams } from "../../src/app/round";
+import { createLogRecorder, snapshotLogSettings } from "../../src/app/log";
 import type { SessionConfig, SessionResult, Settings } from "../../src/model/types";
 import { defaultSettings, defaultTarget, defaultTraining } from "../../src/store/migrations";
 
@@ -14,6 +15,8 @@ function sessionConfig(over: Partial<SessionConfig> = {}): SessionConfig {
   const params = defaultTraining();
   return {
     durationMs: 60_000,
+    runId: "run-round",
+    settings: defaultSettings(),
     countdownMs: 3_000,
     canvas: { w: 800, h: 600 },
     params,
@@ -119,35 +122,38 @@ describe("buildRound", () => {
     expect(issues.length).toBeGreaterThan(0);
   });
 
-  it("有日志时把 roundId 对齐到 round.id", () => {
-    const log = {
-      schemaVersion: 1 as const,
-      roundId: "",
-      sampleHz: 60 as const,
-      inputHz: 0,
-      durationMs: 1000,
-      columns: {
-        t: new Int32Array(0),
-        px: new Int16Array(0),
-        py: new Int16Array(0),
-        tx: new Int16Array(0),
-        ty: new Int16Array(0),
-        targetId: new Uint8Array(0),
-        flags: new Uint8Array(0),
+  it("有日志时把 roundId/runId 对齐到 round 并使用开局设置快照", () => {
+    const session = sessionConfig({
+      settings: settings({ sensitivity: 0.6, crosshairId: "ch_snapshot" }),
+    });
+    const log = createLogRecorder(60, {
+      runId: session.runId,
+      canvas: { width: 800, height: 600, dpr: 1 },
+      seed: session.seed,
+      config: {
+        settings: snapshotLogSettings(session.settings),
+        training: session.params,
+        spawner: session.spawner,
+        durationMs: session.durationMs,
+        countdownMs: session.countdownMs,
       },
-      events: [],
-      dropped: 0,
-    };
+      specs: session.spawner.targets,
+    }).finish({ durationMs: 1000, inputHz: 0 });
     const { round, log: aligned, issues } = buildRound({
       result: { ...result, log },
-      session: sessionConfig(),
-      settings: settings(),
+      session,
+      // 结束后变化的设置不得覆盖开局快照。
+      settings: settings({ sensitivity: 0.2, crosshairId: "ch_late" }),
       canvas: { w: 800, h: 600, dpr: 1 },
       startedAt: STARTED_AT,
       suffix: "abcd",
     });
     expect(issues).toEqual([]);
     expect(aligned?.roundId).toBe(round.id);
+    expect(aligned?.runId).toBe(session.runId);
+    expect(round.runId).toBe(session.runId);
+    expect(round.input.sensitivity).toBe(0.6);
+    expect(round.crosshairId).toBe("ch_snapshot");
   });
 
   it("校准结果随局快照", () => {
@@ -161,10 +167,11 @@ describe("buildRound", () => {
       measuredAt: STARTED_AT,
       quality: { samples: 3, spreadPct: 1.8 },
     };
+    const calibrationSettings = settings({ calibration });
     const { round, issues } = buildRound({
       result,
-      session: sessionConfig(),
-      settings: settings({ calibration }),
+      session: sessionConfig({ settings: calibrationSettings }),
+      settings: calibrationSettings,
       canvas: { w: 800, h: 600, dpr: 1 },
       startedAt: STARTED_AT,
     });

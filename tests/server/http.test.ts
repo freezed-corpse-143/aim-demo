@@ -246,7 +246,9 @@ it("500 诊断只写固定操作与错误码，不带库路径或令牌", async 
 
 /** 仓库外最小副本：只带运行 server 需要的文件，绝不碰项目 dist。 */
 async function copyApp(root: string) {
-  for (const dir of ["server", "src/model", "dist"]) await mkdir(join(root, dir), { recursive: true });
+  for (const dir of ["server", "src/model", "dist/assets", "dist/scripts", "dist/licenses"]) {
+    await mkdir(join(root, dir), { recursive: true });
+  }
   for (const name of await readdir(join(resolve(import.meta.dirname, "..", ".."), "server"))) {
     if (name.endsWith(".ts")) {
       await copyFile(join(resolve(import.meta.dirname, "..", ".."), "server", name), join(root, "server", name));
@@ -258,6 +260,10 @@ async function copyApp(root: string) {
   await copyFile(join(resolve(import.meta.dirname, "..", ".."), "package.json"), join(root, "package.json"));
   await writeFile(join(root, "dist", "index.html"), "<!doctype html><title>dist</title>");
   await writeFile(join(root, "dist", "page.html"), "<!doctype html><title>page</title>");
+  await writeFile(join(root, "dist", "scripts", "uniform.lua"), "-- uniform\n");
+  await writeFile(join(root, "dist", "assets", "app.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+  await writeFile(join(root, "dist", "licenses", "wasmoon.txt"), "wasmoon license\n");
+  await writeFile(join(root, "dist", "unknown.bin"), "not allowed\n");
 }
 
 it("发行页面按项目根解析：dist 及其内部链接都不放行", async () => {
@@ -296,6 +302,55 @@ it("发行页面按项目根解析：dist 及其内部链接都不放行", async
       expect(await get(linked.port, "/")).toBe(404);
     } finally {
       await linked.stop();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+it("发行静态资源放行同源 Lua、WASM 与许可文本，未知扩展/路径与链接仍拒绝", async () => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), "aim-assets-"));
+  try {
+    const app = join(base, "app");
+    await copyApp(app);
+    await mkdir(join(base, "outside"));
+    await writeFile(join(base, "outside", "leak.lua"), "-- outside\n");
+    await writeFile(join(base, "outside", "leak.wasm"), "outside wasm");
+    await writeFile(join(base, "outside", "leak.txt"), "outside text");
+    await symlink(join(base, "outside"), join(app, "dist", "leak"), "junction");
+
+    const served = await launchIn(app, {}, "--production");
+    try {
+      const { origin, port } = served;
+      const lua = await fetch(`${origin}/scripts/uniform.lua`);
+      expect(lua.status).toBe(200);
+      expect(lua.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(await lua.text()).toBe("-- uniform\n");
+
+      const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+      const wasm = await fetch(`${origin}/assets/app.wasm`);
+      expect(wasm.status).toBe(200);
+      expect(wasm.headers.get("content-type")).toBe("application/wasm");
+      expect(Buffer.from(await wasm.arrayBuffer())).toEqual(wasmBytes);
+
+      const notice = await fetch(`${origin}/licenses/wasmoon.txt`);
+      expect(notice.status).toBe(200);
+      expect(notice.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(await notice.text()).toBe("wasmoon license\n");
+
+      const head = await fetch(`${origin}/scripts/uniform.lua`, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(String(Buffer.byteLength("-- uniform\n")));
+
+      expect(await get(port, "/assets/missing.wasm")).toBe(404);
+      expect(await get(port, "/scripts/unknown.lua")).toBe(404);
+      expect(await get(port, "/unknown.bin")).toBe(404);
+      expect(await get(port, "/leak/leak.lua")).toBe(404);
+      expect(await get(port, "/leak/leak.wasm")).toBe(404);
+      expect(await get(port, "/leak/leak.txt")).toBe(404);
+      expect(await get(port, "/../package.json")).toBe(404);
+    } finally {
+      await served.stop();
     }
   } finally {
     await rm(base, { recursive: true, force: true });

@@ -107,7 +107,8 @@ export interface BeatStats {
   absP90Ms: number | null;
 }
 
-export type PlayPolicy = "fixed" | "rounds" | "endless-single" | "endless-list";
+export type DurationMode = "fixed" | "track";
+export type MusicRepeat = "single" | "list";
 
 export interface Preferences {
   rawInput: boolean;
@@ -131,8 +132,6 @@ export interface Preferences {
   intervalMs: number;
   beatStep: number;
   leadMs: number;
-  /** 命中音乐反馈策略：slice=重放最近拍点回声；boost=短时放大背景音乐。 */
-  echoStrategy: "slice" | "boost";
   /** boost 策略的请求增益（dB，0–12 整数）；命中音量按比例缩放。 */
   echoBoostDb: number;
   /** boost 策略的持续时长（ms，50–400 整数）。 */
@@ -141,16 +140,16 @@ export interface Preferences {
   aliveMode: "sticky" | "time" | "count";
   aliveMs: number;
   aliveLimit: number;
-  /** 生成位置策略：uniform 区域内随机；center 画布中心；circle 中心圆内随机；x/y/distance 限制与上一生成靶的坐标/距离变化。 */
-  position: "uniform" | "center" | "circle" | "x" | "y" | "distance";
-  /** circle 策略的圆半径（CSS px，0–10000）；实际半径按生成区域半宽/半高收窄。 */
-  positionRadiusPx: number;
-  /** x/y/distance 策略的相邻生成阈值（CSS px，0–10000）；0 表示坐标/位置不变。 */
-  positionThresholdPx: number;
-  /** 进行策略：fixed=单局 training.durationSec；rounds=同曲 x 局后结算；endless-single=同曲无限至退出；endless-list=无限按库顺序轮换。 */
-  playPolicy: PlayPolicy;
-  /** rounds 策略下的同曲局数 x（1–50）。 */
-  playRounds: number;
+  /** 轮长来源：fixed=training.durationSec 秒；track=当前曲目完整时长。 */
+  durationMode: DurationMode;
+  /** 连续轮数：正整数或 null（手动退出）；1 为单轮。 */
+  rounds: number | null;
+  /** 音乐循环：single 同曲或单曲重复；list 按本机曲库逐轮切换（与结束条件独立）。 */
+  musicRepeat: MusicRepeat;
+  /** 出靶脚本：null=内置默认（无 Lua 运行时）；内置精确文件名或用户本地脚本文件名。 */
+  spawnScript: string | null;
+  /** 脚本参数（纯 JSON；不向全局设置平铺，不随脚本源码导出）。 */
+  spawnParams: Record<string, unknown>;
   saveHistory: boolean;
   /** 开启后录制训练画面与声音，录像仅留在当前结算页供手动下载。 */
   recordTraining: boolean;
@@ -202,6 +201,8 @@ export interface Hit {
 export interface Round {
   id: string;
   schemaVersion: 1;
+  /** 连续训练共享的运行标识；旧记录缺失。 */
+  runId?: string;
   mode: Mode;
   startedAt: string;
   durationMs: number;
@@ -227,6 +228,54 @@ export interface Meta {
   schemaVersion: 1;
   installedAt: string;
   appVersion: string;
+}
+
+/** 用户明确同意后单独保存的本地 Lua 脚本；不进入导出配置或日志。 */
+export interface LocalScriptRecord {
+  schemaVersion: 1;
+  name: string;
+  source: string;
+  bytes: number;
+  hash: string;
+  consentedAt: string;
+}
+
+/** 配置文件 v2（导入导出、JSON 编辑器共用）；版本与存储 schema 独立。 */
+export interface ConfigV2 {
+  version: 2;
+  training: {
+    durationSec: number | "track";
+    rounds: number | null;
+    preset?: RoundParams["preset"];
+    areaW?: number;
+    areaH?: number;
+    refreshDelayMs?: number;
+  };
+  spawn: {
+    script: string | null;
+    params: Record<string, unknown>;
+    mode?: Preferences["mode"];
+    intervalMs?: number;
+    beatStep?: number;
+    leadMs?: number;
+    aliveMode?: Preferences["aliveMode"];
+  };
+  target: { radiusPx: number; lifetimeMs: number; maxAlive: number };
+  input: { sensitivity: number; raw: boolean };
+  crosshair: { preset: string };
+  music: { trackId: string | null; volume: number; repeat: MusicRepeat };
+  feedback: { volume: number; boostDb: number; boostMs: number };
+  logging: { sampleHz: 0 | 60 | 120 };
+}
+
+/** 连续训练汇总：准确率按总计数派生，不平均各轮百分比。 */
+export interface RunSummary {
+  rounds: number;
+  hits: number;
+  clicks: number;
+  misses: number;
+  accuracy: number;
+  rtAvg: number | null;
 }
 
 /* ------------------------------------------------------------------ 准星 */
@@ -501,6 +550,9 @@ export interface HitFx {
 
 export type LogEventType = "spawn" | "hit" | "click" | "miss" | "pause" | "resume" | "focus" | "spawnerError";
 
+export type LogMeta = Record<string, string | number>;
+
+/** V1 事件（旧日志只读兼容）：时间 ms，靶点 id 为字符串。 */
 export interface LogEvent {
   t: number;
   type: LogEventType;
@@ -508,10 +560,22 @@ export interface LogEvent {
   x?: number;
   y?: number;
   rtMs?: number;
-  meta?: Record<string, string | number>;
+  meta?: LogMeta;
 }
 
-export interface RoundLog {
+/** V2 离散事件：时间微秒，靶点 id 为 u32；点击空点 targetId 为 null。 */
+export interface LogEventV2 {
+  tUs: number;
+  type: LogEventType;
+  targetId?: number | null;
+  x?: number;
+  y?: number;
+  rtUs?: number;
+  hit?: 0 | 1;
+  meta?: LogMeta;
+}
+
+export interface RoundLogV1 {
   schemaVersion: 1;
   roundId: string;
   sampleHz: 0 | 60 | 120;
@@ -529,6 +593,84 @@ export interface RoundLog {
   events: LogEvent[];
   dropped: number;
 }
+
+export type TargetEndReason = 1 | 2 | 3 | 4;
+
+export interface LogTargetRow {
+  /** 局内从 1 单调递增，不取模。 */
+  targetId: number;
+  spawnUs: number;
+  endUs: number;
+  /** 归一化左上原点坐标。 */
+  x: number;
+  y: number;
+  radiusPx: number;
+  /** spawner.targets 的 0 基索引。 */
+  specId: number;
+  /** 1 命中、2 到期、3 数量替换、4 结束截断。 */
+  endReason: TargetEndReason;
+}
+
+export interface LogSampleColumnsV2 {
+  tUs: Uint32Array;
+  x: Float32Array;
+  y: Float32Array;
+  flags: Uint8Array;
+}
+
+/** 日志头中的设置白名单快照；不含未知历史键、路径、令牌、素材字节或脚本源码。 */
+export interface RoundLogSettingsSnapshot {
+  schemaVersion: 1;
+  preferences: Preferences;
+  crosshairScale: number;
+  sensitivity: number;
+  dpi: number;
+  yawPerCountDeg: number;
+  invertY: boolean;
+  calibration: Calibration | null;
+  crosshairId: string;
+  hitSoundPackId: string;
+  hitFxId: string;
+  voicePackId: string | null;
+  audio: { masterVolume: number; hitVolume: number; muted: boolean; hitMuted: boolean; musicMuted: boolean };
+  logSampleHz: 0 | 60 | 120;
+}
+
+/** 实际生效的整局配置快照，写入 V2 日志头；不含路径、令牌和素材字节。 */
+export interface RoundLogConfig {
+  settings: RoundLogSettingsSnapshot;
+  training: RoundParams;
+  spawner: SpawnerConfig;
+  durationMs: number;
+  countdownMs: number;
+  rhythm?: Pick<RhythmSnapshot, "trackId" | "displayName" | "analyzerVersion">;
+  /** 预留给脚本参数（仅 JSON 数据，不含脚本源码）；M22 内置训练不写入。 */
+  scriptParams?: Record<string, unknown>;
+}
+
+export interface RoundLogV2 {
+  schemaVersion: 2;
+  roundId: string;
+  runId: string;
+  durationUs: number;
+  sampleHz: 0 | 60 | 120;
+  inputHz: number;
+  canvas: { width: number; height: number; dpr: number };
+  coordinate: "normalized-top-left";
+  timeUnit: "us";
+  seed: number;
+  scriptId: string | null;
+  scriptHash: string | null;
+  config: RoundLogConfig;
+  specs: TargetSpec[];
+  columns: LogSampleColumnsV2;
+  targets: LogTargetRow[];
+  events: LogEventV2[];
+  droppedSamples: number;
+}
+
+/** 读取兼容：V1 旧格式或 V2 当前格式。 */
+export type RoundLog = RoundLogV1 | RoundLogV2;
 
 /* ------------------------------------------------------------------ 派生 */
 
@@ -683,6 +825,12 @@ export type SessionState = "idle" | "countdown" | "playing" | "paused" | "result
 
 export interface SessionConfig {
   durationMs: number;
+  /** 连续训练共享的运行标识。 */
+  runId: string;
+  /** 开局时冻结的实际设置快照。 */
+  settings: Settings;
+  /** 设备像素比；写入日志头，缺省 1。 */
+  dpr?: number;
   /** 开局倒数，默认 3000 */
   countdownMs: number;
   /** 逻辑画布尺寸（CSS px） */
@@ -695,6 +843,13 @@ export interface SessionConfig {
   logSampleHz?: 0 | 60 | 120;
   /** 节奏局的开局快照来源；普通局不设。 */
   rhythm?: Pick<RhythmSnapshot, "trackId" | "displayName" | "analyzerVersion">;
+  /** 脚本来源元信息；内置训练为 null。 */
+  scriptId?: string | null;
+  scriptHash?: string | null;
+  /** 脚本参数快照（实际生效值）。 */
+  scriptParams?: Record<string, unknown>;
+  /** 脚本跟拍用拍点（相对 ms）；不写入日志头。 */
+  scriptBeats?: readonly number[];
 }
 
 export interface RenderHud {
@@ -748,7 +903,7 @@ export interface SessionResult {
   /** 到期消失且 countsAsMiss 的目标数，计入准确率分母 */
   misses: number;
   /** 行为日志；未开启采样时为 null */
-  log: RoundLog | null;
+  log: RoundLogV2 | null;
 }
 
 export interface SessionSnapshot {
@@ -774,10 +929,111 @@ export interface SessionController {
   onEnd(fn: (result: SessionResult) => void): () => void;
 }
 
+/* ------------------------------------------------------------------ 脚本（M24 共享契约） */
+
+export type LuaErrorCode =
+  | "source-too-large"
+  | "syntax"
+  | "runtime"
+  | "budget"
+  | "memory"
+  | "invalid-output"
+  | "invalid-context"
+  | "invalid-params"
+  | "timeout"
+  | "worker-error"
+  | "busy"
+  | "disposed";
+
+export interface LuaScriptError {
+  code: LuaErrorCode;
+  message: string;
+}
+
+/** 归一化坐标：左上原点。 */
+export interface LuaVec2 {
+  x: number;
+  y: number;
+}
+
+export interface LuaTargetInput {
+  id: string;
+  /** 归一化 [0,1]。 */
+  x: number;
+  y: number;
+  /** CSS px。 */
+  radiusPx: number;
+  bornAtMs: number;
+}
+
+export interface LuaLastSpawn {
+  x: number;
+  y: number;
+  atMs: number;
+}
+
+export interface LuaLastHit {
+  x: number;
+  y: number;
+  rtMs: number;
+}
+
+export interface LuaStats {
+  clicks: number;
+  hits: number;
+  misses: number;
+}
+
+/** 每次 next_spawn 的只读输入快照；Lua 侧字段名为 snake_case。 */
+export interface LuaContextInput {
+  timeMs: number;
+  /** null → Lua nil（无限时长）。 */
+  remainingMs: number | null;
+  /** 尚未消费的未来拍点；null → Lua nil。 */
+  nextBeatMs: number | null;
+  /** 训练画布 CSS px */
+  width: number;
+  height: number;
+  crosshair: LuaVec2;
+  targets: readonly LuaTargetInput[];
+  lastSpawn: LuaLastSpawn | null;
+  lastHit: LuaLastHit | null;
+  stats: LuaStats;
+}
+
+/** Lua 返回 {at_ms, x, y} 经宿主校验后的生成意图；x/y 归一化。 */
+export interface LuaSpawnIntent {
+  /** 绝对局内毫秒，不是延迟。 */
+  atMs: number;
+  x: number;
+  y: number;
+}
+
+export type LuaNextResult =
+  | { kind: "spawn"; runId: string; seq: number; intent: LuaSpawnIntent }
+  | { kind: "wait"; runId: string; seq: number }
+  | { kind: "error"; runId: string; seq: number; error: LuaScriptError }
+  | { kind: "stale"; runId: string; seq: number };
+
+export interface LuaScriptRunner {
+  readonly runId: string;
+  readonly scriptId: string;
+  /** 脚本源码 UTF-8 的 SHA-256 十六进制（写入 RoundLog V2 头）。 */
+  readonly scriptHash: string;
+  next(ctx: LuaContextInput): Promise<LuaNextResult>;
+  dispose(): void;
+}
+
 export interface SessionDeps {
   clock: Clock;
   /** seeded PRNG，取自 model/prng */
   rng: () => number;
+  /** 显式选择的 Lua 出靶运行器；未选择脚本时不传。 */
+  script?: LuaScriptRunner;
+  /** 脚本初始化失败原因；由主线程初始化后传入。 */
+  scriptError?: string;
+  /** 脚本运行错误回调（含初始化失败），用于 HUD 可见提示。 */
+  onScriptError?: (message: string) => void;
   /** 每帧渲染回调 */
   onFrame?: (frame: RenderFrame) => void;
   /** 本局实测输入事件频率，结束写进日志；缺省 0 = 未测量 */
@@ -785,7 +1041,7 @@ export interface SessionDeps {
   /** 采样状态位：bit1 失焦、bit2 按下 */
   flags?: () => number;
   /** 成功命中时触发命中音并返回诊断；索引从 0 起，与日志是否开启无关 */
-  onHitAudio?: (index: number) => LogEvent["meta"];
+  onHitAudio?: (index: number) => LogMeta | undefined;
 }
 
 /* ------------------------------------------------------------------ UI */

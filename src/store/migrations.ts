@@ -8,6 +8,8 @@ import type {
   Calibration,
   CrosshairPreset,
   Hit,
+  LocalScriptRecord,
+  MusicRepeat,
   Preferences,
   RhythmSnapshot,
   Round,
@@ -105,10 +107,114 @@ export function defaultPreferences(): Preferences {
     brightness: 0.35, musicVolume: 0.6, targetColor: "#FF8067", hollow: false,
     marker: true, trail: false, trailMode: "hit", trailLengthPx: 300, trailLengthMs: 150,
     mode: "afterHit", intervalMs: 1000, beatStep: 2,
-    leadMs: 0, echoStrategy: "slice", echoBoostDb: 6, echoBoostMs: 150,
+    leadMs: 0, echoBoostDb: 6, echoBoostMs: 150,
     aliveMode: "time", aliveMs: 1200, aliveLimit: 3,
-    position: "uniform", positionRadiusPx: 120, positionThresholdPx: 200,
-    playPolicy: "fixed", playRounds: 3, saveHistory: true, recordTraining: false,
+    durationMode: "fixed", rounds: 1, musicRepeat: "single",
+    spawnScript: null, spawnParams: {},
+    saveHistory: true, recordTraining: false,
+  };
+}
+
+/** 旧 playPolicy/position 到正交字段和脚本字段的唯一转换入口；保留原始值供校验或清洗。 */
+export function legacyPreferenceFields(raw: Obj): {
+  durationMode: unknown;
+  rounds: unknown;
+  musicRepeat: unknown;
+  spawnScript: unknown;
+  spawnParams: unknown;
+} {
+  let durationMode: unknown;
+  if ("durationMode" in raw) durationMode = raw.durationMode;
+  else if (raw.playPolicy === "fixed") durationMode = "fixed";
+  else if (raw.playPolicy === "rounds" || raw.playPolicy === "endless-single" || raw.playPolicy === "endless-list") durationMode = "track";
+  else durationMode = raw.playPolicy !== undefined ? raw.playPolicy : "fixed";
+
+  let rounds: unknown;
+  if ("rounds" in raw) rounds = raw.rounds;
+  else if (raw.playPolicy === "rounds") rounds = raw.playRounds ?? 3;
+  else if (raw.playPolicy === "endless-single" || raw.playPolicy === "endless-list") rounds = null;
+  else rounds = 1;
+
+  const musicRepeat: unknown = "musicRepeat" in raw
+    ? raw.musicRepeat
+    : raw.playPolicy === "endless-list" ? "list" : "single";
+
+  let spawnScript: unknown;
+  if ("spawnScript" in raw) spawnScript = raw.spawnScript;
+  else if (raw.position !== undefined
+      && !["uniform", "center", "circle", "x", "y", "distance"].includes(String(raw.position))) spawnScript = raw.position;
+  else if (raw.position === "uniform" || raw.position === undefined) spawnScript = null;
+  else spawnScript = `${String(raw.position)}.lua`;
+
+  let spawnParams: unknown;
+  if ("spawnParams" in raw) spawnParams = raw.spawnParams;
+  else {
+    const params: Record<string, unknown> = {};
+    if (raw.spawnScript === undefined && raw.position === "circle") params.radiusPx = raw.positionRadiusPx ?? 120;
+    else if (raw.spawnScript === undefined
+        && (raw.position === "x" || raw.position === "y" || raw.position === "distance")) {
+      params.thresholdPx = raw.positionThresholdPx ?? 200;
+    }
+    spawnParams = params;
+  }
+  return { durationMode, rounds, musicRepeat, spawnScript, spawnParams };
+}
+
+export function migratePreferences(raw: unknown): Preferences {
+  const d = defaultPreferences();
+  if (!isObj(raw)) return d;
+  const legacy = legacyPreferenceFields(raw);
+  const durationMode = legacy.durationMode;
+  const rounds = legacy.rounds;
+  const musicRepeat = oneOf(legacy.musicRepeat as MusicRepeat, ["single", "list"] as const, "single");
+  const spawnScript = legacy.spawnScript;
+  const spawnParams = isObj(legacy.spawnParams) ? { ...legacy.spawnParams } : {};
+  return {
+    rawInput: bool(raw.rawInput, d.rawInput),
+    background: str(raw.background, d.background),
+    imageId: str(raw.imageId, d.imageId),
+    musicId: str(raw.musicId, d.musicId),
+    musicName: str(raw.musicName, d.musicName),
+    brightness: num(raw.brightness, d.brightness),
+    musicVolume: num(raw.musicVolume, d.musicVolume),
+    targetColor: str(raw.targetColor, d.targetColor),
+    hollow: bool(raw.hollow, d.hollow),
+    marker: bool(raw.marker, d.marker),
+    trail: bool(raw.trail, d.trail),
+    trailMode: oneOf(raw.trailMode, ["hit", "length", "time"] as const, d.trailMode),
+    trailLengthPx: num(raw.trailLengthPx, d.trailLengthPx),
+    trailLengthMs: num(raw.trailLengthMs, d.trailLengthMs),
+    mode: oneOf(raw.mode, ["afterHit", "interval", "music"] as const, d.mode),
+    intervalMs: num(raw.intervalMs, d.intervalMs),
+    beatStep: num(raw.beatStep, d.beatStep),
+    leadMs: num(raw.leadMs, d.leadMs),
+    echoBoostDb: num(raw.echoBoostDb, d.echoBoostDb),
+    echoBoostMs: num(raw.echoBoostMs, d.echoBoostMs),
+    aliveMode: oneOf(raw.aliveMode, ["sticky", "time", "count"] as const, d.aliveMode),
+    aliveMs: num(raw.aliveMs, d.aliveMs),
+    aliveLimit: num(raw.aliveLimit, d.aliveLimit),
+    durationMode: durationMode === "track" || durationMode === "fixed" ? durationMode : (durationMode as never),
+    rounds: rounds === null ? null : num(rounds, d.rounds ?? 1),
+    musicRepeat: musicRepeat as MusicRepeat,
+    spawnScript: spawnScript === null || typeof spawnScript === "string" ? spawnScript : (spawnScript as never),
+    spawnParams: spawnParams,
+    saveHistory: bool(raw.saveHistory, d.saveHistory),
+    recordTraining: bool(raw.recordTraining, d.recordTraining),
+  };
+}
+
+export function localScriptRecord(raw: unknown): LocalScriptRecord | null {
+  if (!isObj(raw)) return null;
+  if (raw.schemaVersion !== 1 || typeof raw.name !== "string" || typeof raw.source !== "string"
+      || typeof raw.hash !== "string" || typeof raw.bytes !== "number" || !Number.isFinite(raw.bytes)
+      || typeof raw.consentedAt !== "string" || raw.name.length === 0 || raw.source.length === 0) return null;
+  return {
+    schemaVersion: 1,
+    name: raw.name,
+    source: raw.source,
+    bytes: raw.bytes,
+    hash: raw.hash,
+    consentedAt: raw.consentedAt,
   };
 }
 
@@ -127,7 +233,7 @@ export function defaultSettings(): Settings {
     hitFxId: "fx_standard",
     voicePackId: null,
     audio: { masterVolume: 0.8, hitVolume: 0.5, muted: false, hitMuted: false, musicMuted: false },
-    logSampleHz: 60,
+    logSampleHz: 120,
   };
 }
 
@@ -158,9 +264,12 @@ export function migrateSettings(raw: unknown): Settings {
   const d = defaultSettings();
   if (!isObj(raw)) return d;
   const audio = isObj(raw.audio) ? raw.audio : {};
+  const rawPrefs = isObj(raw.preferences) ? { ...raw.preferences } : {};
+  /* 废弃的回声策略在读取旧 localStorage 时显式移除，已有增强参数保留给校验。 */
+  delete rawPrefs.echoStrategy;
   return {
     schemaVersion: 1,
-    preferences: { ...defaultPreferences(), ...(isObj(raw.preferences) ? raw.preferences : {}) },
+    preferences: migratePreferences(rawPrefs),
     crosshairScale: num(raw.crosshairScale, 1),
     sensitivity: num(raw.sensitivity, d.sensitivity),
     dpi: int(raw.dpi, d.dpi),
@@ -396,6 +505,7 @@ export function migrateRound(raw: unknown): Round {
   return {
     id: str(o.id, ""),
     schemaVersion: 1,
+    ...(typeof o.runId === "string" && o.runId ? { runId: o.runId } : {}),
     mode: oneOf(o.mode, ["balls"] as const, "balls"),
     startedAt: str(o.startedAt, new Date(0).toISOString()),
     durationMs: int(o.durationMs, 0),

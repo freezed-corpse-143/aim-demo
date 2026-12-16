@@ -41,6 +41,8 @@ describe("training to history", () => {
     const params = { ...defaultTraining(), durationSec: 10 };
     const sessionConfig = {
       durationMs: 10_000, countdownMs: 0,
+      runId: "run-integration",
+      settings: defaultSettings(),
       canvas: { w: 800, h: 600 }, params,
       spawner: spawnerFromParams(params, seed), seed,
     };

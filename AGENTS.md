@@ -21,7 +21,7 @@
 - 模块间只通过 `src/model/types.ts` 耦合；新增共享类型先改 `types.ts`。
 - `src/store/music-library.ts` 是唯一经 `/api/music` 访问曲库的入口；`server/` 只复用 `src/model/types.ts` 与纯校验，不导入浏览器代码。
 - `model/**` 纯函数；`store/**` 注入 `StorageLike` / `IDBFactory`（曲库注入 `fetch`）；`game/**` 注入 `Clock`；`ui/screens/**` 返回 `VNode`，不碰 DOM。`server/**` 只碰 Node 内置模块。
-- 浏览器运行时零第三方依赖；测试框架仍仅 `vitest` 与 `fake-indexeddb`。唯一服务例外为 M18 本机音乐库，见下。
+- 默认训练路径零第三方运行时依赖；浏览器唯一可选例外为 M24 按需加载到专用 Worker 的受限 Lua 解释器，须满足 `docs/architecture/training-core.md` §3 和技术选型门禁。测试框架仍仅 `vitest` 与 `fake-indexeddb`。唯一服务例外为 M18 本机音乐库，见下。
 
 ## 命令
 

@@ -1,4 +1,4 @@
-import type { BeatStats, BehaviorStats, RoundStats, VNode } from "../../model/types";
+import type { BeatStats, BehaviorStats, RoundStats, RunSummary, VNode } from "../../model/types";
 import { h } from "../dom";
 
 export type ResultRecording =
@@ -32,6 +32,10 @@ export interface ResultModel {
   historyNotice?: string;
   /** 未开启录制时不传；失败/不支持/空录像只给提示。 */
   recording?: ResultRecording;
+  /** 连续多轮汇总（按总计数派生）。 */
+  runSummary?: RunSummary;
+  /** 脚本初始化/运行错误提示。 */
+  scriptNotice?: string | null;
 }
 
 const pct = (value: number | null): string => {
@@ -71,6 +75,21 @@ export function resultScreen(m: ResultModel): VNode {
     ),
     ...(m.historyNotice
       ? [h("p", { class: "note", role: "status", "data-hook": "history-notice" }, m.historyNotice)]
+      : []),
+    ...(m.scriptNotice
+      ? [h("p", { class: "note", role: "status", "data-hook": "script-notice" }, m.scriptNotice)]
+      : []),
+    ...(m.runSummary
+      ? [h(
+          "div",
+          { class: "card", "data-hook": "run-summary" },
+          h("p", { class: "card__label" }, "本次连续训练汇总"),
+          h("p", { class: "result-counts" },
+            `轮数 ${m.runSummary.rounds} · 总命中 ${m.runSummary.hits} · 总点击 ${m.runSummary.clicks} · 总漏球 ${m.runSummary.misses}`),
+          h("p", { class: "result-accuracy" }, pct(m.runSummary.accuracy)),
+          h("p", { class: "note" },
+            `准确率按总命中 ÷（总点击 + 总漏球）计算 · 平均反应 ${ms(m.runSummary.rtAvg)}`),
+        )]
       : []),
     h(
       "div",

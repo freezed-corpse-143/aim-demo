@@ -10,7 +10,7 @@ import type {
 } from "../model/types";
 import { computeBehavior } from "../model/behavior";
 import { buildRound } from "./round";
-import { encodeRoundLog } from "./log";
+import { encodeRoundLog, LOG_RETENTION } from "./log";
 import { errorText } from "./logger";
 
 export interface RoundPersistInput {
@@ -36,6 +36,32 @@ export interface RoundPersist {
   outcome: RoundSaveOutcome;
 }
 
+export interface RunResult {
+  latest: RoundPersist | null;
+  notice?: string;
+}
+
+/** 每次只保留队尾：按完局顺序写入，前一轮失败不阻断下一轮。 */
+export async function queueRound(
+  previous: Promise<RunResult> | null,
+  input: RoundPersistInput,
+): Promise<RunResult> {
+  const previousNotice = previous ? (await previous).notice : undefined;
+  try {
+    const latest = await persistRound(input);
+    let notice = previousNotice;
+    if (latest.outcome === "validation-failed") {
+      notice = "有成绩未通过校验，未写入历史。";
+    } else if (latest.outcome === "write-failed") {
+      notice = "有成绩未能写入历史，请检查本地存储空间与权限。";
+    }
+    return { latest, notice };
+  } catch (error) {
+    input.log.error("round.persist_failed", { error: errorText(error) });
+    return { latest: null, notice: "有轮次结算失败，未能生成该轮成绩。" };
+  }
+}
+
 /**
  * 结算落库：行为日志失败只降级（round.logId 置空），不能让成绩丢失；
  * 校验失败与关闭保存都不写盘，由调用方决定提示。
@@ -49,7 +75,8 @@ export async function persistRound(input: RoundPersistInput): Promise<RoundPersi
     startedAt: input.startedAt,
   });
   const behavior = built.log ? computeBehavior(built.log) : null;
-  const disabled = input.settings.preferences?.saveHistory === false;
+  const effective = input.session.settings ?? input.settings;
+  const disabled = effective.preferences?.saveHistory === false;
   const wanted = built.issues.length === 0 && !disabled;
   let outcome: RoundSaveOutcome = built.issues.length > 0
     ? "validation-failed"
@@ -60,7 +87,7 @@ export async function persistRound(input: RoundPersistInput): Promise<RoundPersi
     if (input.logs && built.log) {
       try {
         await input.logs.put(round.id, encodeRoundLog(built.log));
-        await input.logs.prune(50);
+        await input.logs.prune(LOG_RETENTION);
         round = { ...round, logId: round.id };
       } catch (error) {
         // 私隐模式/配额失败时不落日志，Round 仍可保存。

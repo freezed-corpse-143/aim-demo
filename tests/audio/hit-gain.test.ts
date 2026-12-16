@@ -4,10 +4,8 @@ import {
   HIT_VOLUME_CEILING,
   attachHitDiagnostics,
   capMusicBoost,
-  echoHitGain,
   hitBoostFactor,
   hitVolumeGain,
-  musicBoostGain,
 } from "../../src/audio/hit-gain";
 import type { Settings } from "../../src/model/types";
 
@@ -31,7 +29,7 @@ describe("hitVolumeGain", () => {
     expect(hitVolumeGain(mix({ masterVolume: 0.5, hitVolume: 1 }), 0.8)).toBeCloseTo(0.5 * HIT_VOLUME_CEILING);
   });
 
-  it("总静音、命中静音、主音量 0 或命中音量 0 时不回声", () => {
+  it("总静音、命中静音、主音量 0 或命中音量 0 时增益为 0", () => {
     expect(hitVolumeGain(mix({ muted: true }), 0.48)).toBe(0);
     expect(hitVolumeGain(mix({ hitMuted: true }), 0.48)).toBe(0);
     expect(hitVolumeGain(mix({ masterVolume: 0 }), 0)).toBe(0);
@@ -44,42 +42,7 @@ describe("hitVolumeGain", () => {
   });
 });
 
-describe("echoHitGain", () => {
-  it("基准 master .8 / music .6 / hit 1 时为 0.48，比旧 −9 dB 回声高约 9 dB", () => {
-    const musicGain = 0.8 * 0.6;
-    const gain = echoHitGain(mix({ hitVolume: 1 }), musicGain);
-    expect(gain).toBeCloseTo(0.48);
-    expect(gain / (musicGain * HIT_VOLUME_CEILING)).toBeCloseTo(Math.pow(10, 9 / 20), 6);
-  });
-
-  it("命中音量线性缩放回声增益", () => {
-    expect(echoHitGain(mix({ hitVolume: 0.5 }), 0.48)).toBeCloseTo(0.24);
-  });
-
-  it("可听音乐接近满幅时按 1 − audibleMusic 留出防削波余量", () => {
-    expect(echoHitGain(mix({ hitVolume: 1 }), 0.6)).toBeCloseTo(0.4);
-    expect(echoHitGain(mix({ hitVolume: 1 }), 0.8)).toBeCloseTo(0.2);
-    expect(echoHitGain(mix({ hitVolume: 1 }), 1)).toBe(0);
-  });
-
-  it("跨标签音乐增益高于当前主音量时仍受主音量与余量共同约束", () => {
-    expect(echoHitGain(mix({ masterVolume: 0.5, hitVolume: 1 }), 0.8)).toBeCloseTo(0.2);
-  });
-
-  it("静音、零音量、无音乐与非法输入都收敛为 0，越界输入夹到 0–1", () => {
-    expect(echoHitGain(mix({ muted: true, hitVolume: 1 }), 0.48)).toBe(0);
-    expect(echoHitGain(mix({ hitMuted: true, hitVolume: 1 }), 0.48)).toBe(0);
-    expect(echoHitGain(mix({ masterVolume: 0, hitVolume: 1 }), 0.48)).toBe(0);
-    expect(echoHitGain(mix({ hitVolume: 0 }), 0.48)).toBe(0);
-    expect(echoHitGain(mix({ hitVolume: 1 }), 0)).toBe(0);
-    expect(echoHitGain(mix({ hitVolume: 1 }), Number.NaN)).toBe(0);
-    expect(echoHitGain(mix({ masterVolume: Number.NaN, hitVolume: 1 }), 0.48)).toBe(0);
-    expect(echoHitGain(mix({ masterVolume: 5, hitVolume: 5 }), 0.6)).toBeCloseTo(0.4);
-    expect(echoHitGain(mix({ masterVolume: -1, hitVolume: 1 }), 0.48)).toBe(0);
-  });
-});
-
-describe("hitBoostFactor 与 capMusicBoost/musicBoostGain", () => {
+describe("hitBoostFactor 与 capMusicBoost", () => {
   it("请求倍数按 dB 计算并由命中音量线性缩放，命中音量 0/静音/0 dB 时为 1", () => {
     expect(hitBoostFactor(mix({ hitVolume: 1 }), 6)).toBeCloseTo(Math.pow(10, 6 / 20));
     expect(hitBoostFactor(mix({ hitVolume: 0.5 }), 6))
@@ -104,23 +67,6 @@ describe("hitBoostFactor 与 capMusicBoost/musicBoostGain", () => {
     expect(capMusicBoost(0.48, 0.5)).toEqual({ target: 0.48, factor: 1, clipped: false });
   });
 
-  it("组合设置与音乐通道增益：静音/命中静音/零命中音量不增强", () => {
-    expect(musicBoostGain(mix({ hitVolume: 1 }), 0.48, 6)).toMatchObject({ clipped: false });
-    const boosted = musicBoostGain(mix({ hitVolume: 1 }), 0.48, 6);
-    expect(boosted.target).toBeCloseTo(0.48 * Math.pow(10, 6 / 20));
-    expect(boosted.factor).toBeCloseTo(Math.pow(10, 6 / 20));
-    expect(musicBoostGain(mix({ hitMuted: true, hitVolume: 1 }), 0.48, 6))
-      .toEqual({ target: 0.48, factor: 1, clipped: false });
-    expect(musicBoostGain(mix({ hitVolume: 0 }), 0.48, 6))
-      .toEqual({ target: 0.48, factor: 1, clipped: false });
-    expect(musicBoostGain(mix({ muted: true, hitVolume: 1 }), 0.48, 6))
-      .toEqual({ target: 0.48, factor: 1, clipped: false });
-    expect(musicBoostGain(mix({ hitVolume: 1 }), 0, 6))
-      .toEqual({ target: 0, factor: 1, clipped: false });
-    const clipped = musicBoostGain(mix({ hitVolume: 1 }), 0.6, 12);
-    expect(clipped.target).toBe(0.98);
-    expect(clipped.clipped).toBe(true);
-  });
 });
 
 describe("attachHitDiagnostics", () => {
@@ -187,9 +133,9 @@ describe("attachHitDiagnostics", () => {
     });
   });
 
-  it("silent 元数据保留 reason/echoBase/contextState，缺失的同步字段不写入", () => {
+  it("silent 元数据保留 reason/contextState，缺失的同步字段不写入", () => {
     const meta = attachHitDiagnostics(
-      { audio: "silent", gain: 0, reason: "muted", echoBase: 0.2, contextState: "suspended" },
+      { audio: "silent", gain: 0, reason: "muted", contextState: "suspended" },
       mix({ muted: true, musicMuted: true }),
       0.6,
       0,
@@ -205,7 +151,6 @@ describe("attachHitDiagnostics", () => {
       audio: "silent",
       gain: 0,
       reason: "muted",
-      echoBase: 0.2,
       contextState: "suspended",
       musicGain: 0,
       masterVolume: 0.8,

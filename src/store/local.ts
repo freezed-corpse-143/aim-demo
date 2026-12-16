@@ -11,6 +11,7 @@ import type {
   CrosshairPreset,
   HitFx,
   HitSoundPack,
+  LocalScriptRecord,
   Meta,
   MetaStore,
   PresetStore,
@@ -23,7 +24,7 @@ import type {
   StorageLike,
   ValueStore,
 } from "../model/types";
-import { migrateRound, migrateSettings, migrateTraining } from "./migrations";
+import { localScriptRecord, migrateRound, migrateSettings, migrateTraining } from "./migrations";
 
 export const STORAGE_KEYS = {
   settings: "aim:v0:settings",
@@ -34,6 +35,7 @@ export const STORAGE_KEYS = {
   spawners: "aim:v0:spawners",
   hitSounds: "aim:v0:hitsounds",
   hitFx: "aim:v0:hitfx",
+  localScript: "aim:v0:local-script",
 } as const;
 
 /** 对局历史封顶，超出时丢弃最旧。 */
@@ -280,6 +282,8 @@ export interface LocalStore {
   hitFx: PresetStore<HitFx>;
   hitSounds: PresetStore<HitSoundPack>;
   meta: MetaStore;
+  /** 单独保存、经用户明确同意的本地 Lua 脚本；不进入导出配置或日志。 */
+  localScript: ValueStore<LocalScriptRecord | null>;
 }
 
 export function createLocalStore(storage: StorageLike): LocalStore {
@@ -298,5 +302,6 @@ export function createLocalStore(storage: StorageLike): LocalStore {
     hitFx: createPresetStore<HitFx>(storage, STORAGE_KEYS.hitFx),
     hitSounds: createPresetStore<HitSoundPack>(storage, STORAGE_KEYS.hitSounds),
     meta: createMetaStore(storage),
+    localScript: createValueStore(storage, STORAGE_KEYS.localScript, localScriptRecord),
   };
 }

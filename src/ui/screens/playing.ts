@@ -11,6 +11,8 @@ export interface PlayingModel {
   countdown: number | null;
   /** 音频未解锁时给用户明确的静音原因。 */
   audioNotice?: string;
+  /** 脚本初始化或运行错误（可见提示，不中断训练）。 */
+  scriptNotice?: string | null;
 }
 
 const pct = (value: number): string => {
@@ -53,6 +55,9 @@ export function playingScreen(m: PlayingModel): VNode {
       { class: "playfield__foot" },
       h("span", { class: "note" }, "点击画面锁定指针"),
       h("span", { class: "note", "data-hud": "audio", "aria-live": "polite" }, m.audioNotice ?? ""),
+      m.scriptNotice
+        ? h("span", { class: "note", role: "status", "data-hud": "script-error" }, m.scriptNotice)
+        : h("span", { class: "note", hidden: true, "data-hud": "script-error" }),
       h("span", { class: "note" }, "Esc 暂停"),
     ),
   );

@@ -1,7 +1,15 @@
-import type { Logger, RoundParams, Settings, ValidationIssue } from "../model/types";
+import type { ConfigV2, Logger, RoundParams, Settings, ValidationIssue } from "../model/types";
 import { validateSettings } from "../model/validate";
-import { defaultPreferences, defaultSettings, defaultTraining } from "../store/migrations";
+import { defaultTraining } from "../store/migrations";
 import { createLogger, errorText } from "./logger";
+import {
+  applyConfigV2 as applyConfigToSnapshot,
+  formatConfigV2,
+  parseConfigText,
+  toConfigV2,
+  validateConfigV2,
+  validateTrainingParams,
+} from "./config-v2";
 
 /** 应用的完整可配置状态：设置 + 本局训练参数。 */
 export interface ConfigSnapshot {
@@ -23,65 +31,33 @@ export interface ConfigStore {
   updateSettings(patch: Partial<Settings>): Promise<ValidationIssue[]>;
   updateTraining(patch: Partial<RoundParams>): Promise<ValidationIssue[]>;
   saveSection(settings: Partial<Settings>, training: Partial<RoundParams>): Promise<ValidationIssue[]>;
+  /** 校验并应用配置文件 v2；失败不覆盖当前设置。 */
+  applyConfigV2(config: ConfigV2): Promise<ValidationIssue[]>;
+  exportConfigV2(): ConfigV2;
   /** 恢复默认训练参数；失败返回页面可展示的问题，不改内存快照。 */
   resetTraining(): Promise<ValidationIssue[]>;
   exportJson(): string;
+  /** 兼容旧调用：解析 v2 或旧 v0 并直接应用；UI 预览走 parseConfigText + applyConfigV2。 */
   importJson(text: string): Promise<ValidationIssue[]>;
   dispose(): void;
 }
 
 export const CONFIG_FILE_NAME = "aim-config.json";
 
-function validateTraining(t: RoundParams): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-  const check = (ok: boolean, path: string, message: string): void => {
-    if (!ok) issues.push({ path, message });
-  };
-  check(Number.isInteger(t.durationSec) && t.durationSec >= 10 && t.durationSec <= 300, "training.durationSec", "必须是 10–300 的整数");
-  check(Number.isInteger(t.radiusPx) && t.radiusPx >= 2 && t.radiusPx <= 40, "training.radiusPx", "必须是 2–40 的整数");
-  const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  check(finite(t.areaW) && t.areaW >= 0.2 && t.areaW <= 1, "training.areaW", "必须是 0.2–1");
-  check(finite(t.areaH) && t.areaH >= 0.2 && t.areaH <= 1, "training.areaH", "必须是 0.2–1");
-  check(Number.isInteger(t.refreshDelayMs) && t.refreshDelayMs >= 0 && t.refreshDelayMs <= 300, "training.refreshDelayMs", "必须是 0–300 的整数");
-  check(["custom", "casual", "standard", "competitive"].includes(t.preset), "training.preset", "未知难度预设");
-  return issues;
-}
-
 /** 一层浅合并 + audio 子对象深合并：UI 只改一个音量时不丢 muted。 */
 function mergeSettings(current: Settings, patch: Partial<Settings>): Settings {
+  const preferences = patch.preferences || current.preferences
+    ? { ...(current.preferences ?? {}), ...(patch.preferences ?? {}) }
+    : current.preferences;
   return {
     ...current,
     ...patch,
+    ...(preferences !== undefined ? { preferences } : {}),
     audio: { ...current.audio, ...(patch.audio ?? {}) },
-  };
+  } as Settings;
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-
-/**
- * 旧配置缺新增字段时只补缺失项；已有值（包括显式 null）原样保留，
- * 交给 validateSettings 拒绝，不做无差别迁移。参数是本次 parsed 的临时对象。
- */
-function withFieldDefaults(settings: Settings): Settings {
-  const p = settings.preferences;
-  if (p && typeof p === "object") {
-    const d = defaultPreferences();
-    if (p.trailMode === undefined) p.trailMode = d.trailMode;
-    if (p.trailLengthPx === undefined) p.trailLengthPx = d.trailLengthPx;
-    if (p.trailLengthMs === undefined) p.trailLengthMs = d.trailLengthMs;
-    if (p.positionRadiusPx === undefined) p.positionRadiusPx = d.positionRadiusPx;
-    if (p.positionThresholdPx === undefined) p.positionThresholdPx = d.positionThresholdPx;
-    if (p.echoStrategy === undefined) p.echoStrategy = d.echoStrategy;
-    if (p.echoBoostDb === undefined) p.echoBoostDb = d.echoBoostDb;
-    if (p.echoBoostMs === undefined) p.echoBoostMs = d.echoBoostMs;
-    if (p.recordTraining === undefined) p.recordTraining = d.recordTraining;
-  }
-  const audio = settings.audio as Partial<Settings["audio"]> | null | undefined;
-  if (audio && typeof audio === "object" && audio.hitVolume === undefined) {
-    audio.hitVolume = defaultSettings().audio.hitVolume;
-  }
-  return settings;
-}
 
 export async function createConfigStore(src: ConfigSource, log: Logger = createLogger()): Promise<ConfigStore> {
   let current = await src.load();
@@ -118,7 +94,7 @@ export async function createConfigStore(src: ConfigSource, log: Logger = createL
     async saveSection(patch, params) {
       const settings = mergeSettings(current.settings, patch);
       const training = { ...current.training, ...params };
-      const issues = [...validateSettings(settings), ...validateTraining(training)];
+      const issues = [...validateSettings(settings), ...validateTrainingParams(training)];
       if (issues.length) return issues;
       const changed = !same(settings, current.settings);
       let savedSettings = false;
@@ -145,6 +121,17 @@ export async function createConfigStore(src: ConfigSource, log: Logger = createL
       return [];
     },
 
+    async applyConfigV2(config) {
+      const checked = validateConfigV2(config);
+      if ("issues" in checked) return checked.issues;
+      const next = applyConfigToSnapshot(checked.config, current);
+      return store.saveSection(next.settings, next.training);
+    },
+
+    exportConfigV2() {
+      return toConfigV2(current.settings, current.training);
+    },
+
     async resetTraining() {
       const defaults = defaultTraining();
       try {
@@ -159,35 +146,16 @@ export async function createConfigStore(src: ConfigSource, log: Logger = createL
     },
 
     exportJson() {
-      return JSON.stringify({ schemaVersion: 1, settings: current.settings, training: current.training }, null, 2);
+      return formatConfigV2(store.exportConfigV2());
     },
 
     async importJson(text) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        return [{ path: "$", message: "不是合法 JSON" }];
+      const parsed = parseConfigText(text);
+      if (!parsed.ok || !parsed.config) return parsed.issues;
+      if (parsed.legacy && parsed.snapshot) {
+        return store.saveSection(parsed.snapshot.settings, parsed.snapshot.training);
       }
-      if (typeof parsed !== "object" || parsed === null) {
-        return [{ path: "$", message: "顶层必须是对象" }];
-      }
-      const obj = parsed as { settings?: unknown; training?: unknown };
-      const issues: ValidationIssue[] = [];
-      const settings = typeof obj.settings === "object" && obj.settings !== null
-        ? withFieldDefaults(obj.settings as Settings)
-        : null;
-      if (settings) issues.push(...validateSettings(settings));
-      else issues.push({ path: "settings", message: "缺少 settings" });
-      if (typeof obj.training !== "object" || obj.training === null) {
-        issues.push({ path: "training", message: "缺少 training" });
-      } else {
-        issues.push(...validateTraining(obj.training as RoundParams));
-      }
-      if (issues.length > 0 || !settings) return issues;
-
-      const training = obj.training as RoundParams;
-      return store.saveSection(settings, training);
+      return store.applyConfigV2(parsed.config);
     },
 
     dispose() {

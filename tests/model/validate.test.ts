@@ -307,45 +307,54 @@ describe("validateSettings", () => {
     expect(trail({ trailMode: "bogus" as never })).toContain("trailMode");
   });
 
-  it("进行策略与同曲局数始终校验，非固定策略必须已保存音乐", () => {
+  it("轮长/轮数/音乐循环正交校验,整曲或列表循环需要音乐", () => {
     const base = defaultPreferences();
     const v = (over: Partial<typeof base>) =>
       paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
     expect(v({})).toEqual([]);
-    expect(v({ playPolicy: "bogus" as never })).toContain("playPolicy");
-    for (const bad of [0, 51, 2.5, Number.NaN])
-      expect(v({ playPolicy: "rounds", playRounds: bad as number, musicId: "library:x" })).toContain("playRounds");
-    expect(v({ playPolicy: "fixed", playRounds: 0 })).toContain("playRounds");
-    expect(v({ playPolicy: "rounds", playRounds: 3, musicId: "" })).toContain("musicId");
-    expect(v({ playPolicy: "endless-single", musicId: "" })).toContain("musicId");
-    expect(v({ playPolicy: "endless-list", musicId: "" })).toContain("musicId");
-    expect(v({ playPolicy: "rounds", playRounds: 50, musicId: "library:x" })).toEqual([]);
+    expect(v({ durationMode: "bogus" as never })).toContain("durationMode");
+    expect(v({ rounds: 0 })).toContain("rounds");
+    expect(v({ rounds: 1000 })).toContain("rounds");
+    expect(v({ rounds: 2.5 })).toContain("rounds");
+    expect(v({ rounds: null })).toEqual([]);
+    expect(v({ rounds: 999 })).toEqual([]);
+    expect(v({ musicRepeat: "bogus" as never })).toContain("musicRepeat");
+    expect(v({ durationMode: "track" })).toContain("musicId");
+    expect(v({ musicRepeat: "list" })).toContain("musicId");
+    expect(v({ durationMode: "track", rounds: 3, musicRepeat: "single", musicId: "library:x" })).toEqual([]);
+    expect(v({ durationMode: "fixed", rounds: null, musicRepeat: "single" })).toEqual([]);
+    expect(v({ durationMode: "fixed", rounds: 3, musicRepeat: "list", musicId: "library:x" })).toEqual([]);
   });
 
-  it("生成位置策略与半径/阈值始终校验", () => {
+  it("脚本引用与参数 JSON 有界校验", () => {
     const base = defaultPreferences();
     const v = (over: Partial<typeof base>) =>
       paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
     expect(v({})).toEqual([]);
-    for (const position of ["uniform", "center", "circle", "x", "y", "distance"] as const) {
-      expect(v({ position, positionRadiusPx: 0, positionThresholdPx: 10000 })).toEqual([]);
+    for (const script of ["uniform.lua", "center.lua", "circle.lua", "x.lua", "y.lua", "distance.lua", null, "my.lua"]) {
+      expect(v({ spawnScript: script })).not.toContain("spawnScript");
     }
-    expect(v({ position: "bogus" as never })).toContain("mode");
-    for (const bad of [-1, 10001, 1.5, Number.NaN]) {
-      expect(v({ positionRadiusPx: bad })).toContain("positionRadiusPx");
-      expect(v({ positionThresholdPx: bad })).toContain("positionThresholdPx");
+    for (const bad of ["", "../x.lua", "a/b.lua", "foo.txt", "Uniform.lua", "CENTER.lua", "a".repeat(129) + ".lua"]) {
+      expect(v({ spawnScript: bad })).toContain("spawnScript");
     }
-    expect(v({ position: "center", positionRadiusPx: null as unknown as number })).toContain("positionRadiusPx");
+    expect(v({ spawnParams: { a: 1, b: [true, null, "x"] } })).toEqual([]);
+    expect(v({ spawnParams: { bad: Number.NaN } })).toContain("spawnParams");
+    expect(v({ spawnParams: { bad: Infinity } })).toContain("spawnParams");
+    expect(v({ spawnParams: { nested: { deep: { more: { x: 1 } } } } })).toEqual([]);
+    let deep: Record<string, unknown> = {};
+    const root = deep;
+    for (let i = 0; i < 10; i++) { deep.next = {}; deep = deep.next as Record<string, unknown>; }
+    expect(v({ spawnParams: root })).toContain("spawnParams");
+    expect(v({ spawnParams: { big: "x".repeat(20000) } })).toContain("spawnParams");
   });
 
-  it("命中音乐反馈策略与增益/时长始终校验", () => {
+  it("短时增强增益/时长始终校验", () => {
     const base = defaultPreferences();
     const v = (over: Partial<typeof base>) =>
       paths(validateSettings(makeSettings({ preferences: { ...base, ...over } })));
     expect(v({})).toEqual([]);
-    expect(v({ echoStrategy: "slice", echoBoostDb: 0, echoBoostMs: 50 })).toEqual([]);
-    expect(v({ echoStrategy: "boost", echoBoostDb: 12, echoBoostMs: 400 })).toEqual([]);
-    expect(v({ echoStrategy: "bogus" as never })).toContain("echoStrategy");
+    expect(v({ echoBoostDb: 0, echoBoostMs: 50 })).toEqual([]);
+    expect(v({ echoBoostDb: 12, echoBoostMs: 400 })).toEqual([]);
     for (const bad of [-1, 13, 1.5, Number.NaN]) {
       expect(v({ echoBoostDb: bad as number })).toContain("echoBoostDb");
       expect(v({ echoBoostMs: bad as number })).toContain("echoBoostMs");
@@ -353,7 +362,8 @@ describe("validateSettings", () => {
     expect(v({ echoBoostMs: 49 })).toContain("echoBoostMs");
     expect(v({ echoBoostMs: 401 })).toContain("echoBoostMs");
     expect(v({ echoBoostDb: 100.5 })).toContain("echoBoostDb");
-    expect(v({ echoStrategy: "slice", echoBoostDb: null as unknown as number })).toContain("echoBoostDb");
+    expect(v({ echoBoostDb: null as unknown as number })).toContain("echoBoostDb");
+    expect(v({ echoBoostMs: null as unknown as number })).toContain("echoBoostMs");
   });
 
   it("空 id 与非法校准被拒绝", () => {

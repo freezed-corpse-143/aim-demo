@@ -8,7 +8,7 @@
 |---|---|
 | 文件 | `%USERPROFILE%\designs\out\fps-training-prototype.figcraft` |
 | 编辑 | FigCraft（GUI 打开，存回原处） |
-| 结构 | 7 个主页面，Settings 原细分 07.1–07.7 七个 1440×900 帧，另有保存/重置反馈与组件页；实现新增「进行」分区后共 8 项（数据与关于顺延第 8） |
+| 结构 | 7 个主页面，Settings 原细分 07.1–07.7 七个 1440×900 帧，另有保存/重置反馈与组件页；当前实现（M23–M25）为 3 个主导航项 + 「更多设置」展开区共 8 个分区，基础区另有「更多基础设置」折叠行 |
 | 版式 | `#F5F5F5` 是 FigCraft 工作区底色，不是页面配色。01–06 主帧：01/02/05/06 白底灰阶，03/04 暗色（训练与暂停遮罩）；07 设置帧为白底 + 蓝色强调 |
 | 仓库副本 | `designs/`（当前为空；同步策略见 §6） |
 
@@ -24,7 +24,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 | 04 | Paused | `#/paused` | `ui/screens/paused.ts` | 冻结画面 + 遮罩 + 继续/重开/调参/退出 |
 | 05 | Result | `#/result` | `ui/screens/result.ts` | 大号准确率、6 项指标、命中分布、对比上局、训练录像卡片（开启录制且成功时）与「下载录像」、三出口 |
 | 06 | Stats | `#/stats` | `ui/screens/stats.ts` | 准确率实线 + 反应虚线、筛选、历史表 |
-| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 输入、准星、背景、靶点、生成策略、音效、进行、数据与关于；侧栏切换、右侧预览、底部恢复默认与保存设置；「数据与关于」含「保存训练历史」「录制训练」「记录鼠标轨迹」开关及录像限制说明；「生成策略」分区 4 的「位置策略」下拉顺序为 默认随机（区域内）/范围随机（中心圆内）/限制 X 坐标变化/限制 Y 坐标变化/限制与上一靶距离/画布中心（固定），按所选策略条件显示生成区域、中心圆半径（`positionRadiusPx`，默认 120）或相邻阈值（`positionThresholdPx`，默认 200）字段，均 0–10000 整数；区域预览显示区域宽高比例与靶点颜色；「进行」管 `playPolicy`、`durationSec`（10–300 s，仅 fixed 显示使用；非 fixed 每轮用当前曲目完整时长）、`playRounds`（1–50，仅 rounds 显示） |
+| 07 | Settings | `#/settings` | `ui/screens/settings.ts` | 主导航只有 3 项：基础 / 配置文件 / 训练脚本；外观、背景与音乐、出靶与靶点、音效、数据与关于收在「更多设置」原生 `<details>` 中，进入次要分区自动展开并在标题显示当前分区。基础只默认显示高频项：训练预设、出靶脚本、轮长/单局时长、靶点半径、灵敏度、准星预设、背景音乐选择、命中反馈音量；轮数/无限轮、音乐循环、原始输入与校准收在「更多基础设置」`<details>`。配置文件为可格式化 v2 JSON 编辑器，与基础表单共用草稿，按字段路径显示错误，支持导入预览（v2 严格校验、旧 v0 自动迁移）、应用、恢复当前/默认、导出；不自动应用或加载外部引用。训练脚本区管理内置六脚本与需明确同意的本地 `.lua`（源码单独保存在本机，不进入导出配置或日志），显示脚本摘要/哈希/运行与初始化错误。音效区保留主音量、音效包、试听与静音，说明 `feedback.boostDb/boostMs` 在配置文件 JSON 中调整。数据与关于保留保存训练历史、录制训练、采样率（关闭/60/120，默认 120）、行为日志 ZIP 导出（留存 50 局、缺失/损坏计数）与清空数据。侧栏切换保留共享草稿；底部显示状态与对应操作（配置分区为恢复当前/应用，其余为恢复默认/保存） |
 | 08 | Calibration | `#/calibration` | `ui/screens/calibration.ts` | 已实装，设计稿待补；指针锁定 + 三次划动 |
 
 ### 2.1 样式归属与改动规则
@@ -40,25 +40,25 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 
 | 组件 | 出现页面 | 代码形态 | 说明 |
 |---|---|---|---|
-| Header（品牌 + 导航） | 全部外壳页（设置除外） | `index.html` `.app-nav` | 唯一全局头部；设置页隐藏它，由 `settings.ts` 输出独立 header（标题 + 返回首页）。配置导入导出在「数据与关于」 |
+| Header（品牌 + 导航） | 全部外壳页（设置除外） | `index.html` `.app-nav` | 唯一全局头部；设置页隐藏它，由 `settings.ts` 输出独立 header（标题 + 返回首页）。全局「导出配置」导出 v2 当前已保存配置；全局「导入配置」读取文件后进入设置「配置文件」分区展示导入预览，不直接应用 |
 | 主按钮 / 次按钮 | Home/Setup/Paused/Result | `.btn`、`.btn--primary` | 每屏最多一个主按钮 |
 | 参数滑杆 | Setup/Settings | `input[type=range]` + `data-training` / `data-field` | 数值显示在轨道右侧；Setup 松手后生效，Settings 随分区草稿保存；球半径/靶点半径范围 2–40 px（直径最小 4 px） |
-| 位置策略输入 | Settings → 生成策略 | `select[data-field=position]` + `input[data-field=positionRadiusPx/positionThresholdPx]` | 标签「位置策略」，六选项顺序与条件字段见 §3.1；数值 0–10000 整数，保存后下一局写入 `spawner.placement` 快照 |
+| 训练脚本与参数 | Settings → 基础/训练脚本/配置文件 | `select[data-field=spawnScript]`、`[data-hook=local-script-file]`、`[data-hook=script-params]` | `spawnScript`：null 内置默认（无 Lua）或内置精确文件名/本地 `.lua` 文件名；`spawnParams` 仅作为有界 JSON 存在，高级参数通过配置文件 `spawn.params` 编辑。本地脚本选择需明确同意，源码单独保存在本机；失败错误显示在训练 HUD、脚本区与结果页 |
 | 训练预览 | Setup | `.preview` + 数据驱动 CSS 变量 | 靶点直径取 `radiusPx × 2`（最小 4 px），虚线框取 `areaWPct / areaHPct`；松手保存后随参数重绘 |
-| 命中音量 | Settings → 音效 | `input[type=range]` + `data-field=hitVolume` | 0–100% 线性缩放，默认 50%，同时作用于音乐回声与命中音；有可听音乐时回声以音乐通道为 0 dB 基准并受 `1 − 可听音乐增益` 削波余量约束（弱片段回声提升受该绝对峰值上限约束），无音乐回退音效包仍比音乐通道低约 9 dB。无音乐或音乐静音/音量为 0 时按主音量播放所选命中音，不压低音乐；为 0 时提示「命中音已静音」 |
-| 音量与静音归属 | Settings → 音效 / 背景 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 音效分区管主音量、命中音量、全部静音与静音命中音；背景分区管音乐音量（`preferences.musicVolume`）与静音背景音乐；两区「恢复默认」只重置本区草稿，互不覆盖 |
-| 回声策略 | Settings → 音效 | `select[data-field=echoStrategy]` + 条件 `input[data-field=echoBoostDb/echoBoostMs]` | 标签「回声策略」，选项顺序：回声切片（重放拍点）`slice`（默认）、短时增强（放大背景音乐）`boost`；仅 `boost` 显示「短时增强增益 (dB)」（0–12 整数，默认 6）与「短时增强时长 (ms)」（50–400 整数，默认 150）。本区「恢复默认」重置为 `slice/6/150`；保存后写入 `preferences`，下一局生效 |
+| 命中反馈音量 | Settings → 基础 | `input[type=range]` + `data-field=hitVolume` | 0–100% 线性控制音乐增强幅度或独立命中音，默认 50%，0 时静音；位于基础「命中反馈音量」 |
+| 音量与静音归属 | Settings → 基础 / 音效 / 背景与音乐 | `data-field=masterVolume` / `hitVolume` / `muted` / `hitMuted` / `musicMuted` | 基础管命中音量；音效管主音量、全部静音与静音命中音；背景与音乐管音乐音量与静音背景音乐；各分区恢复默认只重置本区草稿 |
+| 短时增强 | Settings → 配置文件（JSON `feedback.boostDb/boostMs`） | `feedback.boostDb` / `feedback.boostMs` | 基础与音效分区不再直接放滑杆/输入；音效区说明这两个字段在配置文件 JSON 中调整；详见 §3.2 |
 | 训练录制（设置/结算） | Settings → 数据与关于 / Result | `input[data-field=recordTraining]`、`[data-hook="recording"]`、`[data-action="download-recording"]`、`[data-hook="recording-notice"]` | 默认关闭；成功卡片显示文件名·大小·时长 + 「下载录像」 + 保留提示；失败/空数据/无音轨走 notice；不持久化，仅当前结算页，细节见 §3.3 |
 | 分段芯片 | Setup（时长/难度） | `data-action="duration-*"` / `preset-*` | 单选，激活态反色 |
 | 开关 | Settings（Y 轴/静音等） | `input[type=checkbox]` + `data-field` | 自定义开关外观，随分区草稿保存 |
-| 分区导航 | Settings | `data-section` + `aria-current` | 左侧纵向分区，切换前确认未保存修改 |
+| 分区导航 | Settings | `data-section` + `aria-current` | 主导航三项：基础 / 配置文件 / 训练脚本；其余分区收在原生 `<details>`「更多设置」中，进入次要分区自动展开并显示当前分区；切换分区保留同一共享草稿（离开设置页/返回首页时确认放弃未保存修改） |
 | 数据表 | Home/Stats | Home 最近局 `.result-row`；Stats `.stats-table` | 首行表头，数值右对齐 |
 | 趋势与汇总 | Stats | 内联 SVG + 聚合摘要（真实历史局） | 准确率/平均反应双序列，缺失值留空，7/30 天筛选 |
 | 准星 | Playing | `render/crosshair.ts` | 参数化线条/描边；移动与点击扩散仅影响内线 |
 | 主准星代码导入 | Settings → Playing | `model/valorant-code.ts` + `render/canvas.ts` | 粘贴即预览，按可见范围自动放大并标明倍率；保存后按实际尺寸训练，可切回默认；忽略 ADS/狙击镜 |
 | 命中反馈 | Playing | `render/fx.ts` | ring + × marker；reduced-motion 退化 |
 | 文件导入 | Settings | `.pref-file` + `data-hook=background-music` / `background-image` / `hit-sound-file` / `kill-sequence-files` | 单段命中音或用户自备 Kill 1–5 五段导入；格式/大小/编号错误走页内提示，默认使用盖亚的复仇五段原录音 |
-| 命中反馈 | Playing / Settings → 音效 | `src/audio/music.ts`、音效试听 `data-action=preview-sound` | 可听音乐（普通训练或严格跟拍）时，命中改为立即重放最近已播放的可用拍点起音（最近 2.5 s / 最多 4 候选，前置 4 ms 预卷，最长 120 ms；强拍中选 120 ms RMS 最大、平手取较新，无强拍取最近弱拍；无可用拍点或首拍前回退不超过 100 ms 的实际已播放历史；1 ms 起音、保持至 8 ms、30 ms 指数降至 30%、再指数降至 1%、末尾 8 ms 线性收尾），替代所选音效包且不改变底层音乐；即使回声静音也不改用外部音效包；再次命中先 4 ms 淡出旧回声。本局历史跨暂停/恢复保留，重开或换曲清空。无音乐、音乐静音或音乐音量为 0 回退所选音效包（内置盖亚播放五段原录音，五段顺序不变）；全局或命中静音时停止旧声与回声且后续无声；音乐静音/取消静音实时切换回声与音效包。设置页试听仍只预览所选音效样本 |
+| 命中反馈 | Playing / Settings → 音效 | `src/audio/music.ts`、`data-action=preview-sound` | 可听音乐时只做短时增强；无音乐或音乐静音时播放命中音，试听只预览音效包 |
 | 音频状态提示 | Playing/Settings | `data-hud=audio` + `aria-live` | 未解锁、静音、命中音量 0 或不支持时说明原因；解锁后更新 |
 | 校准区 | Calibration | `[data-hook=cal-pad]`、`data-hud=cal-*`、`data-action=cal-swipe` / `cal-reset` / `cal-save` / `cal-cancel` | 指针锁定、水平划动、空格结束单次；三次取均值，可重测、保存或取消 |
 | 目标球 | Playing | `render/canvas.ts` | 圆 + 半径由 `TargetSpec` 决定 |
@@ -98,30 +98,34 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 
 界面只发出操作意图；保存顺序、错误恢复和旧曲迁移见 [接入设计 §2](../architecture/music-integration.md)。
 
-### 3.1 设置 · 生成策略（位置策略，2026-12-14 接入）
+### 3.1 设置 · 出靶与靶点（旧位置策略已迁移，2026-12-16）
 
-「生成策略」分区（索引 4）保留生成模式、时序、存活策略、音乐节奏预览与出靶规则提示，并新增位置策略：
+M25 起独立「位置策略」下拉与半径/阈值输入已从界面移除，旧配置迁移为 `spawnScript`/`spawnParams`（见 §3.5）。当前「更多设置 → 出靶与靶点」保留传统生成模式、时序、存活策略、区域与节奏预览，并在选择脚本时提示脚本接管出靶；无脚本时位置由内置默认 JS 生成器处理。以下为迁移前原型记录：
 
 - 字段标签为「位置策略」（`data-field=position`），选项顺序固定：默认随机（区域内）`uniform`、范围随机（中心圆内）`circle`、限制 X 坐标变化 `x`、限制 Y 坐标变化 `y`、限制与上一靶距离 `distance`、画布中心（固定）`center`。原「生成位置」标签与旧两项文案已替换，`center` 语义不变。
 - 条件字段：`center` 隐藏生成区域；其余策略显示生成区域宽/高（20–100% 整数百分比）。`circle` 显示「中心圆半径 (px)」，`x`/`y` 显示「相邻 X/Y 坐标最大变化 (px)」，`distance` 显示「相邻靶最大距离 (px)」；数值均为 0–10000 整数，输入框空值或越界不写入草稿。
 - 提示区：`circle` 补充说明「中心圆在生成区域中心，半径按 CSS px 计；超过区域半宽或半高时自动收窄，点始终落在生成区域内」；`x`/`y`/`distance` 补充说明「相邻限制按生成顺序与上一靶比较（即使上一靶已命中、过期或被替换）；每局开始或重开后的首靶不受限制，阈值 0 表示对应坐标或位置不变」。
 - 恢复默认只重置本分区草稿为 `position=uniform`、`positionRadiusPx=120`、`positionThresholdPx=200`，保存后写入 `aim:v0:settings` 的 `preferences`；其他分区草稿不受影响。训练中修改设置于下一局生效，本局使用 `Round.spawner.placement` 快照。
 
-### 3.2 设置 · 音效（回声策略，2026-12-15）
+### 3.2 设置 · 音效（自动路由，M23 后字段归属调整）
 
-「音效」分区（索引 5）在主音量、命中音量之后新增：
+「更多设置 → 音效」保留主音量、命中音包选择/导入、试听、命中静音与全部静音；命中音量移至「基础」的「命中反馈音量」。`feedback.boostDb`/`feedback.boostMs` 不再有基础/音效控件，说明文字明确在「配置文件」JSON 中调整；有音乐时自动短时增强，无音乐时使用所选命中音。恢复默认只重置本区负责字段（主音量、静音、命中音包）。
 
-- 分区副标题：「播放背景音乐时，命中会触发所选音乐反馈（回声切片或短时增强）。没有配乐或音乐静音时，使用所选命中音。」同时覆盖 `slice` 与 `boost` 两种策略。
-- 字段标签「回声策略」（`data-field=echoStrategy`），两个选项按固定顺序：回声切片（重放拍点）`slice`、短时增强（放大背景音乐）`boost`。默认 `slice` 时隐藏短时增强字段，旧保存配置缺字段按默认补齐。
-- 选择 `boost` 时显示条件字段：短时增强增益 (dB)（`data-field=echoBoostDb`，0–12 整数，默认 6）与短时增强时长 (ms)（`data-field=echoBoostMs`，50–400 整数，默认 150）；输入框空值或越界不写入草稿。切回 `slice` 隐藏字段但保留已填草稿值，仍随本分区保存。
-- 提示区说明：回声切片从最近可用拍点中选起音，弱音会适当增强；短时增强在命中瞬间放大一段背景音乐后恢复原音量，受削波余量限制；命中音量同时控制回声强度与短时增强幅度，命中音静音或命中音量为 0 时两者均不生效。
-- 恢复默认只重置本分区草稿（含 `echoStrategy=slice`、`echoBoostDb=6`、`echoBoostMs=150`），保存后写入 `aim:v0:settings` 的 `preferences`；其他分区草稿不受影响。训练中修改设置于下一局生效。
+当前 M23–M25 布局（2026-12-16 已接入）：主导航为基础 / 配置文件 / 训练脚本；其余 5 区收在「更多设置」。基础高频项 + 「更多基础设置」折叠区；JSON 与表单编辑同一共享草稿，支持格式化、恢复当前/默认、导入预览、导出、应用与字段路径错误；脚本仅选择、同意本地文件与查看错误，不内置 IDE。见[训练核心契约](../architecture/training-core.md)。
 
-### 3.3 设置 · 数据与关于与结算页训练录像（2026-12-15）
+### 3.5 设置 · 配置文件 v2 与训练脚本（2026-12-16）
 
-**设置 → 数据与关于（分区 7）**：
+- 「配置文件」分区：`textarea[data-hook=config-json]` 与基础表单共用 `SettingsDraft`；支持字段路径错误列表 `[data-hook=config-errors]`，操作 `config-format` / `config-restore-default` / `config-import-pick` + `[data-hook=config-import-file]` / `config-export-draft`，底部 `config-revert` / `config-apply`。导入 v2 严格校验或旧 v0 `settings/training` 迁移预览，均不立即写入；应用才校验资源并提交草稿差异。v2 在必填结构外接受并导出可选文档字段 `training.preset/areaW/areaH/refreshDelayMs`、`spawn.mode/intervalMs/beatStep/leadMs/aliveMode`，用于完整往返实际训练行为。
+- 「训练脚本」分区：显示当前脚本、内置六脚本说明与本地源码记录摘要（名称/字节/SHA-256 短显示/同意时间），`script-pick-local` 触发 `[data-hook=local-script-file]`，选择后以明确确认收集同意并单独保存到 `aim:v0:local-script`；`script-remove-local` 移除。错误来自脚本初始化/运行并在训练 HUD、本区与结果页显示。脚本参数快照只读展示，编辑在配置文件 `spawn.params`。
+- 基础「出靶脚本」下拉选项来自内置精确文件名与已保存本地脚本；配置导入引用本地脚本时不会自动运行，应用/保存前校验记录存在且需确认。内置默认 null 不加载 Lua 运行时；修改脚本后的保存会写入 `Preferences.spawnScript/spawnParams`。
 
-- 在「保存训练历史」与「记录鼠标轨迹」之间新增「录制训练」开关（`data-field=recordTraining`，默认关闭）；随本分区草稿保存/恢复默认，保存按钮文案为「保存设置」，成功后底部提示「设置已保存，当前分区已生效」。保存写入 `aim:v0:settings` 的 `preferences.recordTraining`，下一局生效。
+### 3.3 设置 · 数据与关于与结算页训练录像（2026-12-15，导航后归「更多设置」）
+
+**更多设置 → 数据与关于**：
+
+- 「录制训练」开关（`data-field=recordTraining`，默认关闭）随共享草稿保存/恢复默认；保存按钮为「保存设置」，成功后底部提示保存结果，写入 `aim:v0:settings` 的 `preferences.recordTraining`，下一局生效。
+- 「记录鼠标轨迹」为单一标签的 `select[data-field=logSampleHz]`（关闭/60 Hz/120 Hz，新默认 120；旧显式值保留），不重复渲染标签。「导出行为日志（.aimlog ZIP）」按钮 `data-action="export-logs"` 仅在点击时汇总当前全部历史，预览区固定说明「行为日志最多保留最近 50 局；缺失或损坏的日志不会导出」，导出后在状态区与预览显示有效导出数（V1/V2）、缺失数、损坏数与范围；文件为 `manifest.json` + 每局有效 `.aimlog` 的 ZIP，缺失（未记录/超留存/读取失败）与损坏（校验失败/roundId 不一致）跳过并计数。
+- 采样说明：每次渲染最多采一个点，跨过的槽计入 `droppedSamples`，不补重复点；静止时位置允许重复。
 - 「关于 Aim Demo」说明区补充录像限制：录制画面与声音，不含页面顶部计数 HUD；每次训练最长 5 分钟，仅保存在本机；录像仅保留在当前结算页，刷新、开始下一局或退出后不保留，需在结算页手动点击「下载录像」保存。
 
 **Result 训练录像卡片**：
@@ -132,7 +136,7 @@ FigCraft MCP 的写根固定为 `%USERPROFILE%\designs\out`，无法直接写仓
 
 ### 3.4 设置 · 背景音乐 M4A 导入（2026-12-16）
 
-- 两处音乐文件输入（「设置 → 背景」的「导入本地音乐」与「设置 → 背景 / 本机音乐库」的导入入口）`accept` 均含 `.m4a`：背景面板为 `.mp3,.wav,.ogg,.m4a`，曲库面板为 `.mp3,.ogg,.wav,.m4a`；库路径下方提示「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」。
+- 两处音乐文件输入（「更多设置 → 背景与音乐」的「导入本地音乐」与曲库面板导入入口）`accept` 均含 `.m4a`：背景面板为 `.mp3,.wav,.ogg,.m4a`，曲库面板为 `.mp3,.ogg,.wav,.m4a`；库路径下方提示「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」。
 - 上传并分析完成后，曲库行显示 `<时长> / M4A`（已分析则追加 `· 已缓存拍谱`）与 `可跟拍` / `仅背景` / `待分析` 状态，当前卡片显示 `约 X BPM · N 个鼓点`（无可靠鼓点时为「未检测到可靠鼓点，仅作背景音乐」）。
 - 非法文件类型页内提示「请选择 MP3、WAV、OGG 或 M4A 音乐」；服务端拒绝时按错误码提示「仅支持 MP3、WAV、OGG 或 M4A 音乐」或「音乐文件或参数无效」。M4A 仅接受单一 AAC 音轨（真实视频流、多音轨、非 AAC 拒绝）。
 - 导入完成但尚未保存的曲目在曲库列表中显示为禁用行「<曲名> · <时长> / 待保存 · 保存后入库」，状态为「可跟拍 / 仅背景」，右标「待保存」，`全部曲目` 计数含该行，且不显示「本机音乐库还是空的」；重选或重导已保存且当前生效的同一首不显示待保存、不拦截离开。

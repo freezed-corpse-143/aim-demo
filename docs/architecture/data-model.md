@@ -43,12 +43,12 @@ interface Settings {
   voicePackId: string | null; // → VoicePack（§5），null = 关闭
   audio: {
     masterVolume: number;   // 0 – 1
-    hitVolume: number;      // 0 – 1，命中音量（界面 0–100% 线性缩放）；回声与回退音效包上限不同，见运行时模型 §6
+    hitVolume: number;      // 0 – 1，命中音量（界面 0–100% 线性缩放）；短时增强与命中音效包采用不同增益规则，见运行时模型 §6
     muted: boolean;         // 总静音
     hitMuted: boolean;      // 只关命中音
     musicMuted: boolean;    // 只关背景音乐
   };
-  logSampleHz: 0 | 60 | 120;        // 0 = 不记录；设备实测 ~144 Hz 上限
+  logSampleHz: 0 | 60 | 120;        // 0 = 不记录；新默认 120，旧显式 0/60/120 保留
 }
 
 interface RoundParams {
@@ -73,6 +73,7 @@ interface Hit {
 interface Round {
   id: string;            // `${epochMs}-${4位随机base36}`，例 "1765475400000-1a2b"
   schemaVersion: 1;
+  runId?: string;        // 连续训练共享运行标识；旧记录缺失
   mode: Mode;
   startedAt: string;     // 实际开局墙钟：倒计时结束进入 playing 的首帧；暂停/恢复不变，重开本局重取
   durationMs: number;    // 实际测得单局时长；非 fixed 音乐策略的轮次目标为精确整曲时长（可与 params 取整秒不同）
@@ -85,7 +86,7 @@ interface Round {
   spawner: SpawnerConfig; // 内嵌快照，不引用可变预设
   hitSoundPackId: string;
   hitFxId: string;
-  logId: string | null;  // IndexedDB.logs 的键；null = 未采样或写入失败
+  logId: string | null;  // IndexedDB.logs 的键；null = 关闭采样、写入失败或旧局无日志
   clicks: number;        // 总点击数（含空枪）
   misses?: number | null;// 到期漏球；旧局缺失时可能无法还原，null = 未知
   hits: Hit[];           // 按时间顺序
@@ -143,13 +144,14 @@ interface Meta {
 | `aim:v0:hitsounds` | 旧版 `HitSoundPack[]`，只读兼容 |
 | `aim:v0:hitsounds:<id>` | `{ order: number, value: HitSoundPack }`（素材本体在 IndexedDB `assets`，元数据不单独存） |
 | `aim:v0:voicepacks` | `VoicePack[]`（预留，未实装） |
+| `aim:v0:local-script` | `LocalScriptRecord`（schemaVersion=1/name/source/bytes/hash/consentedAt）；需用户明确同意，不进入导出配置或日志 |
 
 `IndexedDB`（二进制，见 [`runtime-model.md`](runtime-model.md)）：
 
 | store | 键 | 值 |
 |---|---|---|
 | `assets` | `assetId` | `Blob`（wav/mp3/ogg、准星精灵） |
-| `logs` | `roundId` | `ArrayBuffer`（SoA 采样列 + 事件），保留最近 50 局 |
+| `logs` | `roundId` | `ArrayBuffer`（RoundLog V2，列连续小端；V1 只读兼容），保留最近 50 局 |
 
 理由：≤ 200 局 × ~3 KB ≈ 600 KB，远小于 5 MB 配额；同步读写，无异步状态机。
 
@@ -171,13 +173,13 @@ interface Meta {
 
 移动轨迹也属于 `preferences`：`trail` 为开关，`trailMode` 为 `hit | length | time`（每次命中重起笔 / 固定累计路径 / 固定局内时长），`trailLengthPx` 为 1–10000 整数，`trailLengthMs` 为 50–5000 整数；两项始终校验，未启用的策略也不能保存非法值。
 
-进行策略也属于 `preferences`：`playPolicy` 为 `fixed | rounds | endless-single | endless-list`，默认 `fixed`；`playRounds` 为 1–50 整数，默认 3（仅 `rounds` 使用）。`durationSec` 仍属训练参数，为 10–300 整数，默认 60，仅 `fixed` 使用/显示；非 `fixed` 策略隐藏并忽略它，按当前曲目完整时长开局（`Round.durationMs` 精确 ms，`params.durationSec` 向上取整 1–900 秒，`validateRound` 接受 1–900，`migrateParams` 保留旧值；无尽列表每首用自身时长）。保存时非 `fixed` 策略要求已保存背景音乐 `musicId` 非空；`endless-list` 还要求本机曲库非空。
+进行条件与音乐循环也属于 `preferences`，互相独立：`durationMode` 为 `fixed`（使用 `training.durationSec` 10–300 秒，默认 60）或 `track`（使用当前曲目完整时长，`Round.durationMs` 精确 ms、`Round.params.durationSec = ceil(ms/1000)` 1–900，`validateRound` 接受 1–900）；`rounds` 为 1–999 正整数或 `null`（手动退出）；`musicRepeat` 为 `single` 或 `list`（列表逐轮切换）。旧 `playPolicy/playRounds` 在读取/导入时迁移：`fixed→fixed/1/single`、`rounds→track/playRounds/single`、`endless-single→track/null/single`、`endless-list→track/null/list`，不覆盖已设值。`track` 或 `list` 要求已保存音乐 `musicId` 非空；`fixed + null + single` 可在无音乐时无限训练。
 
-位置策略也属于 `preferences`：`position` 为 `uniform | center | circle | x | y | distance`（默认 `uniform`）；`positionRadiusPx` 为 0–10000 整数，默认 120；`positionThresholdPx` 为 0–10000 整数，默认 200；两项始终校验并随 `withFieldDefaults` 补默认值、由配置校验拒绝越界/非整数。`SpawnerConfig.placement` 快照：`strategy` 扩展为 `uniform | sequence | script | center | circle | x | y | distance`（迁移默认 `uniform`）；可选 `circleRadiusPx`/`maxDeltaXPx`/`maxDeltaYPx`/`maxDistancePx` 均为 0–10000 数值，`validateSpawner` 按策略要求对应字段必填（`circle→circleRadiusPx`、`x→maxDeltaXPx`、`y→maxDeltaYPx`、`distance→maxDistancePx`）；会话组装时由 `preferences` 写入对应字段，旧/缺省值在生成端按 0 处理。
+脚本字段也属于 `preferences`：`spawnScript: string | null`（`null`=内置默认无 Lua；内置精确文件名 `uniform.lua`/`center.lua`/`circle.lua`/`x.lua`/`y.lua`/`distance.lua`，或本地 `.lua` 文件名，本地名不得与内置同名/大小写冲突）与 `spawnParams: Record<string, unknown>`（纯 JSON，最大 16 KiB、深度 8、节点 4096）。旧 `position/positionRadiusPx/positionThresholdPx` 迁移：`uniform` 保持 `spawnScript:null`；`center/circle/x/y/distance` 映射到 `*.lua` 并把 `positionRadiusPx`/`positionThresholdPx` 移入 `spawnParams.radiusPx`/`thresholdPx`。旧 `SpawnerConfig.placement` 字段仍保留用于回退与历史快照。用户本地脚本源码单独保存在 `aim:v0:local-script`（`LocalScriptRecord`：`name, source, bytes, hash, consentedAt`），需明确同意，不进入导出配置、日志或设置对象。
 
-录制训练开关也属于 `preferences`：`recordTraining: boolean`，默认 `false`；由设置页「数据与关于」分区（索引 7）的草稿、保存与恢复默认单独拥有，与其他分区互不覆盖。`defaultPreferences()` 与偏好迁移/`withFieldDefaults` 对缺失字段补 `false`，`validateSettings` 按布尔校验并拒绝非布尔值。它不改变任何 `Round` 字段；录像 Blob 的临时性见 §3。
+录制训练开关也属于 `preferences`：`recordTraining: boolean`，默认 `false`；由「更多设置 → 数据与关于」的草稿、保存与恢复默认单独拥有，与其他分区互不覆盖。`defaultPreferences()` 与偏好迁移对缺失字段补 `false`，`validateSettings` 拒绝非布尔值。它不改变任何 `Round` 字段；录像 Blob 的临时性见 §3。
 
-命中音乐反馈策略也属于 `preferences`：`echoStrategy` 为 `slice | boost`（默认 `slice` 回声切片，重放最近拍点；`boost` 短时增强，命中瞬间放大背景音乐一段后恢复），`echoBoostDb` 为 0–12 整数（默认 6，请求增益 dB），`echoBoostMs` 为 50–400 整数（默认 150，总时长 ms）。三项缺失时由默认值补齐（迁移/配置读取）；`echoBoostDb`/`echoBoostMs` 即使策略为 `slice` 也始终校验。三项归设置页「音效」分区（索引 5）草稿与保存/恢复默认所有，与「背景」等其他分区互不覆盖；训练使用开局前保存的值快照，本局不改写。
+`preferences.echoBoostDb`（0–12 整数，默认 6）与 `echoBoostMs`（50–400 整数，默认 150）保留 v0 存储键名；基础界面不再直接显示这两项，在配置文件 JSON 的 `feedback.boostDb/boostMs` 调整。读入历史设置或导入配置时移除废弃的 `echoStrategy`，不丢已有参数；不改写旧日志。配置文件 v2 结构与可选行为字段（`training.preset/areaW/areaH/refreshDelayMs`、`spawn.mode/intervalMs/beatStep/leadMs/aliveMode`）见[训练核心 §2](training-core.md)及 requirements §4；导入预览不落库，应用时只提交草稿相对创建时改过的字段。
 
 | 数据 | 归属与最小字段 | 约束 |
 |---|---|---|
@@ -195,32 +197,14 @@ interface Meta {
 
 ### 3.2 命中音诊断字段（`RoundLog.events[hit].meta`）
 
-命中事件 `meta` 是自由键值对象，随既有 [行为日志](runtime-model.md#8-playing-行为日志模型) 的 JSON 头编码/解码往返；**不新增 `Round` 字段、日志列或 schema 字段**。`attachHitDiagnostics`（`src/audio/hit-gain.ts`）把混音/上下文快照附到全部命中音路由（echo / boost / pack / click / silent），原字段优先保留；回声成功与回声静音字段由 `TrainingMusic.playHitEcho` 写入，短时增强字段由 `TrainingMusic.playHitBoost` 写入。字段含义与归因判读见 [运行时模型 §6](runtime-model.md#命中诊断与归因2026-12-15)。
+`attachHitDiagnostics` 把混音和上下文快照附到命中事件 `meta`，随日志 JSON 往返。旧 `audio:"echo"`、片段能量、选拍与时间字段只读兼容，不再采集。
 
 | 字段 | 单位 / 类型 | 写入方 | 含义 |
 |---|---|---|---|
-| `audio` | `echo \| boost \| pack \| click \| silent` | 路由 | 本次实际命中的音源路径（`boost` 仅 `echoStrategy=boost` 且音乐通道可听时） |
-| `gain` | 线性增益 | 路由 | 实际调度增益/目标：回声为 `peakGain`，短时增强为音乐通道目标增益 `target`（≤0.98 且 ≥基准），pack/click 为最终增益，silent 为 0 |
-| `reason` | 字符串 | 路由/回声/调用方 | 仅 `audio: "silent"`：回声路径 `no-buffer` / `suspended` / `no-source` / `muted` / `gain` / `no-history` / `silent` / `start-failed`，短时增强路径 `no-buffer` / `suspended` / `no-source` / `muted` / `gain`（增益倍数 ≤1 或时长无效时由调用方/播放器判 silent），包/总线/调用方 `unavailable` / `blocked` / `muted` / `failed` 等 |
-| `echoBase` | 线性增益 | 回声 | 回声路径传入的绝对增益上限 `echoHitGain`；仅有限值时写入，silent 保留 |
-| `boost` | 倍数 | 回声 / 短时增强 | 回声：`gain / echoBase`（弱片段最多 4 倍，并受 `echoBase / peak` 限制）；短时增强：实际生效倍数 `target / 基准增益`（受 0.98 上限与请求倍数约束，保留 2 位小数） |
-| `boostDb` | dB | 短时增强 | 请求增益设置值（0–12）；仅 `audio = "boost"` 写入 |
-| `boostClipped` | 0 \| 1 | 短时增强 | 请求目标超过音乐通道上限 0.98 被截断时为 1，否则 0；仅 `audio = "boost"` 写入 |
-| `peak` | 线性幅度 | 回声 | 选中片段（多声道合并）采样峰值；候选跳过阈值 0.004，弱/强分界 0.25 |
-| `rms` | 线性幅度 | 回声 | 选中片段 120 ms 窗口 RMS；强拍按此值最大选取 |
-| `outputPeakEstimate` | 线性幅度 | 回声 | `peak × gain` 估计输出峰值 |
-| `offsetMs` | ms | 回声 | 片段在曲目缓冲内起点，含 4 ms 预卷，跨循环按曲长取模 |
-| `durationMs` | ms | 回声 / 短时增强 | 回声：实际片段时长（≤120 ms，受已播放历史限制）；短时增强：请求总时长（50–400 ms） |
-| `beatMs` | ms | 回声 | 原曲拍点时间戳；仅历史拍点候选带，回退片段不写 |
-| `chosenType` | `strong \| weak \| fallback` | 回声 | 选中片段的来源：强拍 / 弱拍 / 无拍点回退 |
-| `candidateCount` | 整数 | 回声 | 评估的完整历史拍点候选数（≤4；含被静音阈值跳过的） |
-| `playheadMs` | ms | 回声 | 命中瞬间本局播放位置（`(currentTime − started) × 1000`） |
-| `playedStartMs` | ms | 回声 | 本局播放历史起点（最近一次新局/回跳） |
-| `chosenOccurrenceMs` | ms | 回声 | 选中拍点在本局循环时间轴上的发生时间；回退时为片段起点 |
-| `chosenAgeMs` | ms | 回声 | `playheadMs − chosenOccurrenceMs`（拍点已播放多久） |
-| `analysisBpm` | BPM | 回声 | 当前拍谱分析 BPM；无分析为 0 |
-| `beatCount` | 整数 | 回声 | 本曲 `beatsMs` 拍点总数 |
-| `beatCached` | 0 \| 1 | 回声 | 拍谱是否来自已缓存拍谱（1）或本次分析（0） |
+| `audio` | `boost` / `pack` / `click` / `silent` | 路由 | 增强、音效包、合成音或静音 |
+| `gain` / `reason` | 线性增益 / 字符串 | 路由 | 实际目标增益；静音记录原因 |
+| `boost` / `boostDb` | 倍数 / dB | 增强 | 实际倍数（两位小数）与请求分贝 |
+| `durationMs` / `boostClipped` | ms / 0 或 1 | 增强 | 包络总时长与是否触及增益保护 |
 | `syncDriftMs` | ms | 上下文 | 保持音源时 `((currentTime − started) × 1000 − elapsedMs)`；重启/换局/清理为 0 |
 | `syncRestarts` | 整数 | 上下文 | 本局音源启动/重对齐次数；新局、回跳或清理归零 |
 | `musicGain` | 线性增益 | 路由 | 命中瞬间音乐通道实际增益 `channelGain`（无源或上下文非 running 为 0） |
@@ -232,7 +216,19 @@ interface Meta {
 | `hasSource` | 0 \| 1 | 上下文 | 命中瞬间音乐音源是否存在 |
 | `packId` / `sampleIndex` | 字符串 / 整数 | 路由 | 仅 pack/click：音效包 id 与 0 起始样本序号（click 的 `sampleIndex` 为 0） |
 
-舍入与缺省：`peak` / `rms` / `outputPeakEstimate` 保留 6 位有效数字；`playheadMs` / `playedStartMs` / `chosenOccurrenceMs` / `chosenAgeMs` / `syncDriftMs` 保留 1 位小数；`boost`、`baseLatencyMs` / `outputLatencyMs` 保留 2 位小数；`gain` / `echoBase` / `offsetMs` / `durationMs` / `boostDb` / `beatMs` / 音量等保持原始数值。`boostClipped` 仅短时增强成功时写入；短时增强静音只含 `audio/gain/reason` 及全路由诊断。`HitContextDiagnostics` 的可选字段缺失时不写入；当前 `TrainingMusic.contextDiagnostics` 始终提供 `syncDriftMs` / `syncRestarts`（无上下文或未同步时为 0），因此正常命中日志两项都存在；`hasSource` / `contextState` 仍区分无音乐上下文。旧日志缺字段不补算、不推断。
+舍入与缺省：`boost`、`baseLatencyMs` / `outputLatencyMs` 保留 2 位小数；`syncDriftMs` 保留 1 位小数；`gain` / `boostDb` / `durationMs` / 音量与各诊断字段保持原始数值。`boostClipped` 仅短时增强成功时写入；短时增强静音只含 `audio/gain/reason` 及全路由诊断。`HitContextDiagnostics` 的可选字段缺失时不写入；当前 `TrainingMusic.contextDiagnostics` 始终提供 `syncDriftMs` / `syncRestarts`（无上下文或未同步时为 0），因此正常命中日志两项都存在；`hasSource` / `contextState` 仍区分无音乐上下文。历史日志里的回声字段只读兼容，缺字段不补算、不推断。
+
+### 3.3 行为日志 V2 与导出（`.aimlog`）
+
+`IndexedDB.logs` 与导出 `.aimlog` 共用同一编码，完整位布局与列定义见[训练核心 §4](training-core.md)；以下为应用侧落地约束：
+
+- **文件**：`AIML` + `u16` 版本 2 + `u32` UTF-8 JSON 头长；头、准星列、靶点列、事件依次连续，小端无填充。准星列按列连续（`tUs:u32[n]`、`x:f32[n]`、`y:f32[n]`、`flags:u8[n]`，13 B/点）；靶点列按列连续（`targetId/spawnUs/endUs:u32[m]`、`x/y/radiusPx:f32[m]`、`specId:u16[m]`、`endReason:u8[m]`，27 B/行）。事件为 UTF-8 JSON 数组，字节数写 `header.eventBytes`。
+- **头字段**：`schemaVersion, roundId, runId, durationUs, sampleHz, inputHz, canvas:{width,height,dpr}, coordinate:"normalized-top-left", timeUnit:"us", seed, scriptId, scriptHash, config, specs, sampleCount, targetCount, eventBytes, droppedSamples`。`runId` 在连续训练各轮共享并同步写入 `Round.runId`；`scriptId/scriptHash` 无脚本/内置默认训练为 `null`，可选 Lua 脚本记录脚本 id 与源码 SHA-256，不含源码。
+- **有效配置快照**：`config` 中 `settings` 为白名单导出（排除未知历史键、路径、令牌、素材字节与脚本源码），连同 `training/spawner/durationMs/countdownMs/rhythm` 在开局冻结；可选 `scriptParams` 记录脚本参数纯 JSON 快照，不写源码。`specs` 为 `spawner.targets` 快照，靶点行的 `specId` 为其 0 基索引。
+- **时间与采样**：数值单位为微秒，来自 120 Hz 固定步长逻辑时钟换算，不是墙钟/设备精度；暂停不推进。每次渲染最多采一个点，按 `1000/sampleHz` 网格计槽；同帧跨过的多余槽累加 `droppedSamples`，不补重复点。静止时位置重复合法，解码按时间与边界校验而非按位置去重。新默认采样 120 Hz，旧显式 0/60/120 保留，0 表示关闭日志（不采集）。
+- **靶点与事件**：全部靶点各一行，ID 从 1 单调递增（u32，不取模），`endReason` 1 命中 / 2 到期 / 3 数量替换 / 4 结束截断；自然到期时间不晚于单轮结束记 2（同时刻算到期），仍在场记 4 且不计到期漏球。事件用 `tUs`，点击含 `x,y,targetId,hit`（空点 `targetId:null`），命中另记 `rtUs/meta`；相同时间保持发生顺序。
+- **解码与兼容**：解析前核对版本、长度、列计数、时间非递减、靶点 ID 引用、有限数及边界，拒绝截断、尾随垃圾与未知版本。V1 旧格式仍按原布局只读解码（7 个连续列、ms/量化像素/字符串靶点 ID），不补造靶点、精度或时间；旧 `hit.meta` 原样保留往返。
+- **导出**：仅用户点击设置页「数据与关于」的导出按钮时读取当前全部历史，逐局校验并打包 ZIP：`manifest.json`（范围、留存上限、各局状态与版本）加每局有效 `.aimlog`（旧 V1 保持原格式）。未记录/超过 50 局留存上限/读取失败计缺失，校验失败或 `roundId` 不一致计损坏并跳过；导出结果在页面状态区明示导出数、缺失数、损坏数与范围。不自动上传。
 
 ## 4. 派生值（不落库）
 
@@ -246,6 +242,7 @@ interface Meta {
 | 平均反应 | `mean(hits[].rt)`，0 样本 → `null` |
 | 最快 / 最慢 | `min/max(hits[].rt)`，0 样本 → `null` |
 | P90 反应 | 排序后第 `ceil(0.9·n)-1` 个 |
+| 行为轨迹 | 读取日志时计算；V2 用归一化坐标按 `canvas.width/height` 还原 CSS px，按靶点行 `spawnUs/endUs` 取采样时在场目标；V1 继续读量化像素列 |
 | 命中热图 | 直接使用 `hits[].x/y`，按 `canvas` 宽高比渲染 |
 | 每局点击率 | `clicks / (durationMs/1000)` |
 

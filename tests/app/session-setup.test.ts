@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildSessionSetup, type SessionSetupInput } from "../../src/app/session-setup";
 import { ANALYZER_VERSION } from "../../src/model/music-library";
 import type { Preferences } from "../../src/model/types";
-import { defaultPreferences, defaultTraining } from "../../src/store/migrations";
+import { defaultPreferences, defaultSettings, defaultTraining } from "../../src/store/migrations";
 
 const TRACK = "a".repeat(64);
 
@@ -10,6 +10,8 @@ function input(over: Partial<SessionSetupInput> = {}, prefs: Partial<Preferences
   return {
     training: defaultTraining(),
     preferences: { ...defaultPreferences(), ...prefs },
+    settings: { ...defaultSettings(), preferences: { ...defaultPreferences(), ...prefs } },
+    runId: "run-setup",
     seed: 42,
     canvas: { w: 1440, h: 900 },
     logSampleHz: 60,
@@ -26,6 +28,7 @@ describe("buildSessionSetup", () => {
     if (!result.ok) return;
     expect(result.config).toMatchObject({
       durationMs: 60_000,
+      runId: "run-setup",
       countdownMs: 3000,
       canvas: { w: 1440, h: 900 },
       seed: 42,
@@ -36,28 +39,93 @@ describe("buildSessionSetup", () => {
     expect(result.config.rhythm).toBeUndefined();
   });
 
-  it("偏好里的生成模式、位置与间隔覆盖生成器快照", () => {
-    const result = buildSessionSetup(input({}, { mode: "interval", intervalMs: 800, position: "center" }));
+  it("偏好里的生成模式与间隔覆盖生成器快照", () => {
+    const result = buildSessionSetup(input({}, { mode: "interval", intervalMs: 800 }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.config.spawner.timing.mode).toBe("interval");
     expect(result.config.spawner.timing.intervalMs).toBe(800);
-    expect(result.config.spawner.placement.strategy).toBe("center");
+    expect(result.config.spawner.placement.strategy).toBe("uniform");
   });
 
-  it("新位置策略把半径/共享阈值写入 placement 快照", () => {
-    const cases: Array<[Partial<Preferences>, Record<string, unknown>]> = [
-      [{ position: "circle", positionRadiusPx: 90 }, { strategy: "circle", circleRadiusPx: 90 }],
-      [{ position: "x", positionThresholdPx: 35 }, { strategy: "x", maxDeltaXPx: 35 }],
-      [{ position: "y", positionThresholdPx: 36 }, { strategy: "y", maxDeltaYPx: 36 }],
-      [{ position: "distance", positionThresholdPx: 37 }, { strategy: "distance", maxDistancePx: 37 }],
-    ];
-    for (const [prefs, expected] of cases) {
-      const result = buildSessionSetup(input({}, prefs));
-      expect(result.ok).toBe(true);
-      if (!result.ok) continue;
-      expect(result.config.spawner.placement).toMatchObject(expected);
+  it("内置脚本参数映射:positionScriptParams + 按模式提供单一 timing 键", () => {
+    const training = { ...defaultTraining(), refreshDelayMs: 240, areaW: 0.5, areaH: 0.4 };
+    const afterHit = buildSessionSetup(input({ training }, { spawnScript: "center.lua" }));
+    expect(afterHit.ok).toBe(true);
+    if (afterHit.ok) {
+      expect(afterHit.config.scriptId).toBe("center.lua");
+      expect(afterHit.config.scriptHash).toBeNull();
+      expect(afterHit.config.scriptParams).toMatchObject({
+        region: { cx: 0.5, cy: 0.5, w: 0.5, h: 0.4 },
+        minDistancePx: 0,
+        radiusPx: 120,
+        thresholdPx: 200,
+        delayMs: 240,
+      });
+      expect(afterHit.config.scriptParams).not.toHaveProperty("intervalMs");
+      expect(afterHit.config.scriptParams).not.toHaveProperty("leadMs");
     }
+    const interval = buildSessionSetup(input({}, { spawnScript: "circle.lua", mode: "interval", intervalMs: 700, spawnParams: { radiusPx: 90, region: { w: 0.6 } } }));
+    expect(interval.ok).toBe(true);
+    if (interval.ok) {
+      expect(interval.config.scriptParams).toMatchObject({
+        radiusPx: 90, intervalMs: 700, region: { cx: 0.5, cy: 0.5, w: 0.6, h: 0.6 },
+      });
+      expect(interval.config.scriptParams).not.toHaveProperty("delayMs");
+      expect(interval.config.scriptParams).not.toHaveProperty("leadMs");
+    }
+    const music = buildSessionSetup(input(
+      { beats: [500], scriptBeats: [480, 960] },
+      { spawnScript: "x.lua", mode: "music", leadMs: 120, musicId: `library:${TRACK}` },
+    ));
+    expect(music.ok).toBe(true);
+    if (music.ok) {
+      expect(music.config.scriptParams).toMatchObject({ leadMs: 120, thresholdPx: 200 });
+      expect(music.config.scriptParams).not.toHaveProperty("delayMs");
+      // 默认 beatStep=2:内置音乐脚本只收到每两拍,保持原 JS 跟拍语义。
+      expect(music.config.scriptBeats).toEqual([480]);
+    }
+  });
+
+  it("本地脚本只接收 spawnParams;非音乐模式仍可获取 scriptBeats;脚本靶点生命周期按原模式保留", () => {
+    const result = buildSessionSetup(input(
+      { scriptBeats: [300, 600] },
+      { spawnScript: "custom.lua", spawnParams: { custom: 1 }, aliveMs: 1500, aliveLimit: 4 },
+    ));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.scriptParams).toEqual({ custom: 1 });
+    expect(result.config.scriptBeats).toEqual([300, 600]);
+    expect(result.config.spawner.timing.maxAlive).toBe(4);
+    // afterHit 旧行为无到期;不能因默认 aliveMode/time 强制 1500ms。
+    expect(result.config.spawner.targets[0]).toMatchObject({ lifetimeMs: null, countsAsMiss: false });
+    expect(result.config.rhythm).toBeUndefined();
+
+    const timed = buildSessionSetup(input(
+      { beats: [1000] },
+      { spawnScript: "center.lua", mode: "music", aliveMode: "time", aliveMs: 1500, aliveLimit: 4, musicId: `library:${TRACK}` },
+    ));
+    expect(timed.ok).toBe(true);
+    if (timed.ok) {
+      expect(timed.config.scriptParams).toMatchObject({ leadMs: 250 });
+      expect(timed.config.spawner.targets[0]).toMatchObject({ lifetimeMs: 1500, countsAsMiss: true });
+      expect(timed.config.spawner.timing.maxAlive).toBe(4);
+      expect(timed.config.rhythm).toBeDefined();
+    }
+    const sticky = buildSessionSetup(input(
+      { beats: [1000] },
+      { spawnScript: "center.lua", mode: "music", aliveMode: "sticky", aliveMs: 1500, aliveLimit: 4, musicId: `library:${TRACK}` },
+    ));
+    expect(sticky.ok && sticky.config.spawner.targets[0]).toMatchObject({ lifetimeMs: null, countsAsMiss: false });
+    const ordinary = buildSessionSetup(input());
+    expect(ordinary.ok && ordinary.config.spawner.timing.maxAlive).toBe(1);
+    expect(ordinary.ok && ordinary.config.spawner.targets[0]?.lifetimeMs).toBeNull();
+    // 普通脚本(非音乐模式)即使有拍点也不写 rhythm 快照。
+    const scriptOrdinary = buildSessionSetup(input(
+      { beats: [1000], scriptBeats: [500] },
+      { spawnScript: "center.lua", mode: "afterHit", musicId: `library:${TRACK}` },
+    ));
+    expect(scriptOrdinary.ok && scriptOrdinary.config.rhythm).toBeUndefined();
   });
 
   it("可覆盖本局精确时长，params 保留传入的训练参数", () => {
@@ -83,6 +151,10 @@ describe("buildSessionSetup", () => {
       displayName: "轮换曲",
       analyzerVersion: ANALYZER_VERSION,
     });
+    expect(result.config.settings.preferences).toMatchObject({
+      musicId: `library:${rotated}`,
+      musicName: "轮换曲",
+    });
   });
 
   it("音乐模式写入鼓点、lead、存活策略与节奏快照", () => {
@@ -104,12 +176,14 @@ describe("buildSessionSetup", () => {
     expect(result.config.rhythm).toEqual({ trackId: TRACK, displayName: "测试曲", analyzerVersion: ANALYZER_VERSION });
   });
 
-  it("音乐模式下没有鼓点时返回文案而不是抛错", () => {
+  it("音乐模式下没有鼓点时返回文案而不是抛错(脚本也不例外)", () => {
     const result = buildSessionSetup(input({ beats: [] }, { mode: "music", musicId: `library:${TRACK}` }));
     expect(result).toEqual({
       ok: false,
       message: "当前音乐在训练时段内没有可用鼓点，请更换音乐或调整生成模式。",
     });
+    const scripted = buildSessionSetup(input({ beats: [] }, { mode: "music", spawnScript: "circle.lua", musicId: `library:${TRACK}` }));
+    expect(scripted.ok).toBe(false);
   });
 
   it("旧 IndexedDB 曲目（非本机库）不写节奏快照", () => {

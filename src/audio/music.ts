@@ -56,33 +56,7 @@ function mediaDuration(blob: Blob, signal: AbortSignal): Promise<number | null> 
   return promise;
 }
 
-/** 命中回声：从最近已完整播放的拍点起播，带少量预卷与约 120 ms 包络。 */
-const ECHO_DURATION_MS = 120;
-/** 拍点前预卷，容忍拍点检测的几毫秒漂移；不得早于本局已播放历史。 */
-const ECHO_PREROLL_MS = 4;
-/** 拍点后至少有这么多已播放历史才视为“完整拍点”，避免把刚起拍的当前拍当历史。 */
-const ECHO_ONSET_REQUIRED_MS = 120;
-/** 无可用拍点/首拍前的有界近期历史回退（只取实际播放过的部分）。 */
-const ECHO_FALLBACK_MS = 100;
-/** 近期音乐上下文上限：长空档后不翻出很久以前的拍点。 */
-const ECHO_MAX_BEAT_AGE_MS = 2500;
-/** 每次命中最多评估的最近拍点个数，保证采样工作有界。 */
-const ECHO_MAX_BEAT_CANDIDATES = 4;
-/** 1 ms 线性起音；8 ms 满幅保持；30 ms 快降到 30%；尾段到 (duration−8 ms) 的 1%，再 8 ms 线性收尾。 */
-const ECHO_ATTACK_SEC = 0.001;
-const ECHO_HOLD_END_SEC = 0.008;
-const ECHO_FAST_END_SEC = 0.030;
-const ECHO_FAST_RATIO = 0.30;
-const ECHO_RELEASE_SEC = 0.008;
-/** 指数斜坡不能到 0：先衰减 40 dB，再用短线性斜坡收到 0。 */
-const ECHO_FLOOR_RATIO = 0.01;
-const ECHO_RETRIGGER_FADE_SEC = 0.004;
-/** 低于该峰值视为静音/近静音：跳过候选且绝不放大。 */
-const ECHO_SILENT_PEAK = 0.004;
-/** 弱片段阈值：峰值低于 0.25 时最多提升 4 倍，同时输出采样峰值不超过传入增益。 */
-const ECHO_WEAK_PEAK = 0.25;
-const ECHO_MAX_BOOST = 4;
-/** 新一轮/回跳判定容差：暂停恢复的 elapsed 不会倒退，只有明显回退才清空本局历史。 */
+/** 新一轮/回跳判定容差：暂停恢复的 elapsed 不会倒退，只有明显回退才重置同步诊断。 */
 const ROUND_RESET_TOLERANCE_MS = 1;
 /** 命中短时增强包络：约 5 ms 起音、25 ms 保持，其余时间指数回到基准音量。 */
 const BOOST_ATTACK_SEC = 0.005;
@@ -98,6 +72,7 @@ export interface HitBoostOptions {
 }
 
 interface BoostEnvelope {
+  startGain: number;
   base: number;
   target: number;
   start: number;
@@ -106,87 +81,10 @@ interface BoostEnvelope {
   end: number;
 }
 
-interface BeatOccurrence {
-  /** 拍点在原曲缓冲中的时间戳（ms）。 */
-  beatMs: number;
-  /** 本局循环时间轴上的实际发生时间（ms）。 */
-  occurrenceMs: number;
-}
-
-interface EchoCandidate {
-  beatMs?: number;
-  offsetMs: number;
-  durationMs: number;
-  peak: number;
-  rms: number;
-  /** 本局时间轴上的拍点发生时间；回退时为片段起点。 */
-  occurrenceMs: number;
-  type: 'strong' | 'weak' | 'fallback';
-}
-
-interface FragmentEnergy {
-  peak: number;
-  rms: number;
-}
-
-function upperBound(sorted: readonly number[], value: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sorted[mid]! <= value) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function wrapMs(value: number, durationMs: number): number {
-  const wrapped = value % durationMs;
-  return wrapped < 0 ? wrapped + durationMs : wrapped;
-}
-
 function roundTo(value: number, digits: number): number {
   if (!Number.isFinite(value)) return value;
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
-}
-
-/** 保留有效数字，避免日志里出现 Float32 尾数噪声。 */
-function roundSignificant(value: number, digits = 6): number {
-  if (!Number.isFinite(value) || value === 0) return value;
-  const factor = 10 ** (digits - 1 - Math.floor(Math.log10(Math.abs(value))));
-  return Math.round(value * factor) / factor;
-}
-
-/** 只读候选片段（≤120 ms）的实际采样峰值与 RMS；合并所有声道，不复制整曲。 */
-function measureFragment(buffer: AudioBuffer, startMs: number, durationMs: number): FragmentEnergy {
-  const rate = buffer.sampleRate;
-  const length = buffer.length;
-  if (!(rate > 0) || !(length > 0)) return { peak: 0, rms: 0 };
-  const channels = Math.max(1, buffer.numberOfChannels);
-  const frames = Math.max(1, Math.min(length, Math.round(durationMs * rate / 1000)));
-  const base = ((Math.round(startMs * rate / 1000) % length) + length) % length;
-  let peak = 0;
-  let sumSq = 0;
-  for (let ch = 0; ch < channels; ch++) {
-    const data = buffer.getChannelData(ch);
-    for (let i = 0; i < frames; i++) {
-      let idx = base + i;
-      if (idx >= length) idx %= length;
-      const v = data[idx] ?? 0;
-      const a = Math.abs(v);
-      if (a > peak) peak = a;
-      sumSq += v * v;
-    }
-  }
-  return { peak, rms: Math.sqrt(sumSq / (frames * channels)) };
-}
-
-/** 弱片段最多 4 倍，且 peak × scheduled ≤ 传入增益（保持相对音乐 −9 dB 的输出峰值上限）。 */
-function echoScheduledGain(gain: number, peak: number): number {
-  if (!(peak > 0)) return gain;
-  const boosted = peak < ECHO_WEAK_PEAK ? gain * ECHO_MAX_BOOST : gain;
-  return Math.min(boosted, gain / peak);
 }
 
 /** 让出事件循环一帧；用于分块复制期间接收中断/失败与绘制进度。 */
@@ -245,12 +143,9 @@ export class TrainingMusic {
   private buffer?: AudioBuffer;
   private started = 0;
   private volume = 1;
-  private echo?: { source: AudioBufferSourceNode; gain: GainNode };
   private recordDest: MediaStreamAudioDestinationNode | null = null;
-  private recordNodes = new Set<AudioNode>();
-  /** 本局（同一首曲目）实际播放过的时间轴范围，暂停/恢复保留、重开/换曲清空。 */
+  /** 本局已播放到的会话时间，用于识别换局/回跳并重置同步诊断。 */
   private roundActive = false;
-  private roundStartMs = 0;
   private playedMaxMs = 0;
   private syncDriftRawMs = 0;
   private syncRestartsCount = 0;
@@ -404,15 +299,8 @@ export class TrainingMusic {
   setVolume(volume: number) {
     const now = this.context?.currentTime ?? 0;
     this.volume = volume;
-    if (this.gain) {
-      if (this.boostState) {
-        this.boostState = undefined;
-        this.gain.gain.cancelScheduledValues(now);
-        this.gain.gain.setValueAtTime(volume, now);
-      }
-      this.gain.gain.value = volume;
-    }
-    if (!(volume > 0)) this.stopEcho();
+    this.cancelHitBoost(now);
+    if (this.gain) this.gain.gain.value = volume;
   }
 
   /** 取消未结束的短时增强并把音乐增益落回当前基准音量。 */
@@ -432,7 +320,7 @@ export class TrainingMusic {
     if (now <= state.attackEnd) {
       const span = state.attackEnd - state.start;
       const progress = span > 0 ? Math.max(0, (now - state.start) / span) : 1;
-      return state.base + (state.target - state.base) * progress;
+      return state.startGain + (state.target - state.startGain) * progress;
     }
     if (now < state.holdEnd) return state.target;
     const span = state.end - state.holdEnd;
@@ -445,48 +333,16 @@ export class TrainingMusic {
     this.cancelHitBoost(now);
   }
 
-  /** 本局/曲目播放推进；明显回退视为新一轮或回跳，清空旧历史。 */
+  /** 本局播放推进；明显回退视为新一轮或回跳，重置同步诊断。 */
   private advancePlayed(sessionMs: number): void {
     if (!this.roundActive || sessionMs < this.playedMaxMs - ROUND_RESET_TOLERANCE_MS) {
       this.roundActive = true;
-      this.roundStartMs = Math.max(0, sessionMs);
       this.playedMaxMs = Math.max(0, sessionMs);
       this.syncDriftRawMs = 0;
       this.syncRestartsCount = 0;
     } else if (sessionMs > this.playedMaxMs) {
       this.playedMaxMs = sessionMs;
     }
-  }
-
-  /** 本局循环时间轴上已完整播放过的最近拍点（新到旧，限次有界，不扫描全曲）。 */
-  private recentBeatOccurrences(playheadMs: number, playedStartMs: number): BeatOccurrence[] {
-    const buffer = this.buffer;
-    const beats = this.beatsMs;
-    const result: BeatOccurrence[] = [];
-    if (!buffer || beats.length === 0) return result;
-    const durationMs = buffer.duration * 1000;
-    if (!(durationMs > 0)) return result;
-    const upperMs = playheadMs - ECHO_ONSET_REQUIRED_MS + 1e-6;
-    const lowerMs = Math.max(playedStartMs, playheadMs - ECHO_MAX_BEAT_AGE_MS);
-    if (upperMs < lowerMs) return result;
-    let cycle = Math.floor(upperMs / durationMs);
-    if (cycle < 0) return result;
-    let localUpper = upperMs - cycle * durationMs;
-    for (let guard = 0; guard < 64 && result.length < ECHO_MAX_BEAT_CANDIDATES; guard++) {
-      const idx = upperBound(beats, localUpper);
-      for (let i = idx - 1; i >= 0 && result.length < ECHO_MAX_BEAT_CANDIDATES; i--) {
-        const beatMs = beats[i]!;
-        const occurrenceMs = cycle * durationMs + beatMs;
-        if (occurrenceMs < lowerMs) return result;
-        result.push({ beatMs, occurrenceMs });
-      }
-      if (cycle === 0) break;
-      cycle--;
-      const lastBeat = beats[beats.length - 1]!;
-      if (cycle * durationMs + lastBeat < lowerMs) break;
-      localUpper = durationMs;
-    }
-    return result;
   }
 
   /** 只读上下文与同步诊断，供 main 附到所有命中音路由。 */
@@ -508,238 +364,38 @@ export class TrainingMusic {
   /** 音乐通道实际生效的增益；无源或上下文挂起（并未出声）时为 0。开局后不再随外部配置变化。 */
   get channelGain() { return this.source && this.context?.state === 'running' ? this.volume : 0; }
 
-  /** 录制抽头：同时捕获音乐增益（含短时增强）与回声声部；假对象缺可选 API 时降级。 */
-  private connectRecording(node: AudioNode): void {
-    if (this.recordDest === null) return;
-    try {
-      node.connect(this.recordDest);
-      this.recordNodes.add(node);
-    } catch {
-      // 抽头失败不影响正常播放。
-    }
-  }
-
-  private disconnectRecording(node: AudioNode): void {
-    const dest = this.recordDest;
-    this.recordNodes.delete(node);
-    if (dest === null) return;
-    try {
-      node.disconnect(dest);
-    } catch {
-      // 已断开或假节点没有 disconnect：忽略。
-    }
-  }
-
-  /** 创建/复用录制输出节点，返回可加入录像 MediaStream 的音轨。 */
+  /** 创建/复用录制输出节点，把音乐增益（含短时增强包络）接入录像音轨。 */
   createRecordingTrack(): MediaStreamTrack | null {
     const ctx = this.context;
-    if (!ctx) return null;
-    if (this.recordDest !== null) return this.recordDest.stream.getAudioTracks()[0] ?? null;
-    const context = ctx as AudioContext & {
-      createMediaStreamDestination?: () => MediaStreamAudioDestinationNode;
-    };
-    if (typeof context.createMediaStreamDestination !== 'function') return null;
+    if (!ctx || !this.gain || !ctx.createMediaStreamDestination) return null;
+    if (this.recordDest) return this.recordDest.stream.getAudioTracks()[0] ?? null;
     try {
-      this.recordDest = context.createMediaStreamDestination();
-      if (this.gain) this.connectRecording(this.gain);
-      if (this.echo) this.connectRecording(this.echo.gain);
-      return this.recordDest.stream.getAudioTracks()[0] ?? null;
+      this.recordDest = ctx.createMediaStreamDestination();
+      this.gain.connect(this.recordDest);
+      const track = this.recordDest.stream.getAudioTracks()[0];
+      if (track) return track;
     } catch {
-      this.recordDest = null;
-      return null;
+      // 无法建立抽头时按无音轨处理，不返回静音的假成功轨道。
     }
+    this.stopRecordingCapture();
+    return null;
   }
 
-  /** 断开全部录制抽头并停止输出轨。 */
+  /** 断开录制抽头并停止输出轨。 */
   stopRecordingCapture(): void {
     const dest = this.recordDest;
     this.recordDest = null;
-    if (dest !== null) {
-      for (const node of this.recordNodes) {
-        try {
-          node.disconnect(dest);
-        } catch {
-          // 同上。
-        }
-      }
-      try {
-        for (const track of dest.stream.getTracks()) track.stop();
-      } catch {
-        // 轨道已停止。
-      }
-    }
-    this.recordNodes.clear();
-  }
-
-  /** 立即用短淡出停掉当前回声；集成静音时可直接无参调用。 */
-  stopEcho(now = this.context?.currentTime ?? 0): void {
-    this.cancelHitBoost(now);
-    const echo = this.echo;
-    this.echo = undefined;
-    if (!echo) return;
-    this.disconnectRecording(echo.gain);
-    echo.source.onended = null;
-    // 取消斜坡会改变当前值，先记住当前增益再淡出。
-    const held = echo.gain.gain.value;
-    echo.gain.gain.cancelScheduledValues(now);
-    echo.gain.gain.setValueAtTime(held, now);
-    echo.gain.gain.linearRampToValueAtTime(0, now + ECHO_RETRIGGER_FADE_SEC);
+    if (dest === null) return;
     try {
-      echo.source.stop(now + ECHO_RETRIGGER_FADE_SEC);
+      this.gain?.disconnect(dest);
     } catch {
-      // 已自然结束或已停止：无需再停。
+      // 连接失败时节点尚未接入。
     }
-  }
-
-  /**
-   * 由当前曲目缓冲立即重放最近已完整播放的拍点（带少量预卷），无可用拍点时回退
-   * 有界近期历史。gain 是调用方给出的绝对线性增益上限，不再乘音乐通道增益。
-   */
-  playHitEcho(gain: number): NonNullable<LogEvent['meta']> {
-    const ctx = this.context;
-    const silent = (reason: string): NonNullable<LogEvent['meta']> => {
-      const meta: NonNullable<LogEvent['meta']> = { audio: 'silent', gain: 0, reason };
-      if (Number.isFinite(gain)) meta.echoBase = gain;
-      meta.contextState = ctx ? ctx.state : 'none';
-      return meta;
-    };
-    const buffer = this.buffer;
-    if (!ctx || !buffer || !this.gain) return silent('no-buffer');
-    if (ctx.state !== 'running') return silent('suspended');
-    if (!this.source) return silent('no-source');
-    if (!(this.volume > 0)) return silent('muted');
-    if (!Number.isFinite(gain) || !(gain > 0)) return silent('gain');
-    const now = ctx.currentTime;
-    const durationMs = buffer.duration * 1000;
-    if (!(durationMs > 0)) return silent('no-buffer');
-    const position = now - this.started;
-    if (!(position > 0) || !this.roundActive) return silent('no-history');
-    const playheadMs = position * 1000;
-    const playedStartMs = this.roundStartMs;
-    if (!(playheadMs > playedStartMs)) return silent('no-history');
-
-    let weak: EchoCandidate | null = null;
-    let strong: EchoCandidate | null = null;
-    let strongRms = -1;
-    const occurrences = this.recentBeatOccurrences(playheadMs, playedStartMs);
-    for (const occurrence of occurrences) {
-      const startMs = Math.max(playedStartMs, occurrence.occurrenceMs - ECHO_PREROLL_MS);
-      const sliceMs = Math.min(ECHO_DURATION_MS, playheadMs - startMs);
-      if (!(sliceMs > 0)) continue;
-      const offsetMs = wrapMs(startMs, durationMs);
-      const energy = measureFragment(buffer, offsetMs, sliceMs);
-      if (energy.peak < ECHO_SILENT_PEAK) continue;
-      const candidate: EchoCandidate = {
-        beatMs: occurrence.beatMs,
-        offsetMs,
-        durationMs: sliceMs,
-        peak: energy.peak,
-        rms: energy.rms,
-        occurrenceMs: occurrence.occurrenceMs,
-        type: energy.peak >= ECHO_WEAK_PEAK ? 'strong' : 'weak',
-      };
-      if (energy.peak >= ECHO_WEAK_PEAK) {
-        // 最多 4 个候选全部评估：取 120 ms 片段 RMS 最强的强拍；平手保留先遇到的最新拍。
-        if (!strong || energy.rms > strongRms) {
-          strong = candidate;
-          strongRms = energy.rms;
-        }
-      } else {
-        // 无强拍时沿用当前语义：保留最近的弱拍。
-        weak ??= candidate;
-      }
-    }
-    let chosen = strong ?? weak;
-    if (!chosen) {
-      const sliceMs = Math.min(ECHO_DURATION_MS, ECHO_FALLBACK_MS, playheadMs - playedStartMs);
-      if (!(sliceMs > 0)) return silent('no-history');
-      const startMs = playheadMs - sliceMs;
-      const offsetMs = wrapMs(startMs, durationMs);
-      const energy = measureFragment(buffer, offsetMs, sliceMs);
-      if (energy.peak < ECHO_SILENT_PEAK) return silent('silent');
-      chosen = {
-        offsetMs,
-        durationMs: sliceMs,
-        peak: energy.peak,
-        rms: energy.rms,
-        occurrenceMs: startMs,
-        type: 'fallback',
-      };
-    }
-    const peakGain = echoScheduledGain(gain, chosen.peak);
-    const floor = Math.fround(peakGain * ECHO_FLOOR_RATIO);
-    const fastValue = peakGain * ECHO_FAST_RATIO;
-    if (!(peakGain > 0) || !(floor > 0) || !(fastValue > floor)) return silent('gain');
-    const durationSec = chosen.durationMs / 1000;
-    const releaseSec = Math.min(ECHO_RELEASE_SEC, durationSec * 0.25);
-    const decayEndSec = durationSec - releaseSec;
-    // 正常 120 ms：1 ms 起音 → 8 ms 满幅保持 → 30 ms 降到 30% → (duration−release) 降到 1% → 8 ms 线性收尾。
-    // 短切片（<30 ms 或 30–50 ms 启动片段）把前段等比压入 decayEnd 的 80%，保持严格单调且留出尾段。
-    const preScale = Math.min(1, (decayEndSec * 0.8) / ECHO_FAST_END_SEC);
-    const attackSec = ECHO_ATTACK_SEC * preScale;
-    const holdEndSec = ECHO_HOLD_END_SEC * preScale;
-    const fastEndSec = ECHO_FAST_END_SEC * preScale;
-    this.stopEcho(now);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-    const voiceGain = ctx.createGain();
-    source.connect(voiceGain);
-    voiceGain.connect(ctx.destination);
-    this.connectRecording(voiceGain);
-    const g = voiceGain.gain;
-    const roundUs = (time: number): number => Math.round(time * 1e6) / 1e6;
-    const atAttack = roundUs(now + attackSec);
-    const atHold = roundUs(now + holdEndSec);
-    const atFast = roundUs(now + fastEndSec);
-    const atDecay = roundUs(now + decayEndSec);
-    const atEnd = roundUs(now + durationSec);
-    g.setValueAtTime(0, now);
-    g.linearRampToValueAtTime(peakGain, atAttack);
-    const holdAt = Math.max(atAttack, atHold);
-    if (holdAt > atAttack) g.setValueAtTime(peakGain, holdAt);
-    const fastAt = Math.max(holdAt, atFast);
-    if (fastAt > holdAt) g.exponentialRampToValueAtTime(fastValue, fastAt);
-    const decayAt = Math.max(fastAt, atDecay);
-    if (decayAt > fastAt) g.exponentialRampToValueAtTime(floor, decayAt);
-    g.linearRampToValueAtTime(0, atEnd);
-    const offsetSec = chosen.offsetMs / 1000;
-    source.onended = () => {
-      if (this.echo?.source === source) this.echo = undefined;
-      this.disconnectRecording(voiceGain);
-    };
     try {
-      source.start(now, offsetSec, durationSec);
+      for (const track of dest.stream.getTracks()) track.stop();
     } catch {
-      // 起声失败不影响音乐与输入路径。
-      source.onended = null;
-      return silent('start-failed');
+      // 轨道已停止。
     }
-    this.echo = { source, gain: voiceGain };
-    const meta: NonNullable<LogEvent['meta']> = {
-      audio: 'echo',
-      gain: peakGain,
-      offsetMs: chosen.offsetMs,
-      durationMs: chosen.durationMs,
-      echoBase: gain,
-      chosenType: chosen.type,
-      candidateCount: occurrences.length,
-      peak: roundSignificant(chosen.peak),
-      rms: roundSignificant(chosen.rms),
-      boost: roundTo(peakGain / gain, 2),
-      playheadMs: roundTo(playheadMs, 1),
-      playedStartMs: roundTo(playedStartMs, 1),
-      chosenOccurrenceMs: roundTo(chosen.occurrenceMs, 1),
-      chosenAgeMs: roundTo(playheadMs - chosen.occurrenceMs, 1),
-      outputPeakEstimate: roundSignificant(chosen.peak * peakGain),
-      analysisBpm: this.analysis.bpm,
-      beatCount: this.beatsMs.length,
-      beatCached: this.cachedBeatmap ? 1 : 0,
-      syncDriftMs: roundTo(this.syncDriftRawMs, 1),
-      syncRestarts: this.syncRestartsCount,
-    };
-    if (chosen.beatMs !== undefined) meta.beatMs = chosen.beatMs;
-    return meta;
   }
 
   /**
@@ -776,6 +432,7 @@ export class TrainingMusic {
     if (atHold > atAttack) param.setValueAtTime(capped.target, atHold);
     if (atEnd > atHold) param.exponentialRampToValueAtTime(base, atEnd);
     this.boostState = {
+      startGain: held,
       base,
       target: capped.target,
       start: now,
@@ -803,7 +460,7 @@ export class TrainingMusic {
       this.syncDriftRawMs = (now - this.started) * 1000 - elapsedMs;
       return;
     }
-    this.stopEcho(now);
+    this.stopHitBoost(now);
     this.source?.stop();
     this.source = undefined;
     this.syncDriftRawMs = 0;
@@ -823,9 +480,7 @@ export class TrainingMusic {
   clear() {
     this.stopPreview();
     this.sync(0, false);
-    this.boostState = undefined;
     this.roundActive = false;
-    this.roundStartMs = 0;
     this.playedMaxMs = 0;
     this.syncDriftRawMs = 0;
     this.syncRestartsCount = 0;

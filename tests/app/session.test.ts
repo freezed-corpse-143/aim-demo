@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createSession } from "../../src/app/session";
 import { decodeRoundLog, encodeRoundLog } from "../../src/app/log";
+import { defaultSettings } from "../../src/store/migrations";
 import type {
   Clock,
   RoundParams,
@@ -126,6 +127,8 @@ const params: RoundParams = {
 function makeConfig(over: Partial<SessionConfig> = {}): SessionConfig {
   return {
     durationMs: 1000,
+    runId: "run-session",
+    settings: defaultSettings(),
     countdownMs: 0,
     canvas: { w: 800, h: 600 },
     params,
@@ -422,7 +425,8 @@ describe("暂停、记录精度与失败快", () => {
     session.resume();
     expect(session.click()).toBe(false);
     pump(fc, 1000);
-    expect(session.snapshot().result).toMatchObject({ targetsSeen: 3, misses: 2 });
+    // 第 2 靶被替换计漏球；局末仍在场的第 3 靶是截断，不是自然到期漏球。
+    expect(session.snapshot().result).toMatchObject({ targetsSeen: 3, misses: 1 });
   });
 
   it("音乐按选定拍数提前出靶，记录命中与鼓点的时间差", () => {
@@ -551,8 +555,8 @@ describe("暂停、记录精度与失败快", () => {
     pump(fc, 2300);
     const result = session.snapshot().result!;
     expect(result.targetsSeen).toBe(3);
-    // 第 3 靶出现时挤掉第 1 靶；局末仍在场的两靶同样算漏球。
-    expect(result.misses).toBe(3);
+    // 第 3 靶出现时挤掉第 1 靶；局末仍在场的两靶算截断，不计到期漏球。
+    expect(result.misses).toBe(1);
     expect(result.hits).toEqual([]);
   });
 
@@ -726,7 +730,7 @@ describe("行为日志", () => {
     const log = session.snapshot().result?.log;
     expect(log).not.toBeNull();
     expect(log?.sampleHz).toBe(60);
-    const n = log?.columns.t.length ?? 0;
+    const n = log?.columns.tUs.length ?? 0;
     expect(n).toBeGreaterThan(50);
     expect(n).toBeLessThanOrEqual(62);
 
@@ -763,7 +767,7 @@ describe("行为日志", () => {
     const { fc, session } = setup({ durationMs: 3000, logSampleHz: 60 }, {
       onHitAudio: (index) => {
         calls.push(index);
-        return { audio: "echo", gain: 0.2, offsetMs: index };
+        return { audio: "pack", gain: 0.2, sampleIndex: index };
       },
     });
     session.start();
@@ -788,14 +792,16 @@ describe("行为日志", () => {
     const events = log?.events ?? [];
     expect(calls).toEqual([0, 1]);
     const expectedMeta = [
-      { audio: "echo", gain: 0.2, offsetMs: 0 },
-      { audio: "echo", gain: 0.2, offsetMs: 1 },
+      { audio: "pack", gain: 0.2, sampleIndex: 0 },
+      { audio: "pack", gain: 0.2, sampleIndex: 1 },
     ];
     expect(events.filter((event) => event.type === "hit").map((event) => event.meta)).toEqual(expectedMeta);
     const decoded = decodeRoundLog(encodeRoundLog(log!));
     expect(decoded.events.filter((event) => event.type === "hit").map((event) => event.meta))
       .toEqual(expectedMeta);
-    expect(events.filter((event) => event.type === "click")[1]?.meta).toEqual({ hit: 0 });
+    expect(events.filter((event) => event.type === "click")[1]).toMatchObject({
+      targetId: null, hit: 0,
+    });
   });
 
   it("boost 命中音 meta 原样写入日志并通过编码往返", () => {
@@ -860,6 +866,152 @@ describe("行为日志", () => {
     const hitEvent = session.snapshot().result?.log?.events.find((event) => event.type === "hit");
     expect(hitEvent).toBeDefined();
     expect(hitEvent?.meta).toEqual({ audio: "silent", gain: 0, reason: "failed" });
+  });
+});
+
+describe("M22 行为日志契约", () => {
+  it("多步合一帧时只采样一次并按实际时间计丢样槽，静止重复位置保留", () => {
+    const { fc, session } = setup({ durationMs: 500, logSampleHz: 60 }, { flags: () => 1 });
+    session.start();
+    fc.frame();
+    fc.advance(100);
+    fc.frame();
+    fc.advance(100);
+    fc.frame();
+    pump(fc, 400);
+    const log = session.snapshot().result!.log!;
+    expect(log.sampleHz).toBe(60);
+    expect([...log.columns.tUs.slice(0, 3)]).toEqual([0, 100_000, 200_000]);
+    expect([...log.columns.x.slice(0, 3)]).toEqual([0.5, 0.5, 0.5]);
+    expect([...log.columns.y.slice(0, 3)]).toEqual([0.5, 0.5, 0.5]);
+    expect(log.columns.tUs[2]! - log.columns.tUs[1]!).toBe(100_000);
+    expect(log.droppedSamples).toBeGreaterThanOrEqual(10);
+    expect([...log.columns.flags].every((flag) => flag === 1)).toBe(true);
+    expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+  });
+
+  it("记录每次命中与最终移除原因，事件携带点击位置与空点 null", () => {
+    const { fc, session } = setup({
+      durationMs: 1000,
+      logSampleHz: 60,
+      spawner: spawner({
+        timing: { mode: "afterHit", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 1 },
+        targets: [spec({ hitsRequired: 2, radiusPx: 30 })],
+      }),
+    });
+    session.start();
+    settle(fc);
+    pump(fc, STEP);
+    const first = session.snapshot().frame.targets[0]!;
+    const start = session.snapshot().frame.crosshair;
+    session.moveBy(first.x - start.x, first.y - start.y);
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.targets.some((t) => t.id === first.id)).toBe(true);
+    session.moveBy(-first.x + 1, -first.y + 1);
+    expect(session.click()).toBe(false);
+    const atCorner = session.snapshot().frame.crosshair;
+    session.moveBy(first.x - atCorner.x, first.y - atCorner.y);
+    expect(session.click()).toBe(true);
+    expect(session.snapshot().frame.targets.some((t) => t.id === first.id)).toBe(false);
+    pump(fc, STEP);
+    expect(session.snapshot().frame.targets[0]?.id).not.toBe(first.id);
+    pump(fc, 1100);
+
+    const result = session.snapshot().result!;
+    const log = result.log!;
+    expect(log.runId).toBe("run-session");
+    expect(log.targets).toHaveLength(2);
+    expect(log.targets[0]).toMatchObject({ targetId: 1, endReason: 1, specId: 0 });
+    expect(log.targets[1]).toMatchObject({ targetId: 2, endReason: 4 });
+    const hits = log.events.filter((event) => event.type === "hit");
+    expect(hits.map((event) => event.targetId)).toEqual([1, 1]);
+    expect(hits[0]?.rtUs).toBeGreaterThan(0);
+    const clicks = log.events.filter((event) => event.type === "click");
+    expect(clicks).toHaveLength(3);
+    expect(clicks[0]).toMatchObject({ targetId: 1, hit: 1 });
+    expect(clicks[0]?.x).toBeCloseTo(first.x / 800, 6);
+    expect(clicks[0]?.y).toBeCloseTo(first.y / 600, 6);
+    expect(clicks[1]).toMatchObject({ targetId: null, hit: 0 });
+    expect(clicks[2]).toMatchObject({ targetId: 1, hit: 1 });
+    expect(log.events.map((event) => event.tUs)).toEqual(
+      [...log.events.map((event) => event.tUs)].sort((a, b) => a - b),
+    );
+    expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+    expect(result.misses).toBe(0);
+  });
+
+  it("最终时限区分自然到期与截断，同时到期算到期", () => {
+    const { fc, session } = setup({
+      durationMs: 650,
+      logSampleHz: 60,
+      spawner: spawner({
+        timing: {
+          mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: 3,
+          beatsMs: [200, 400, 600], beatStep: 1, leadMs: 200,
+          lifetime: { mode: "time", ms: 300 },
+        },
+      }),
+    });
+    session.start();
+    settle(fc);
+    pump(fc, 750);
+    const result = session.snapshot().result!;
+    const log = result.log!;
+    expect(log.targets.map((row) => ({ id: row.targetId, reason: row.endReason, spawn: row.spawnUs, end: row.endUs })))
+      .toEqual([
+        { id: 1, reason: 2, spawn: 0, end: 300_000 },
+        { id: 2, reason: 2, spawn: 200_000, end: 500_000 },
+        { id: 3, reason: 4, spawn: 400_000, end: 650_000 },
+      ]);
+    expect(result.misses).toBe(2);
+    expect(log.events.filter((event) => event.type === "miss").map((event) => event.targetId))
+      .toEqual([1, 2]);
+    expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+  });
+
+  it("超过 255 的靶点 ID 不取模且全部靶点各一行", () => {
+    const { fc, session } = setup({
+      durationMs: 2200,
+      logSampleHz: 60,
+      spawner: spawner({
+        timing: { mode: "interval", delayMs: 0, jitterMs: 0, intervalMs: STEP, maxAlive: 1 },
+      }),
+    });
+    session.start();
+    pump(fc, 2300);
+    const log = session.snapshot().result!.log!;
+    expect(log.targets.length).toBeGreaterThan(255);
+    expect(log.targets[256]?.targetId).toBe(257);
+    expect(log.targets.at(-1)?.targetId).toBe(log.targets.length);
+    expect(log.targets.every((row, index) => row.targetId === index + 1)).toBe(true);
+    expect(log.targets.at(-1)?.endReason).toBe(4);
+    expect(log.events.some((event) => (event.targetId ?? 0) > 255)).toBe(true);
+    const decoded = decodeRoundLog(encodeRoundLog(log));
+    expect(decoded.schemaVersion).toBe(2);
+    if (decoded.schemaVersion === 2) expect(decoded.targets).toHaveLength(log.targets.length);
+  });
+
+  it("日志快照冻结开局设置，不回读后续修改", () => {
+    const settings = defaultSettings();
+    const { fc, session } = setup({ durationMs: 100, logSampleHz: 60, settings });
+    session.start();
+    settings.sensitivity = 0.99;
+    settle(fc);
+    pump(fc, 150);
+    const log = session.snapshot().result!.log!;
+    expect(log.config.settings.sensitivity).toBe(0.42);
+    expect(log.config.settings.schemaVersion).toBe(1);
+    expect(log.runId).toBe("run-session");
+    expect(log.scriptId).toBeNull();
+    expect(log.scriptHash).toBeNull();
+  });
+
+  it("日志关闭时不采集事件或采样", () => {
+    const { fc, session } = setup({ durationMs: 100, logSampleHz: 0 });
+    session.start();
+    settle(fc);
+    pump(fc, 150);
+    expect(session.snapshot().result?.log).toBeNull();
   });
 });
 

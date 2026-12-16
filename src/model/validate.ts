@@ -201,6 +201,9 @@ export function validateRound(round: Round): ValidationIssue[] {
   const add = (path: string, message: string) => issues.push({ path, message });
 
   if (round?.schemaVersion !== 1) add("schemaVersion", "schemaVersion 必须为 1");
+  if (round?.runId !== undefined && (typeof round.runId !== "string" || round.runId.length === 0)) {
+    add("runId", "runId 必须为非空字符串或不设");
+  }
   if (round?.mode !== "balls") add("mode", "未知训练模式");
   if (round?.spawner) issues.push(...validateSpawner(round.spawner));
 
@@ -302,6 +305,84 @@ export function validateRound(round: Round): ValidationIssue[] {
 
 /* ------------------------------------------------------------------ 设置 */
 
+export const BUNDLED_SPAWN_SCRIPTS = [
+  "uniform.lua", "center.lua", "circle.lua", "x.lua", "y.lua", "distance.lua",
+] as const;
+
+export function isBundledSpawnScript(name: string): boolean {
+  return (BUNDLED_SPAWN_SCRIPTS as readonly string[]).includes(name);
+}
+
+/** 脚本引用校验：null 为内置默认；内置精确小写文件名；本地文件必须为不冲突的安全 basename。 */
+export function spawnScriptIssue(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > 128) return "脚本名必须是空值或 1–128 字符字符串";
+  if (value !== value.trim() || /[\\/\0]/.test(value) || value === "." || value === "..") return "脚本名必须是单个文件名";
+  if (!value.toLowerCase().endsWith(".lua")) return "脚本文件名必须以 .lua 结尾";
+  if (isBundledSpawnScript(value)) return null;
+  if (BUNDLED_SPAWN_SCRIPTS.some((name) => name.toLowerCase() === value.toLowerCase())) {
+    return "本地脚本不能与内置脚本同名";
+  }
+  return null;
+}
+
+function utf8Size(text: string): number {
+  let size = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    size += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return size;
+}
+
+/** spawn.params 只接受有大小、深度、节点上限的纯 JSON 对象。 */
+export function spawnParamsIssue(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "脚本参数必须是 JSON 对象";
+  let bytes = 0;
+  let nodes = 0;
+  let failure: string | null = null;
+  const visit = (item: unknown, depth: number): void => {
+    if (failure) return;
+    if (depth > 8) { failure = "脚本参数嵌套过深（最多 8 层）"; return; }
+    nodes++;
+    if (nodes > 4096) { failure = "脚本参数项数过多（最多 4096）"; return; }
+    bytes += 2;
+    if (bytes > 16 * 1024) { failure = "脚本参数超过 16 KiB 上限"; return; }
+    if (item === null || typeof item === "boolean") return;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) failure = "脚本参数不能包含非有限数值";
+      return;
+    }
+    if (typeof item === "string") {
+      bytes += utf8Size(item);
+      if (bytes > 16 * 1024) failure = "脚本参数超过 16 KiB 上限";
+      return;
+    }
+    if (Array.isArray(item)) {
+      if (item.length > 4096) { failure = "脚本参数数组过长"; return; }
+      for (const entry of item) visit(entry, depth + 1);
+      return;
+    }
+    if (typeof item === "object") {
+      for (const [key, entry] of Object.entries(item as Record<string, unknown>)) {
+        if (key.length > 256) { failure = "脚本参数键过长"; return; }
+        bytes += utf8Size(key) + 3;
+        if (bytes > 16 * 1024) { failure = "脚本参数超过 16 KiB 上限"; return; }
+        visit(entry, depth + 1);
+        if (failure) return;
+      }
+      return;
+    }
+    failure = "脚本参数只能包含 JSON 数据";
+  };
+  try {
+    visit(value, 0);
+  } catch {
+    return "脚本参数不能包含循环引用或不可序列化值";
+  }
+  return failure;
+}
+
 export function validateSettings(s: Settings): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
@@ -321,19 +402,14 @@ export function validateSettings(s: Settings): ValidationIssue[] {
       if (typeof p[key] !== "string" || !/^#[0-9a-f]{6}$/i.test(p[key])) issues.push({ path: key, message: "颜色格式错误" });
     for (const key of ["musicId", "imageId", "musicName"] as const)
       if (typeof p[key] !== "string" || p[key].length > 512) issues.push({ path: key, message: "素材信息错误" });
-    if (!["afterHit", "interval", "music"].includes(p.mode)
-      || !["uniform", "center", "circle", "x", "y", "distance"].includes(p.position))
+    if (!["afterHit", "interval", "music"].includes(p.mode))
       issues.push({ path: "mode", message: "生成策略无效" });
-    checkInt(issues, "positionRadiusPx", p.positionRadiusPx, 0, 10000, "中心圆半径");
-    checkInt(issues, "positionThresholdPx", p.positionThresholdPx, 0, 10000, "相邻生成阈值");
     checkNumber(issues, "brightness", p.brightness, 0, 1, "亮度");
     checkNumber(issues, "musicVolume", p.musicVolume, 0, 1, "音乐音量");
     checkInt(issues, "intervalMs", p.intervalMs, 100, 10000, "生成间隔");
     checkInt(issues, "beatStep", p.beatStep, 1, 8, "鼓点间隔");
     checkInt(issues, "leadMs", p.leadMs, 0, 2000, "出靶提前量");
-    if (!["slice", "boost"].includes(p.echoStrategy))
-      issues.push({ path: "echoStrategy", message: "命中音乐反馈策略无效" });
-    /* boost 两项始终校验：未启用的策略也不能保留非法值。 */
+    /* 短时增强增益/时长始终校验，导入或手改的非法值不能留在配置里。 */
     checkInt(issues, "echoBoostDb", p.echoBoostDb, 0, 12, "短时增强增益");
     checkInt(issues, "echoBoostMs", p.echoBoostMs, 50, 400, "短时增强时长");
     if (!["hit", "length", "time"].includes(p.trailMode))
@@ -345,11 +421,22 @@ export function validateSettings(s: Settings): ValidationIssue[] {
       issues.push({ path: "aliveMode", message: "靶点存活策略无效" });
     checkInt(issues, "aliveMs", p.aliveMs, 200, 10000, "靶点存活时长");
     checkInt(issues, "aliveLimit", p.aliveLimit, 1, 20, "同屏靶点数");
-    if (!["fixed", "rounds", "endless-single", "endless-list"].includes(p.playPolicy))
-      issues.push({ path: "playPolicy", message: "进行策略无效" });
-    checkInt(issues, "playRounds", p.playRounds, 1, 50, "同曲局数");
-    if ((p.mode === "music" || p.playPolicy !== "fixed") && !p.musicId)
-      issues.push({ path: "musicId", message: "请先在背景中选择音乐并保存" });
+    if (p.durationMode !== "fixed" && p.durationMode !== "track") {
+      issues.push({ path: "durationMode", message: "轮长来源无效" });
+    }
+    if (p.rounds !== null && (!Number.isInteger(p.rounds) || p.rounds < 1 || p.rounds > 999)) {
+      issues.push({ path: "rounds", message: "轮数必须是 1–999 整数或 null（手动退出）" });
+    }
+    if (p.musicRepeat !== "single" && p.musicRepeat !== "list") {
+      issues.push({ path: "musicRepeat", message: "音乐循环只能是 single 或 list" });
+    }
+    const scriptIssue = spawnScriptIssue(p.spawnScript);
+    if (scriptIssue) issues.push({ path: "spawnScript", message: scriptIssue });
+    const paramsIssue = spawnParamsIssue(p.spawnParams);
+    if (paramsIssue) issues.push({ path: "spawnParams", message: paramsIssue });
+    if ((p.mode === "music" || p.durationMode === "track" || p.musicRepeat === "list") && !p.musicId) {
+      issues.push({ path: "musicId", message: "请先在背景中选择并保存音乐" });
+    }
   }
   checkNonEmptyString(issues, "hitSoundPackId", s?.hitSoundPackId, "hitSoundPackId");
   checkNonEmptyString(issues, "hitFxId", s?.hitFxId, "hitFxId");

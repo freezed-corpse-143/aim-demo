@@ -1,6 +1,6 @@
 import type {
   Round,
-  RoundLog,
+  RoundLogV2,
   RoundParams,
   SessionConfig,
   SessionResult,
@@ -57,8 +57,8 @@ export interface RoundBuildInput {
 export interface RoundBuild {
   round: Round;
   issues: ValidationIssue[];
-  /** 会话日志的 roundId 已对齐到 round.id；未采样时为 null。 */
-  log: RoundLog | null;
+  /** 会话日志的 roundId/runId 已对齐到 round；未采样时为 null。 */
+  log: RoundLogV2 | null;
 }
 
 /**
@@ -71,26 +71,29 @@ export function buildRound(input: RoundBuildInput): RoundBuild {
   const suffix =
     input.suffix ??
     (input.result.seed >>> 0).toString(36).padStart(4, "0").slice(-4);
+  // 开局冻结的设置快照优先，避免局内/跨标签设置变化污染本局。
+  const effective = input.session.settings ?? input.settings;
 
   const round: Round = {
     id: `${startedMs}-${suffix}`,
     schemaVersion: 1,
+    runId: input.session.runId,
     mode: "balls",
     startedAt,
     durationMs: input.result.durationMs,
     params: input.session.params,
     canvas: input.canvas,
     input: {
-      sensitivity: input.settings.sensitivity,
-      dpi: input.settings.dpi,
-      yawPerCountDeg: input.settings.yawPerCountDeg,
+      sensitivity: effective.sensitivity,
+      dpi: effective.dpi,
+      yawPerCountDeg: effective.yawPerCountDeg,
     },
-    calibration: input.settings.calibration,
+    calibration: effective.calibration,
     seed: input.session.seed,
-    crosshairId: input.settings.crosshairId,
+    crosshairId: effective.crosshairId,
     spawner: input.session.spawner,
-    hitSoundPackId: input.settings.hitSoundPackId,
-    hitFxId: input.settings.hitFxId,
+    hitSoundPackId: effective.hitSoundPackId,
+    hitFxId: effective.hitFxId,
     logId: null,
     clicks: input.result.clicks,
     misses: input.result.misses,
@@ -100,6 +103,8 @@ export function buildRound(input: RoundBuildInput): RoundBuild {
       : {}),
   };
 
-  const log = input.result.log ? { ...input.result.log, roundId: round.id } : null;
+  const log = input.result.log
+    ? { ...input.result.log, roundId: round.id, runId: input.session.runId }
+    : null;
   return { round, issues: validateRound(round), log };
 }

@@ -14,6 +14,8 @@ const STOP_MS = deadline("AIM_STOP_MS", 5_000);
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
   ".wav": "audio/wav", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2",
+  // M24/M25 内置 Lua 脚本与可选运行时 wasm；许可声明文本随发行目录提供。
+  ".lua": "text/plain; charset=utf-8", ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8",
 };
 
 let appRoot: Promise<string> | undefined;

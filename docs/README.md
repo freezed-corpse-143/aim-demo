@@ -8,6 +8,7 @@
 | `requirements/` | [`index.md`](requirements/index.md) | 范围、屏幕、训练规则、指标口径、边界 | 明确需求与验收 |
 | `design/` | [`prototype.md`](design/prototype.md) | 页面/组件清单、设计源文件、设计↔代码映射 | 改 UI 前 |
 | `architecture/` | [`data-model.md`](architecture/data-model.md) | 持久化实体、存储布局、不变量 | 改数据/落库 |
+| | [`training-core.md`](architecture/training-core.md) | 已批准的核心边界、配置 v2、Lua API、RoundLog V2 二进制契约 | 扩展玩法、设置与分析前 |
 | | [`runtime-model.md`](architecture/runtime-model.md) | 准星、输入映射、动效、生成、音频、日志 | 改运行时 |
 | | [`music-integration.md`](architecture/music-integration.md) | M18 二期接入设计：现状、上传选曲、播放、分析、出靶、验收 | 音乐库与训练联调前 |
 | | [`tech-stack.md`](architecture/tech-stack.md) | 选型决策、目录、性能预算、spike 结果 | 引入依赖/排性能 |

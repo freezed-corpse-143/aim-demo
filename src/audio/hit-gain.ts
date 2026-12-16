@@ -1,7 +1,7 @@
 /**
  * 命中音混音规则（纯函数）：
  * - hitVolumeGain（pack/click 回退）保持相对音乐通道的 −9 dB 峰值上限。
- * - echoHitGain 以可听音乐通道基准为 0 dB，并受 1 − audibleMusic 削波余量约束。
+ * - hitBoostFactor / capMusicBoost / musicBoostGain 控制音乐通道短时增强。
  * 样本原 gainDb 由总线另乘。
  */
 
@@ -22,17 +22,6 @@ export function hitVolumeGain(audio: Settings["audio"], musicGain: number): numb
   const master = clamp01(audio.masterVolume);
   const base = musicGain > 0 ? Math.min(master, clamp01(musicGain)) : master;
   return base * clamp01(audio.hitVolume) * HIT_VOLUME_CEILING;
-}
-
-/** 回声命中增益：以可听音乐通道为 0 dB 基准，并受 1 − 可听音乐增益的削波余量约束。 */
-export function echoHitGain(audio: Settings["audio"], musicGain: number): number {
-  if (audio.muted || audio.hitMuted) return 0;
-  const master = clamp01(audio.masterVolume);
-  const audibleMusic = clamp01(musicGain);
-  if (!(audibleMusic > 0)) return 0;
-  const base = Math.min(master, audibleMusic);
-  const ceiling = Math.min(base, Math.max(0, 1 - audibleMusic));
-  return ceiling * clamp01(audio.hitVolume);
 }
 
 /** 短时增强后音乐通道允许达到的上限，留出少量削波余量。 */
@@ -68,16 +57,6 @@ export function capMusicBoost(musicGain: number, requestedFactor: number): Music
   return { target, factor: target / musicGain, clipped: desired > BOOST_GAIN_CEILING };
 }
 
-/** 由设置、音乐通道增益和请求 dB 得出短时增强目标；静音/零命中音量不增强。 */
-export function musicBoostGain(
-  audio: Settings["audio"], musicGain: number, boostDb: number,
-): MusicBoostGain {
-  const base = Number.isFinite(musicGain) && musicGain > 0 ? musicGain : 0;
-  if (!(base > 0) || audio.muted || audio.hitMuted || !(clamp01(audio.hitVolume) > 0)) {
-    return { target: base, factor: 1, clipped: false };
-  }
-  return capMusicBoost(base, hitBoostFactor(audio, boostDb));
-}
 /** 音乐上下文与同步诊断；缺失字段表示当时不可用，不写入日志。 */
 export interface HitContextDiagnostics {
   contextState: string;

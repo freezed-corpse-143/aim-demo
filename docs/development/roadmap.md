@@ -9,15 +9,17 @@
 
 | 指标 | 当前值 | 取证命令 |
 |---|---|---|
-| 类型检查 | 通过（0 错误） | `./node_modules/.bin/tsc --noEmit` |
-| 单元/集成测试 | **619 项 / 49 文件**（当前全量，含 perf） | `./node_modules/.bin/vitest run`（2026-12-16；旧值 618/49、613/49、579/48、504/47、509/46 见 §6） |
-| 浏览器验收 | 真人确认锁定/命中、暂停/恢复/失焦、结算/历史；原始输入回退与 4K 真机暂不具备测试条件 | 见 §6 证据 |
-| 运行时依赖 | 0 | `package.json` |
+| 类型检查 | 通过（主程序与服务端均 0 错误） | `./node_modules/.bin/tsc --noEmit`；`./node_modules/.bin/tsc --noEmit -p server/tsconfig.json` |
+| 单元/集成测试 | **历史全量快照：619 项 / 49 文件（2026-12-16 早前，含 perf）**；**本轮受影响区域最新：611 项 / 48 文件**（`tests/{audio,app,store,model,ui,integration,game}` + `tests/server/http.test.ts`，不含 perf/render 等其他区域，本轮未重跑全量） | `./node_modules/.bin/vitest run tests/audio tests/app tests/store tests/model tests/ui tests/integration tests/game tests/server/http.test.ts`（2026-12-16 14:01，611/48 通过）；旧快照见 §6 |
+| 浏览器验收 | 真实浏览器已验：M21 音效、M22 日志导出、M23 配置 v2/连续训练、M24 可选 Lua/回退、M25 设置导航，以及本轮 synthetic 2s/3s WAV 的列表轮换、整曲同曲多局、无音乐无限暂停退出；真人锁定/命中/失焦历史证据保留；原始输入回退与 4K 真机仍缺 | 见 §6 对应行：「M21 减法与结算可靠性」「M22 RoundLog V2 与导出」「最终时序组合验收」「M23 配置 v2 验收」「M24 可选 Lua 验收」「M25 设置收敛验收」（含测试范围与截图路径 `%TEMP%/aim-m23-evidence-20261216/`、`%TEMP%/aim-m23-accept-20261216/`） |
+| 运行时依赖 | 默认训练路径零第三方依赖；**可选 Lua 脚本使用 wasmoon**，仅当用户显式选择脚本时动态加载 Worker；不选择脚本不加载 | `package.json` / `src/main.ts` 动态 `import('./game/lua')` |
 
 受影响区域可按 `tests/model`、`tests/store`、`tests/game`、`tests/app`、`tests/render`、`tests/ui`、`tests/integration`、`tests/audio` 分别运行；以上全量结果是本次快照，旧阶段的分区域计数仅作历史证据。
 ## 1. 里程碑
 
 状态：✅ 完成 · 🟡 部分（有代码未接线/未验收） · ⬜ 未开始
+
+> 历史口径说明（2026-12-16）：下表 M11、M12、M17–M19 保留发生时验收摘要；其中旧 `slice` 回声默认与 `echoStrategy`、60 Hz 日志默认、七分区/草稿语义、四进行策略/`playPolicy`/`playRounds` 均已由 M21–M25 取代。当前行为以 M21–M25 行、§8、[训练核心](../architecture/training-core.md)及 requirements/data-model/runtime/prototype 为准；历史证据仍完整保留在 §6。
 
 | # | 里程碑 | 状态 | 验收标准 |
 |---|---|---|---|
@@ -33,15 +35,15 @@
 | M9a | 靶点属性模型（TargetSpec / 池 / 校验 / 迁移） | ✅ | 15 测试；`Round.spawner.targets` 快照可校验 |
 | M9b | 训练会话核心 | ✅ | 接线完成：真实浏览器跑完一局并落库；见 §2 |
 | M10 | Canvas 渲染与准星/命中动效 | 🟡 | 内线移动/开火扩散、移动轨迹三种存活策略（按命中分段 / 固定路径长度 / 固定时间）和 1080p 比例缩放、VALORANT 主准星代码导入→预览→训练已接；burst/freeze、4K 真人验收待做 |
-| M11 | 音频（命中音导入 / 音量 / 总线） | 🟡 | 总线 + 单段/五段命中音导入 + 未解锁提示 + 独立命中音量（0–100% 线性；回退音效包上限为音乐通道 −9 dB，有可听音乐时回声以音乐通道为 0 dB 基准并受 1−可听音乐增益削波余量约束）+ 单声接管（旧声 12 ms 淡出）已接；无配乐/音乐静音用五段原录音；有可听配乐改为按最近已播放的可用历史拍点起音回声（强拍中按 120 ms RMS 选最强、平手取较新；1 ms 起音/保持 8 ms/30 ms 降至 30%/末尾 8 ms 收尾，最长 120 ms，无可用拍点近期 100 ms 回退，弱片段有界增强），静音实时同步含跨标签与暂停恢复；每次 hit.meta 记录音源/实际增益/取样/拍点，并自 2026-12-15 起附全路由混音/上下文快照与回声选择/峰值/同步漂移诊断（字段见数据模型 §3.2），语音包待做，不做 ducking。2026-12-15 新增 `echoStrategy`（slice/boost）与短时增强包络（`playHitBoost`，5 ms 起音/25 ms 保持/指数回落、hitVolume 线性缩放、0.98 上限、重触发连续衔接、暂停/静音/重同步/换局取消），策略与参数设置页可配，浏览器验收见 §6，真人听感待验收。 |
-| M12 | 行为日志采样与持久化 | ✅ | 60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
+| M11 | 音频（命中音导入 / 音量 / 总线） | 🟡 历史（M21 已取代旧回声/slice 默认） | 【历史记录；当前行为见 M21/训练核心：已删除 `echoStrategy`/`slice` 回声与旧回声诊断，有可听音乐只做短时增强，无音乐回退音效包/合成；保留 `echoBoostDb`/`echoBoostMs`】总线 + 单段/五段命中音导入 + 未解锁提示 + 独立命中音量（0–100% 线性；回退音效包上限为音乐通道 −9 dB，有可听音乐时回声以音乐通道为 0 dB 基准并受 1−可听音乐增益削波余量约束）+ 单声接管（旧声 12 ms 淡出）已接；无配乐/音乐静音用五段原录音；有可听配乐改为按最近已播放的可用历史拍点起音回声（强拍中按 120 ms RMS 选最强、平手取较新；1 ms 起音/保持 8 ms/30 ms 降至 30%/末尾 8 ms 收尾，最长 120 ms，无可用拍点近期 100 ms 回退，弱片段有界增强），静音实时同步含跨标签与暂停恢复；每次 hit.meta 记录音源/实际增益/取样/拍点，并自 2026-12-15 起附全路由混音/上下文快照与回声选择/峰值/同步漂移诊断（字段见数据模型 §3.2），语音包待做，不做 ducking。2026-12-15 新增 `echoStrategy`（slice/boost）与短时增强包络（`playHitBoost`，5 ms 起音/25 ms 保持/指数回落、hitVolume 线性缩放、0.98 上限、重触发连续衔接、暂停/静音/重同步/换局取消），策略与参数设置页可配，浏览器验收见 §6，真人听感待验收。 |
+| M12 | 行为日志采样与持久化 | ✅ 历史（M22 已取代 V1/60 Hz 默认） | 【历史 2026-12-12：当时为 60 Hz SoA + 事件；当前为 RoundLog V2，默认 120 Hz，旧显式 0/60/120 保留并兼容 V1 只读，见 M22】60 Hz SoA + 事件 → IndexedDB；`Round.logId` 已落库；见 §5 |
 | M13 | 校准流程（360° 横扫） | ✅ | 三次划动 + 偏差提示 + 保存；下一局快照携带 |
 | M14 | 统计聚合与筛选 | ✅ | 7/30 天筛选、跨局聚合、真实 SVG 趋势、确认清空历史与日志已接 |
 | M15 | 端到端门禁与异常处理 | 🟡 | 固定 seed 集成 + 可重跑 E2E（暂停作废/完局落库/筛选）；按条存储/旧数组/清空双标签与写失败注入已验；真实指针命中尚无 E2E 证据 |
 | M16 | 工程规范落地 | ✅ | 边界/CI/版本/性能门禁已建；`app/` 会话与结算用例、会话状态机、`Logger` 注入、导入失败走 UI 提示均已落地，见 §10 |
-| M17 | 分区设置与训练外观 | ✅ | 原型已通过；七分区、草稿保存、背景、准星、靶点、试听及本地设置已接，见 §6 |
-| M18 | 靶点生成策略与音乐节奏训练 | 🟡 二期阶段 5 完成，用户已确认跟拍手感；stft-2 待实曲复听；位置策略（uniform/center/circle/x/y/distance）、命中短时增强策略（echoStrategy boost）与 M4A 音乐导入（AAC 单音轨）已接入并完成设置页浏览器验收 | 跟拍出靶「很合节拍」；旧歌主动迁入与实曲听感待确认，旧缓存由 stft-2 下次自动重算，见 §8.2；首页恢复不依赖设置草稿，冷缓存回写已验；位置策略选项/参数/持久化与「上一靶」相邻语义见需求 §4 与运行时 §4；命中短时增强策略/参数/持久化见 §6 与原型 §3.2，用户实曲确认短时增强效果很好（2026-12-15），见 §8；M4A 音乐导入支持见 §6（2026-12-16，隔离 Edge 真曲验收），仅 AAC 编码 M4A 可用，ALAC 等非 AAC 被拒。 |
-| M19 | 进行策略与连续训练 | 🟡 实现与主要浏览器路径已验；可选错误路径未跑 | Settings「进行」分区共 8 项导航、四策略与可调单局时长；`durationSec` 10–300 仅 fixed 显示使用，非 fixed 按当前曲目完整时长（Round 快照 1–900 秒、`params.durationSec` 向上取整）；固定/多轮/无尽单曲/无尽列表主路径实跑，退出仅丢当前轮并保留已完成轮；进行分区摘要已缩短为单行（曲名单独显示），tsc 0、tests/ui 3 文件 40 项通过，截图确认无重叠/溢出；未跑非固定无音乐/空库保存错误 UI 与真实曲目加载失败（相关单测覆盖策略/边界/缺音乐）。 |
+| M17 | 分区设置与训练外观 | ✅ 历史（导航与分区数已由 M25 取代） | 【历史：七分区草稿；当前设置导航为 3 主项 + 「更多设置」5 区（共 8 区），基础 8 个可见高频项 + 折叠区，见 M25】原型已通过；七分区、草稿保存、背景、准星、靶点、试听及本地设置已接，见 §6 |
+| M18 | 靶点生成策略与音乐节奏训练 | 🟡 历史部分（M21 已删除 `echoStrategy`；M24/M25 已将位置策略迁为内置 Lua 脚本）；二期阶段 5 完成，用户已确认跟拍手感；stft-2 待实曲复听；M4A 音乐导入仍为当前能力 | 【历史记录：位置策略与 `echoStrategy` 的当前状态见 M21/M24/M25 与 requirements「位置与训练脚本」；仅跟拍手感与 M4A 导入仍为当前验收】跟拍出靶「很合节拍」；旧歌主动迁入与实曲听感待确认，旧缓存由 stft-2 下次自动重算，见 §8.2；首页恢复不依赖设置草稿，冷缓存回写已验；位置策略选项/参数/持久化与「上一靶」相邻语义见需求 §4 与运行时 §4；命中短时增强策略/参数/持久化见 §6 与原型 §3.2，用户实曲确认短时增强效果很好（2026-12-15），见 §8；M4A 音乐导入支持见 §6（2026-12-16，隔离 Edge 真曲验收），仅 AAC 编码 M4A 可用，ALAC 等非 AAC 被拒。 |
+| M19 | 进行策略与连续训练 | 🟡 历史（M23 正交模型已取代四策略/`playPolicy`/`playRounds`；M25 已取代设置分区导航） | 【历史记录 2026-12-14；当前结束条件见 M23 的 `durationMode`×`rounds`×`musicRepeat`，设置页无独立「进行」分区】Settings「进行」分区共 8 项导航、四策略与可调单局时长；`durationSec` 10–300 仅 fixed 显示使用，非 fixed 按当前曲目完整时长（Round 快照 1–900 秒、`params.durationSec` 向上取整）；固定/多轮/无尽单曲/无尽列表主路径实跑，退出仅丢当前轮并保留已完成轮；进行分区摘要已缩短为单行（曲名单独显示），tsc 0、tests/ui 3 文件 40 项通过，截图确认无重叠/溢出；未跑非固定无音乐/空库保存错误 UI 与真实曲目加载失败（相关单测覆盖策略/边界/缺音乐）。 |
 | M20 | 训练录制与保存 | ✅ | Settings「数据与关于」`recordTraining` 开关（默认关）+ 首帧开录（跨连续轮次一份）/暂停同步/5 分钟上限/结算前停止；`canvas.captureStream(60)` + 原生 `MediaRecorder`，音频输出端抽头（音乐或命中音，不改播放图）；结算「训练录像」卡片与手动下载，Blob 不落库；隔离 Edge 验收通过，限制见 §8 与运行时 §10 |
 
 ## 2. M9b 训练会话核心（已完成证据）
@@ -159,6 +161,8 @@ S3 接线（2026-12-12）：
 
 ## 6. 证据索引
 
+> 历史证据按发生时口径保留；旧 60 Hz/七分区/四进行策略/`position` 字段/`echoStrategy` 与 `slice` 默认已被 M21–M25 取代，当前契约以 §8 与架构/需求文档为准。
+
 | 能力 | 证据 |
 |---|---|
 | 指针原始增量 | [`tech-stack.md §6.1`](../architecture/tech-stack.md)：`unadjustedMovement` granted，~108 Hz |
@@ -241,6 +245,12 @@ S3 接线（2026-12-12）：
 | 训练录制与保存（2026-12-15） | 实现：`Preferences.recordTraining`（默认 false，分区 7 草稿/保存/恢复默认；`defaultPreferences`/`withFieldDefaults` 补默认，`validateSettings` 布尔校验）；`src/audio/recording.ts`（`createRecordingController`、MIME 回退 vp9/opus→vp8/opus→webm→mp4、5 分钟上限、暂停/恢复/丢弃/Blob URL 清理、失败与无音轨提示）；`main.ts` 首帧启动、结算前停止、restart/quit/路由/`pagehide` 丢弃；`TrainingMusic` 与 `AudioBus` 增加 `createRecordingTrack()`/`stopRecordingCapture()` 输出端抽头，不改播放行为；`result.ts` 训练录像卡片与下载按钮，`settings.ts` 开关与说明。测试：双端 `tsc --noEmit` 0、边界检查通过、全量 vitest 49 文件 613 项通过。浏览器验收：隔离 Edge 159 无头 + `node server/launch.ts --port 5211 --test-library` + 独立 profile（不碰用户目录/5173）；「录制训练」默认关闭→勾选保存（`recordTraining=true`）；合成 WAV 经 UI 导入 test-library 并选用；固定 10 s 局；结算卡片 `aim-recording-20261215-233603.webm · 248.7 KB · 0:10`，真实下载 254671 字节、MIME `video/webm;codecs=vp9,opus`、Blob URL fetch 200；暂停/恢复局冻结计时 00:09 并暂停 1.5 s 后恢复完成，下载 174051 字节，ffprobe VP9 1410×805 + Opus 48 kHz 立体声、9.95 s（暂停不计入）；关闭录制后同局无卡片/下载按钮/提示；应用 console 错误与异常为空（唯一 `ERR_FILE_NOT_FOUND` 来自验收脚本对已 revoke Blob 的探测）。证据：`%TEMP%/aim-recording-accept-20261215/`（`evidence.json`、`shots/settings-recording-toggle.png`、`shots/result-recording.png`、`shots/result-no-recording.png`、`downloads/aim-recording-20261215-233603.webm`、`downloads/aim-recording-20261215-233618.webm`）。限制：录像仅当前结算页内存 Blob，不持久化；仅录画布与启动时单一音源；未做真人长时连续轮次录制与录音内容听感复听。 |
 
 | M4A 音乐导入支持（2026-12-16） | 实现：客户端 `settings.ts` 两处音乐文件入口 `accept` 含 `.m4a`，`music-selection.ts` 接受 `.m4a` 扩展名或音频 MIME（`mp4/x-m4a/m4a`），类型错误提示「请选择 MP3、WAV、OGG 或 M4A 音乐」，限制保持 64 MiB / 15 分钟，背景提示改「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」；服务 `media.ts` ffprobe/ffmpeg `-format_whitelist mp3,wav,ogg,mov,mp4,m4a`，容器名含 `mp4`/`m4a` 归为 `m4a`，M4A 仅接受恰有 1 条 AAC 音频流，拒绝真实视频流、多音轨与非 AAC（封面 `attached_pic` 除外），`library.ts` 允许 `source.m4a`，`service.ts` MIME `audio/mp4`，`model/music-library.ts` 校验 `format` 接受 `m4a`，不支持提示「仅支持 MP3、WAV、OGG 或 M4A 音乐」。测试：`tests/app/music-selection.test.ts`、`tests/server/*`、`tests/model/*`、`tests/store/*` 等更新/新增；双端 `tsc --noEmit` 与边界检查通过；全量 vitest 49 文件 618 项通过（2026-12-16）。浏览器（隔离 Edge headless + `node server/launch.ts --port 5217 --test-library` 临时库，输入 `%USERPROFILE%/Downloads/Growl.m4a` 只读）：背景面板输入 `accept=.mp3,.wav,.ogg,.m4a`，库路径提示「MP3、WAV、OGG、M4A · 单曲最多 64 MiB，最长 15 分钟」；经 CDP `DOM.setFileInputFiles` 上传后卡片显示 `Growl.m4a / 3:27 · 约 180 BPM · 624 个鼓点`，库行 `3:27 / M4A · 已缓存拍谱 · 可跟拍`；点击「保存设置」提示「设置已保存，当前分区已生效」，`localStorage` 的 `musicId=library:a6fdd846…0d9`、`musicName=Growl.m4a`；`GET /api/music/tracks` 返回 `format:"m4a"`、`sizeBytes:4622818`、`durationMs:207934.708…`（约 207935）、`analysis.status:"rhythm"`；临时库含 `source.m4a`、`meta.json`、`beats-v1.json`；刷新后仍显示当前使用 `Growl.m4a`（`3:27 / M4A · 已缓存拍谱`）与 `约 180 BPM · 624 个鼓点`；点击「试听歌曲」后显示「正在试听」且按钮变为「暂停试听」，无错误提示或控制台异常。截图与 JSON 位于 `%TEMP%/aim-m4a-accept-20261216/`（`settings-m4a-selected.png`、`settings-m4a-saved.png`、`evidence.json`）。未验：浏览器中 ALAC 等非 AAC 文件的拒绝（仅服务单测覆盖）；真人扬声器听感（仅确认状态切换无报错）。 |
+| M21 减法与结算可靠性（2026-12-16） | 代码：`src/audio/music.ts` 删除回声切片/旧诊断采集，仅保留短时增强包络；`src/audio/hit-gain.ts` 删除回声增益；`src/model/types.ts` 移除 `Preferences.echoStrategy`；`src/app/{config,settings-draft,round-persist}.ts` 与 `src/store/migrations.ts` 迁移旧配置；`src/main.ts` 路由改为 `channelGain>0` 时 `playHitBoost` 否则音效包/click，`handleRoundEnd` 用 `queueRound` 且只保留队尾，缓存更新加 epoch/run 守卫；`ui/screens/settings.ts` 直接展示增益/时长。验证：`tsc --noEmit` 主/服务均 0，`node scripts/check-boundaries.mjs` 通过，`vitest run tests/{audio,app,store,model,ui,integration}` 41 文件 505 项通过；隔离 `node server/launch.ts --port 5267 --test-library` + ego lite 真实点击/按键：音效分区副标题含短时增强、无 `echoStrategy` 控件、键盘 `Home`+70×`ArrowRight` 得 `hitVolume=0.7`、`echoBoostDb=9`/`echoBoostMs=200` 保存持久化、`hitMuted` 二次保存回读、试听按钮可点、进行分区保存 10 s 后开始训练至结算页、历史新增 1 条 `durationMs=10000`，无提示错误。未做真人扬声器听感。下一步：M22 RoundLog V2。 |
+| M22 RoundLog V2 与导出（2026-12-16） | 实现：`src/model/types.ts` 新增 `RoundLogV2/V1`、`LogTargetRow`、`LogEventV2`、`RoundLogSettingsSnapshot`、`Round.runId`、`SessionConfig.runId/settings/dpr`；`src/app/log.ts` V2 列连续编解码（准星 `tUs/x/y/flags` 13 B 点、靶点 8 列 27 B 行、事件 UTF-8 JSON）+ 严格校验 + V1 连续 7 列解码 + `snapshotLogSettings` 白名单；`src/app/session.ts` 记录全部靶点生命周期、自然到期/截断分类、真实到期时间、不取模 u32 ID、点击/命中位置、暂停恢复、每帧单采样与 `droppedSamples`；`src/model/behavior.ts` V2 归一化→CSS px/靶点行在场；`migrations.ts` 默认 120 Hz 保留旧 0/60/120、保留 `runId`；`round.ts/persist` 对齐 roundId/runId/有效设置；`log-export.ts` 枚举状态并生成 ZIP；`settings.ts/main.ts` 采样率下拉与导出按钮/状态提示。测试：`tests/app/log.test.ts`（含手写真实 V1 三样本 distinct 列/旧 echo+boost meta fixture 与坏文件）、`tests/app/log-export.test.ts`（状态计数/ZIP 解析/重名清洗）、`tests/app/session.test.ts` M22 六项、`tests/model/behavior.test.ts` V2+V1；双端 `tsc --noEmit` 0、边界检查通过、42 文件 519 项通过。浏览器（隔离 Vite 5270 + ego-lite 新 origin）：默认 120 Hz；10 s 局 IDB 中 V2 1200 样本/1 靶 reason 4/runId；首次导出下载 `aim-logs-20261216T053441.zip` 页面显示已导出 1、缺失 0、损坏 0、范围 1；关闭日志再跑 10 s（logId=null）；第二次导出 `aim-logs-20261216T053455.zip` 显示已导出 1、缺失 1、损坏 0、范围 2；两 ZIP 经 Python `zipfile.testzip()` 均为 null，manifest totals/retention/round status 与 `.aimlog` 的 `AIML`/v2/头字段（18055 B、1200 样本、1 靶）核对通过。未验：海量真实旧 V1 数据批量读（仅单元 fixture）、真人长时间日志；Lua 脚本 ID/hash 仅预留 null。 |
+| 最终时序组合验收（2026-12-16，5280） | 隔离 `--test-library` + 两个合成 WAV 通过真实文件控件导入：`track-a-2s.wav`（2s，id `library:2339a7…8c88`）与 `track-b-3s.wav`（3s，id `library:4ee67b…8d54`）。固定 10s×2 列表：2 条 Round 均 `durationMs=10000`、同 `runId=02c53890-…`；V2 日志逐轮 `config.settings.preferences.musicId/musicName` 分别为 track-a/track-b（实际轮换曲目），结果页显示 `本次连续训练汇总 轮数 2 · 总命中 0 · 总点击 0 · 总漏球 0` 按总计数。整曲×2 单曲：2 条 Round 均 `durationMs=3000`、同 `runId=a6a9d96e-…`，两轮日志均记录 track-b；结果页汇总轮数 2。无音乐无限：首轮完成后自动进入下一轮（`playing`），暂停并确认退出后仅保留已完成 1 轮（4→5），当前未完成轮丢弃；日志 `musicId=""`/`musicName=""`。全程无脚本资源请求（`performance` 无 `/src/game/lua`、wasmoon、`/scripts`、`.lua`），验证默认路径不加载 Lua。修复：`session-setup` 按本轮实际 `musicId/musicName` 覆盖冻结 settings 快照并加单测；`launchRound` 脚本异步初始化期间置过渡标记、返回是否真正启动并在 stale 时释放 runner，调用方仅成功且当前 run 才清过渡，避免旧启动清掉新启动状态。截图 `%TEMP%/aim-m23-accept-20261216/{list-result,track-result}.png`。 |
+| M23 配置 v2 验收（2026-12-16） | 主程序：`config-v2.ts`/`settings-draft.ts`/`config.ts`/`session-setup.ts`/`play-policy.ts`/`main.ts`/`ui/screens/{settings,playing,result}.ts`/`store/local.ts`/`migrations.ts`；共享草稿按相对创建快照差异提交、v2 严格校验+可选行为字段往返、旧 v0 迁移、正交 duration/rounds/repeat、连续轮次冻结快照与总计数汇总；设置导航 3 主项+更多设置、基础 8 可见高频项+折叠区。测试范围：`tests/app/{config,session-setup,log,log-export}.test.ts`、`tests/model/{validate,behavior}.test.ts`、`tests/store/migrations.test.ts`、`tests/ui/screens.test.ts` 等；双端 `tsc --noEmit` 0、边界检查通过。浏览器：隔离 Vite 5274 实点 v2 非法 rounds 不落库、合法 JSON 应用 feedback(volume .7/boostDb 9/boostMs 200)与 area/refresh、导出回读、旧 v0 预览不立即应用；隔离 Vite 5280 连续训练列表/整曲/无音乐无限验收；截图 `%TEMP%/aim-m23-evidence-20261216/{basic-1440,config-1440,basic-390,config-390,fallback-result-1440}.png` 与 `%TEMP%/aim-m23-accept-20261216/{list-result,track-result}.png`。 |
+| M24 可选 Lua 验收（2026-12-16） | 运行时/调度：主线程动态 `import('./game/lua')` 仅在选择脚本时加载；内置六脚本精确名映射小写裸 id；本地 `.lua` 明确同意、源码单独保存在 `aim:v0:local-script`，执行前校验 SHA-256 与同意记录一致，导入/下拉不能绕过同意；每轮新会话/新运行器，初始化/运行错误通过 HUD/脚本区/结果页可见并回退内置生成。测试范围：`tests/game/lua*.test.ts`、`tests/app/script-session.test.ts`、`tests/server/http.test.ts` 等；记录时受影响区域 48 文件 611 项通过（含 `tests/game` 与 `tests/server/http.test.ts`）、双端 `tsc --noEmit` 0、边界检查通过。浏览器/生产：隔离 Vite 5274 默认无脚本、内置 `circle`(scriptId=circle、hash 64 hex、params 快照)、本地脚本(S2 hash 与文件一致、44 targets)、重播新 runId/新 hash、坏本地脚本 HUD 错误+spawnerError+回退 1 target 完成；Lua CLI 119 项测试、真实 Worker 探针、隔离 `--production --test-library` 5312 与 31 HTTP 资产检查、真实内置 `uniform` 执行、250 ms 墙钟限制 264–266 ms、sticky/time 64 上限、许可证文件。截图：`%TEMP%/aim-m23-evidence-20261216/fallback-result-1440.png`。 |
+| M25 设置收敛验收（2026-12-16） | 位置策略从 UI 移除并迁移为内置脚本/`spawnParams`（旧 uniform 保持 `spawnScript:null` 无运行时；六策略脚本对照由 Lua 测试覆盖）；设置主导航精简为 基础/配置文件/训练脚本 三项，其余 5 区收在原生「更多设置」`<details>`（进入次要分区自动展开并显示当前分区，键盘可达）；基础收起为 8 个可见高频控件（预设/脚本/轮长/单局时长/半径/灵敏度/准星/音乐选择/命中反馈音量），其余在「更多基础设置」折叠区，boost 控件移出基础/音效并在 JSON 配置；去除重复标签（记录采样率行），`pref-basic` 紧凑行。测试范围：`tests/game/lua*.test.ts`（六策略对照）、`tests/ui/screens.test.ts` 等。浏览器（隔离 Vite 5274 真实浏览器检查）：默认基础 8 个可见控件、主导航 3 项+更多设置折叠、次要分区自动展开 `更多设置 · 音效`、390×844 无横向溢出（scrollWidth 375/390，3 主导航可见）、配置 JSON 往返、真实本地/内置脚本执行与回退；截图 `%TEMP%/aim-m23-evidence-20261216/{basic-1440,config-1440,basic-390,config-390,fallback-result-1440}.png`。 |
 | M4A 导入待保存显示修复（2026-12-16） | 用户反馈导入 M4A 后设置页显示「待保存」且曲库看不到结果。修复：`settings.ts` `musicPanel` 对未保存的本地导入草稿在曲库列表补禁用行「待保存 · 保存后入库」并计入 `全部曲目`，不再显示空库提示；`main.ts` `loadSelection` 在重选/重导已保存且当前生效的同一首时不标记草稿脏、不显示待保存、不拦截离开；`tests/ui/screens.test.ts` 增补用例；全量 vitest 49 文件 619 项通过。另查明 5173 运行中的旧 Node 服务（启动早于 m4a 服务端改动，`launch.ts` 不热重载 server TS）会拒绝 m4a 上传，需重启该服务。未改服务端逻辑。 |
 
 ## 7. 需求追溯
@@ -252,7 +262,7 @@ S3 接线（2026-12-12）：
 | 输入映射 / 灵敏度 | runtime §2 | `model/mapping.ts`、`model/calibration.ts`；原始输入回退进入校准 | 🟡 真人手感未验收 |
 | 移动轨迹动效 | runtime §3 | `render/canvas.ts` 有有限衰减轨迹与 reduced-motion 关闭 | 🟡 真机手感待验收 |
 | 靶点属性模型 | runtime §4.1 | `types.ts TargetSpec`、`migrations.ts`、`validate.ts` | ✅ 15 测试 |
-| 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）已建模；无调度器/脚本执行器 | 🟡 |
+| 生成策略 + 外置脚本 | runtime §4 | `SpawnerConfig`（含池）+ M24/M25 可选 Lua Worker 调度器、内置六脚本与无脚本默认 JS 生成器已接 | ✅ 默认路径不加载 Lua；脚本失败回退 uniform |
 | 背景语音 | runtime §5 | `types.ts` 契约 | ⬜ |
 | 命中音效 | runtime §6 | `audio/bus.ts`、`audio/import.ts`、设置页 | ✅ 内置 + 导入 |
 | 命中动画 | runtime §7 | `render/fx.ts` | 🟡 marker+ring；burst/freeze 待做 |
@@ -270,6 +280,18 @@ S3 接线（2026-12-12）：
 
 ## 8. 下一步（按顺序；当前焦点）
 
+**优先级变更（2026-12-16）**：执行[训练核心契约](../architecture/training-core.md)，下表取代旧 M11 切片默认与继续调回声的计划。旧阶段证据保留，不代表新阶段已验收。
+
+| 阶段 | 状态与范围 | 验收门槛 / 下一步 |
+|---|---|---|
+| M21 减法 | ✅ 2026-12-16：删除 `slice` 回声路径、`echoStrategy` 策略控件与旧回声诊断采集，迁移旧配置/导入移除 `echoStrategy` 并保留合法 `echoBoostDb`/`echoBoostMs`；命中路由改为有音乐只做短时增强、无音乐回退音效包；`queueRound` 串行落库并区分校验失败/写失败/主动关闭提示；连续训练仅保留队尾结果，`main.ts` 以 `playEpoch` + 运行身份阻止取消后迟到保存污染新一局或打乱历史缓存；音效设置页直接调增益与时长 | `audio`/`app`/`store`/`model`/`ui`/`integration` 回归 41 文件 505 项通过，双端 tsc 与边界检查 0；隔离 Vite + `--test-library`（5267）实点音效页：无 `echoStrategy` 控件、键盘调 `hitVolume` 0.7、`echoBoostDb`/`echoBoostMs` 9/200、`hitMuted` 开关与保存/二次保存、试听按钮、保存后 10 s 固定局落库 1 条且结果页显示；证据见 §6。下一步进入 M22（先类型与 V1 兼容解码） |
+| M22 数据 | ✅ 2026-12-16：RoundLog V2 全链路已接（`model/types.ts`、`app/log.ts`、`session.ts`、`model/behavior.ts`、`app/round.ts`、`app/round-persist.ts`、`main.ts`、`ui/screens/settings.ts`、`app/log-export.ts`）：`AIML`+`u16=2`+头长，准星/靶点列连续小端，全部靶点行（u32 ID >255、结束原因 1 命中/2 到期/3 替换/4 截断；同刻到期算到期、截断不计漏球），`>4096` 宽画布归一化坐标，事件位置/空点 `targetId:null`/微秒时间，120 Hz 固定步长时钟与每帧最多一采样、`droppedSamples` 不补重复点，严格解码（截断/尾随/未知版本/边界/时间/ID 引用），V1 旧列布局只读兼容且不补造，白名单配置快照（无路径/令牌/源码，预留 `scriptParams`）、`runId` 共享与 `Round.runId`，关闭日志不采集，V2 行为指标还原 CSS px，默认 120 Hz 并保留旧 0/60/120；设置页导出 ZIP（`manifest.json` + 有效 `.aimlog`，V1 原格式；缺失/损坏/50 局留存上限计数） | 双端 `tsc --noEmit` 0、边界检查通过、`tests/{audio,app,store,model,ui,integration}` 42 文件 519 项通过；隔离 `node server/launch.ts --port 5270 --test-library` + ego-lite：默认采样 120、10 s 局落库 1 条 V2（1200 样本、1 靶 reason 4、runId 同 Round）、导出 ZIP 各 1 有效/2 局含 1 缺失且页面明示流转、关闭日志后 logId=null；Python `zipfile.testzip()` 两包均为 null，manifest 与 `.aimlog` AIML v2 头校验通过。下一步等主线指示进入 M23（配置 v2）；未接 Lua 脚本（仅预留字段） |
+| M23 配置 | ✅ 2026-12-16：`config-v2.ts`、`config.ts`、`settings-draft.ts`、`session-setup.ts`、`play-policy.ts`、`main.ts` 与 UI 全链路接入。共享草稿（基础表单/JSON/各分区）只提交相对创建时真正改过的字段；v2 必填结构并按需文档化可选字段 `training.preset/areaW/areaH/refreshDelayMs`、`spawn.mode/intervalMs/beatStep/leadMs/aliveMode`，未知键/类型/范围/非法脚本名或参数/跨字段按路径报错；导入预览不落库、旧 v0 策略/位置迁移保留已设值、导出再导入往返。`playPolicy` 正交化为 `durationMode`（fixed 秒/ track 整曲）× `rounds`（1–999/null）× `musicRepeat`（single/list），支持无音乐无限、固定秒数列表逐轮换曲、同曲多局、无限列表；旧 four policies 迁移。连续/多轮运行冻结设置与训练快照，结果页汇总按总命中 ÷（总点击 + 总漏球）从总计数派生，平均反应按总命中样本汇总；M21 反馈经 JSON 应用后字段正确落库、无 `echoStrategy`。 | 证据：`tests/app/config.test.ts` 含共享草稿/预设保留/旧导入/往返/严格字段错误；隔离 Vite 5274 实点 v2 非法 rounds 不落库、合法 JSON 应用 feedback(volume .7/boostDb 9/boostMs 200)与 area/refresh、导出文件回读、旧 v0 预览不立即应用后再应用、`config-390.png` 无横向溢出。下一步：外部分析导出/建议确认（M25）与真实多轮列表音乐实机验收 |
+| M24 扩展 | ✅ 2026-12-16：Lua CLI 完成可选运行时（wasmoon Worker + 沙箱）与 `next_spawn(ctx)` 调度，119 项 Lua/Worker 测试与专用真实 Worker 探针通过；主线程动态 `import('./game/lua')` 仅在选择脚本时加载，内置六脚本精确名映射小写裸 id，本地 `.lua` 需明确同意、源码单独保存在 `aim:v0:local-script`，执行前校验 SHA-256 与同意记录一致，导入/下拉不能绕过同意；每轮新会话/新运行器（重开/重播旧会话销毁），初始化/运行错误通过 HUD/脚本区/结果页可见并回退内置生成。生产验证：隔离 `--production --test-library` 5312 服务、31 个 HTTP 资产检查与真实内置 `uniform` 执行通过；Worker 墙钟挂死测试 250 ms 限制在 264–266 ms 停止；许可证文件已包含；sticky/time 上限 64 无驱逐。浏览器 5274 实测默认无脚本、内置 `circle`（scriptId=circle、hash 64 hex、params 快照）、本地脚本（S2 hash 与文件一致、44 targets）、重播新 runId/新 hash、坏本地脚本 HUD 错误+spawnerError+回退 1 target 完成。 | 下一步：真实用户自定义脚本兼容性抽检、生产包脚本资源/许可证复核；其余验收已满足 |
+| M25 收敛 | ✅ 2026-12-16：位置策略从 UI 移除并迁移为内置脚本/`spawnParams`（旧 uniform 保持 `spawnScript:null` 无运行时；六策略脚本对照由 Lua 测试覆盖）；设置主导航精简为 基础/配置文件/训练脚本 三项，其余 5 区收在原生「更多设置」`<details>`（进入次要分区自动展开并显示当前分区，键盘可达）；基础收起为 8 个可见高频控件（预设/脚本/轮长/单局时长/半径/灵敏度/准星/音乐选择/命中反馈音量；实测含 8 字段），其余在「更多基础设置」折叠区，boost 控件移出基础/音效并在 JSON 配置；去除重复标签（记录采样率行），`pref-basic` 紧凑行。 | 证据：隔离 Vite 5274 真实浏览器截图与检查：默认基础 8 个可见控件、主导航 3 项+更多设置折叠、次要分区自动展开 `更多设置 · 音效`、390×844 无横向溢出（scrollWidth 375/390，3 主导航可见）、配置 JSON 往返、真实本地/内置脚本执行与回退、重新截图 `%TEMP%/aim-m23-evidence-20261216/{basic-1440,config-1440,basic-390,config-390,fallback-result-1440}.png`。下一步：性能/易用性细调与真实用户长会话观察，不新增内嵌模型 |
+
+### 既有里程碑的验收记录与遗留项
+
 本节保留执行顺序与验收条件；已完成项以 §6 的实测/测试为证，未做的真人输入步骤不得被自动化结果替代。
 
 | 顺序 | 本轮状态 | 余下验收 / 下一步 |
@@ -277,12 +299,12 @@ S3 接线（2026-12-12）：
 | 1 · 准确率 | ✅ 实时与历史统一用 `点击+到期漏球`；新局存数值，旧局不明时显示 `—` | 已覆盖 0 点击、空枪、到期漏球、旧局未知，见 §6；v0 默认无超时仍等于命中÷点击。 |
 | 2 · 真实输入 | 🟡 失败路径已收敛：双失败进入暂停并提示；Esc/失锁仍暂停 | 用户确认清单 1–3 达到；原始输入回退（普通锁定→校准→复训）与真实系统双失败仍无真人证据，条件具备后验收，不据此标完整。 |
 | 3 · M10 | 🟡 扩散/三种轨迹存活策略/缩放、步枪代码实时放大预览、4K 离屏出图完成，帧路径已按实测减半（§6） | 4K 真机暂不具备测试条件；条件具备后做 1080p/4K 截图、像素测量及真实负载帧耗时。burst/freeze/shake 待确定是否值得投入。 |
-| 4 · M11 | 🟡 命中音量 0–100% 线性；无配乐或音乐静音时内置盖亚恢复五段原录音，回退音效包上限保持音乐通道 −9 dB；有可听配乐按 `echoStrategy` 走 `slice` 回声或 `boost` 短时增强（回声：强拍按 120 ms RMS 选最强、平手取较新；1 ms 起音/保持 8 ms/30 ms 降至 30%/末尾 8 ms 收尾，最长 120 ms，无可用拍点近期 100 ms 回退，弱片段有界增强；短时增强：5 ms 起音/25 ms 保持/指数回落，默认 6 dB/150 ms），以音乐通道为 0 dB 基准并受削波余量约束，静音实时同步含跨标签与暂停恢复；命中音量控制两者；命中日志已含回声/混音/同步诊断字段。 | 用户实曲确认短时增强效果很好（2026-12-15），默认保持 `slice`，暂不调包络；仍需复听原录音尾音/听感与 `slice` 新瞬态增强（punchiness）；若仍被密集混音盖住，再评估候选/混音策略，不盲调包络；`public/audio/gaia/1.wav` 至 `5.wav` 恢复自 `%USERPROFILE%/AudioWork/aim-demo-gaia-hit-2026-12-13/source` 的用户原始完整录音，单声 12 ms 淡出保留且音乐回声不受影响；发布前确认再分发授权；语音包未做，ducking 不再计划。 |
+| 4 · M11 | 🟡 历史（M21 已取代 `echoStrategy`/`slice` 默认与旧回声诊断）；当前仅保留短时增强与音效包/合成回退。历史记录：命中音量 0–100% 线性；无配乐或音乐静音时内置盖亚恢复五段原录音，回退音效包上限保持音乐通道 −9 dB；有可听配乐按 `echoStrategy` 走 `slice` 回声或 `boost` 短时增强（回声：强拍按 120 ms RMS 选最强、平手取较新；1 ms 起音/保持 8 ms/30 ms 降至 30%/末尾 8 ms 收尾，最长 120 ms，无可用拍点近期 100 ms 回退，弱片段有界增强；短时增强：5 ms 起音/25 ms 保持/指数回落，默认 6 dB/150 ms），以音乐通道为 0 dB 基准并受削波余量约束，静音实时同步含跨标签与暂停恢复；命中音量控制两者；命中日志已含回声/混音/同步诊断字段。 | 历史默认 `slice` 已由 M21 删除；用户实曲确认短时增强效果很好（2026-12-15）；原录音尾音/听感复听与包络微调保留为后续观察项，不盲调包络；`public/audio/gaia/1.wav` 至 `5.wav` 恢复自 `%USERPROFILE%/AudioWork/aim-demo-gaia-hit-2026-12-13/source` 的用户原始完整录音，单声 12 ms 淡出保留且音乐回声不受影响；发布前确认再分发授权；语音包未做，ducking 不再计划。 |
 | 5 · M14/M15 | 🟡 M14 全部完成；M15 按条存储/旧数组/清空与写失败注入完成 | 统计页清空历史和设置页全数据重置均经取消/确认验收；真实指针命中与锁定失败仍需实机可重跑证据。 |
-| 当前 · M18 二期 | 🟡 阶段 5 完成，用户已确认跟拍手感；stft-2 与服务拍谱恢复/互斥已回归；首页恢复不依赖设置草稿，冷缓存回写已验；待实曲复听 | 合拍率、历史快照与回归已实跑，用户实曲手测「很合节拍」；stft-2 上线后旧拍谱缓存下次自动重算，真实歌曲复听待用户；切歌失败保留原曲提示已实点；服务临时拍谱按需回收与保存/删除互斥已测；命中回声诊断已插桩（字段与判读见数据模型 §3.2、运行时 §6），复听时可直接从日志定位音量/时间/选拍问题，见 §6。 |
-| 当前 · M19 进行策略 | 🟡 「进行」分区（索引 6，共 8 项）与四策略已接；音乐驱动策略按整曲时长（fixed 仍用 durationSec；非 fixed 隐藏并忽略，Round 精确 ms/params 1–900 秒）；隔离 Edge port 5204 实跑 fixed+曲目 10 s 与 rounds/endless 整曲 A 4 s/B 6 s、退出保留背景；进行分区摘要已缩短为单行（曲名单独），tsc 0、tests/ui 3 文件 40 项通过，隔离 Edge 截图确认无重叠/溢出 | 用户试玩四策略、整曲轮次与无尽轮换/退出确认；可选补跑非固定无音乐/空库无尽列表保存提示及真实曲目加载失败；未做真实用户数据/真实曲目加载失败验证 |
-| 当前 · 靶点位置策略 | ✅ 设置页与引擎已接（M18 位置策略扩展）：`position` 六策略、`positionRadiusPx` 默认 120、`positionThresholdPx` 默认 200；条件字段与「恢复默认」已验；隔离 Edge 实点六选项、circle/x/y/distance 参数保存与 localStorage 校验，证据见 §6 | 用户试玩各策略手感；真实训练局内相邻约束/圆形分布的体感验收未做（单测覆盖生成逻辑与边界） |
-| 当前 · 命中短时增强策略 | ✅ 实现与设置页持久化已接并完成浏览器验收；音乐包络/取消/重触发由单测覆盖；用户实曲试听确认短时增强效果很好（2026-12-15） | 默认保持 `slice`、暂不改代码；如后续要调整参数范围（6 dB/150 ms 默认、0–12 dB、50–400 ms）或默认值，再按用户反馈处理。 |
+| M18 二期（历史；回声诊断已由 M21 删除） | 🟡 阶段 5 完成，用户已确认跟拍手感；stft-2 与服务拍谱恢复/互斥已回归；首页恢复不依赖设置草稿，冷缓存回写已验；待实曲复听 | 合拍率、历史快照与回归已实跑，用户实曲手测「很合节拍」；stft-2 上线后旧拍谱缓存下次自动重算，真实歌曲复听待用户；切歌失败保留原曲提示已实点；服务临时拍谱按需回收与保存/删除互斥已测；历史回声诊断插桩已由 M21 删除，当前仅保留全路由混音/上下文与短时增强诊断，见数据模型 §3.2、运行时 §6。 |
+| M19 进行策略（历史；已由 M23 正交模型与 M25 导航取代） | 🟡 历史：旧「进行」分区（索引 6，共 8 项）与四策略已接；音乐驱动策略按整曲时长（fixed 仍用 durationSec；非 fixed 隐藏并忽略，Round 精确 ms/params 1–900 秒）；隔离 Edge port 5204 实跑 fixed+曲目 10 s 与 rounds/endless 整曲 A 4 s/B 6 s、退出保留背景；进行分区摘要已缩短为单行（曲名单独），tsc 0、tests/ui 3 文件 40 项通过，隔离 Edge 截图确认无重叠/溢出。当前机制见 M23（`durationMode`×`rounds`×`musicRepeat`）与 M25 | 历史可选补跑保留作记录；当前验收见 M23/M25 |
+| 靶点位置策略（历史；已由 M24/M25 迁为内置 Lua 脚本） | ✅ 历史：设置页与引擎曾接 `position` 六策略、`positionRadiusPx` 默认 120、`positionThresholdPx` 默认 200；隔离 Edge 实点六选项、circle/x/y/distance 参数保存与 localStorage 校验，证据见 §6。当前位置由 `spawnScript`/`spawnParams` 与内置六脚本承载，旧字段仅迁移读取 | 历史体感验收记录保留；当前约束对照由 `tests/game/lua-position.test.ts` 覆盖 |
+| 命中短时增强策略（历史；M21 已删除 `slice`/`echoStrategy`） | ✅ 短时增强实现与参数持久化已接并完成浏览器验收；音乐包络/取消/重触发由单测覆盖；用户实曲试听确认短时增强效果很好（2026-12-15）。当前为有音乐时的唯一自动路由，无 `echoStrategy` 策略选择 | 历史默认 `slice` 已由 M21 删除；参数范围（6 dB/150 ms 默认、0–12 dB、50–400 ms）保持不变，如需调整再按用户反馈处理。 |
 | 当前 · M20 训练录制与保存 | ✅ 实现与隔离 Edge 浏览器验收完成（§6）；失败/空数据/无音轨/5 分钟上限由单测覆盖 | 真人实际使用与连续轮次（rounds/endless）长时录制待试玩；用真实配乐录一段复听音轨内容与音画同步（本次仅合成正弦 WAV 与程序声学检查）；无 `MediaRecorder`/无音轨等降级路径未在真实设备触发。 |
 | 当前 · M4A 音乐导入 | ✅ 实现与隔离 Edge 真曲（`Growl.m4a`，AAC）验收完成（§6）：格式 `m4a`、MIME `audio/mp4`、`source.m4a`、约 180 BPM / 624 鼓点；未保存导入显示禁用待保存行、不误报空库，重选已保存同曲不标脏/不拦截离开（2026-12-16 修复）；全量 49 文件 619 项通过 | 浏览器补验非 AAC（ALAC）与含真实视频流/多音轨 M4A 的可见错误提示；真人试听确认 M4A 播放与跟拍听感；如后续要支持 ALAC，需转码或解码扩展。运行中的 5173 旧服务需重启以加载新 server/media.ts。 |
 | 6 · P2 收口 | 🟡 #329 与 #314 同源，本轮合并修复；仅 #319 随 P1；其余 33 个独立问题本轮处理 | 最终双 `tsc`、边界、`node --check scripts/e2e/run.mjs` 通过；9 个受影响区域（未跑 perf）46 文件 509 项通过。 |
@@ -352,7 +374,7 @@ S3 接线（2026-12-12）：
 | 风险 | 状态 | 处理 |
 |---|---|---|
 | `unadjustedMovement` 在非 Chromium 被拒 | 自动路径已接，真人未验 | 普通锁定成功后转校准页，保存 manual 后直用普通锁定；用真实鼠标验收跨浏览器回退 |
-| 60 Hz 日志不足以刻画快速微操 | 待测 | 需要时升 120 Hz（仍受设备上限） |
+| 60 Hz 日志不足以刻画快速微操 | 已处理（M22） | 新默认 120 Hz，旧显式 0/60/120 保留；0 关闭日志且不采集 |
 | 无真实指针输入时浏览器验证受限 | 已知 | 单测注入 + 人工手感验收 |
 | `tests/server/http.test.ts` 偶发失败 | 偶发 1 次（全量并行时） | 单跑与重跑均通过；日志为临时库启动超时，未改动服务代码，未定位根因 |
 | 旧局到期漏球数缺失 | 已处理显示语义 | 可疑旧局保留 null、准确率显示 —；新局存数值，勿伪造历史结果 |
@@ -380,6 +402,11 @@ S3 接线（2026-12-12）：
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-16 | 确认 M21–M25：训练核心、可选 Lua、配置 v2、RoundLog V2 与外部分析边界。M21 先做自动增强与结算可靠性，范围和验收见 §8。 |
+| 2026-12-16 | M21 完成：删除 slice/echoStrategy/旧回声诊断，迁移旧配置，自动路由短时增强或命中音；`queueRound` 串行结算并以 epoch/run 守卫迟到保存；修复文档中残留 echo 声部与旧舍入口径；双端 tsc、边界、41 文件 505 项回归与隔离 Vite 5267 实点音效/10 s 训练/历史落库通过，未提交。 |
+| 2026-12-16 | 时段组合最终验收：synthetic 2s/3s WAV 真实导入后验证固定 10s×2 列表、整曲×2 单曲、无音乐无限暂停退出；逐轮 V2 日志 settings snapshot 记录实际 musicId/musicName；无脚本路径无 Lua 资源请求；修复 session-setup 曲目快照与 launchRound 异步 stale 竞态；测试按 48 文件 611 项通过；证据写入 §6 与 `%TEMP%/aim-m23-accept-20261216/`。 |
+| 2026-12-16 | M23–M25 完成：配置 v2/共享草稿/正交 duration-rounds-repeat/旧迁移/整轮汇总；可选 Lua 脚本动态加载、本地同意与执行前哈希校验、失败回退与每轮新 runner；设置主导航 3 项+更多设置、基础 8 可见高频项+折叠区、位置策略迁移脚本；同步 README、requirements、data-model、runtime、prototype；双端 tsc/边界、受影响 vitest（含 tests/game 与 server/http）及隔离 Vite 5274 真实浏览器/截图通过；Lua CLI production/Worker 风险与许可证验证通过；未提交。 |
+| 2026-12-16 | M22 完成：RoundLog V2 列连续编解码 + 严格校验 + V1 只读兼容；全部靶点生命周期/到期与截断/宽坐标/>255 ID/微秒与丢样槽/事件位置/关闭不采集/白名单有效快照/runId/默认 120 Hz；行为指标 V2 还原；设置页 ZIP 批量导出（manifest + 有效 .aimlog，明示留存/缺失/损坏）；双端 tsc、边界、42 文件 519 项与隔离 Vite 5270 浏览器+Python zipfile 实测通过；同步数据模型 §3.3、运行时 §8、需求与原型；未接 Lua，未提交。 |
 | 2026-12-11 | 建立本文件；汇总 M0–M15 状态与证据；标记 M9 为当前焦点 |
 | 2026-12-11 | M9 拆为 M9a（靶点属性模型，完成）与 M9b（会话核心）；Hit 增加 targetId/targetSpecId/tMs |
 | 2026-12-12 | 新增 `docs/工程规范.md`；文档重组为 requirements/design/architecture/development；新增 M16 与设计文档；根 README |
