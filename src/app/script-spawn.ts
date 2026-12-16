@@ -24,6 +24,8 @@ export interface ScriptBeatCursor {
   advance(elapsedMs: number): boolean;
   /** 尚未消费的下一个拍点（相对局内 ms），无则 null。 */
   next(): number | null;
+  /** 丢弃早于 minMs 的未消费拍点；返回是否跳过了拍点。 */
+  skipBefore(minMs: number): boolean;
 }
 
 /** 相对拍点表：过滤非法值、排序副本，不修改传入数组。 */
@@ -46,6 +48,14 @@ export function createScriptBeatCursor(beats: readonly number[] | undefined): Sc
     },
     next(): number | null {
       return index < sorted.length ? sorted[index]! : null;
+    },
+    skipBefore(minMs: number): boolean {
+      let skipped = false;
+      while (index < sorted.length && sorted[index]! < minMs) {
+        index++;
+        skipped = true;
+      }
+      return skipped;
     },
   };
 }

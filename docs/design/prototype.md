@@ -115,7 +115,10 @@ M25 起独立「位置策略」下拉与半径/阈值输入已从界面移除，
 
 ### 3.5 设置 · 配置文件 v2 与训练脚本（2026-12-16）
 
-- 「配置文件」分区：`textarea[data-hook=config-json]` 与基础表单共用 `SettingsDraft`；支持字段路径错误列表 `[data-hook=config-errors]`，操作 `config-format` / `config-restore-default` / `config-import-pick` + `[data-hook=config-import-file]` / `config-export-draft`，底部 `config-revert` / `config-apply`。导入 v2 严格校验或旧 v0 `settings/training` 迁移预览，均不立即写入；应用才校验资源并提交草稿差异。v2 在必填结构外接受并导出可选文档字段 `training.preset/areaW/areaH/refreshDelayMs`、`spawn.mode/intervalMs/beatStep/leadMs/aliveMode`，用于完整往返实际训练行为。
+- 「训练脚本」与配置说明卡排版：训练脚本右上说明卡复用 `.pref-note` 并仅加 `.pref-note--dark` 覆盖深色底与文字色，与下方 `note('脚本边界',...)` 共用同一 `.pref-note` 字体/内边距/响应式规则，不再复制一套样式；`.pref-preview` 继续承载视觉预览，未改其外观。
+- 内置 Lua 音乐跟拍：`buildSessionSetup` 按请求脚本名、模式与最终参数显式生成 `SessionConfig.scriptBeatPolicy={skipLeadMs}`，会话按 `leadMs + POSITION_MIN_LEAD_MS（32 ms）` 跳过早于阈值的未消费拍点，内置脚本的 `next_beat_ms` 为最早可排拍点（本地自定义脚本仍取下一未消费拍点）；不依赖运行器裸 ID/日志 `scriptId` 猜策略。开局前校验 `beatStep` 抽样后至少有一拍可排，否则拒绝开局并提示调小提前量、减小鼓点间隔或更换音乐；运行中后续拍点耗尽只正常等待至结算。重开同一会话通过 `recreateScript` 重建同脚本/参数/种子并保留该拍点策略。
+
+- 「配置文件」分区布局：独占主栏整宽，标签在编辑器上方；编辑器等宽字体、软换行（不改变文本）、无横向滚动；操作按钮单行工具条（窄屏两列网格，编辑器按视口高度收缩使四个按钮首屏可见）；说明收在折叠的「配置文件 v2」中。`textarea[data-hook=config-json]` 与基础表单共用 `SettingsDraft`；支持字段路径错误列表 `[data-hook=config-errors]`，操作 `config-format` / `config-restore-default` / `config-import-pick` + `[data-hook=config-import-file]` / `config-export-draft`，底部 `config-revert` / `config-apply`。导入 v2 严格校验或旧 v0 `settings/training` 迁移预览，均不立即写入；应用才校验资源并提交草稿差异。v2 在必填结构外接受并导出可选文档字段 `training.preset/areaW/areaH/refreshDelayMs`、`spawn.mode/intervalMs/beatStep/leadMs/aliveMode`，用于完整往返实际训练行为。
 - 「训练脚本」分区：显示当前脚本、内置六脚本说明与本地源码记录摘要（名称/字节/SHA-256 短显示/同意时间），`script-pick-local` 触发 `[data-hook=local-script-file]`，选择后以明确确认收集同意并单独保存到 `aim:v0:local-script`；`script-remove-local` 移除。错误来自脚本初始化/运行并在训练 HUD、本区与结果页显示。脚本参数快照只读展示，编辑在配置文件 `spawn.params`。
 - 基础「出靶脚本」下拉选项来自内置精确文件名与已保存本地脚本；配置导入引用本地脚本时不会自动运行，应用/保存前校验记录存在且需确认。内置默认 null 不加载 Lua 运行时；修改脚本后的保存会写入 `Preferences.spawnScript/spawnParams`。
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createSession } from "../../src/app/session";
 import { buildRound } from "../../src/app/round";
+import { buildSessionSetup } from "../../src/app/session-setup";
 import { decodeRoundLog, encodeRoundLog } from "../../src/app/log";
 import { beatStats } from "../../src/model/rhythm";
 import {
@@ -13,7 +14,7 @@ import {
 import { openLuaSandbox, type LuaSandbox } from "../../src/game/lua/sandbox";
 import { LUA_LIMITS, resolveLuaLimits } from "../../src/game/lua/protocol";
 import { composePositionScript, POSITION_PARAM_DEFAULTS } from "../../src/game/lua/position";
-import { defaultSettings } from "../../src/store/migrations";
+import { defaultPreferences, defaultSettings, defaultTraining } from "../../src/store/migrations";
 import type {
   Clock,
   LuaContextInput,
@@ -245,6 +246,14 @@ describe("script-spawn helpers", () => {
     cursor.reset();
     expect(cursor.next()).toBe(100);
     expect(createScriptBeatCursor(undefined).next()).toBeNull();
+    const skipper = createScriptBeatCursor([100, 200, 300]);
+    expect(skipper.skipBefore(100)).toBe(false);
+    expect(skipper.next()).toBe(100);
+    expect(skipper.skipBefore(201)).toBe(true);
+    expect(skipper.next()).toBe(300);
+    expect(skipper.skipBefore(1000)).toBe(true);
+    expect(skipper.next()).toBeNull();
+    expect(skipper.skipBefore(2000)).toBe(false);
   });
 
   it("生成意图边界校验与单轮数量上限", () => {
@@ -872,7 +881,7 @@ describe("会话脚本调度：过期响应、边界与回退", () => {
     expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
   });
 
-  it("重复或过期 runId 的响应被丢弃；重开后旧响应不污染新局", async () => {
+  it("重复或过期 runId 的响应被丢弃；重开使用全新 runner，旧响应不污染新局", async () => {
     const pending = new PendingNext();
     let runner!: FakeRunner;
     runner = new FakeRunner((_ctx, seq) => {
@@ -888,39 +897,254 @@ describe("会话脚本调度：过期响应、边界与回退", () => {
     expect(session.snapshot().frame.targets).toHaveLength(0);
     expect(runner.calls).toHaveLength(1);
 
-    // 新局前在途请求：restart 丢弃并释放旧 runner，回退均匀生成
     const pending2 = new PendingNext();
     const errors: string[] = [];
-    let runner2!: FakeRunner;
-    runner2 = new FakeRunner((ctx, seq) => {
+    let oldRunner!: FakeRunner;
+    oldRunner = new FakeRunner((_ctx, seq) => {
       if (seq === 1) return pending2.promise;
-      return waitResult(runner2, seq);
+      return waitResult(oldRunner, seq);
+    });
+    let fresh!: FakeRunner;
+    fresh = new FakeRunner((ctx, seq) => {
+      if (seq === 1) return spawnResult(fresh, seq, ctx.timeMs + 40, 0.25, 0.25);
+      return waitResult(fresh, seq);
     });
     const second = setup(
-      { durationMs: 1000, logSampleHz: 60 },
-      { script: runner2, onScriptError: (message) => errors.push(message) },
+      { durationMs: 1000, logSampleHz: 60, scriptId: "fake.lua", scriptHash: "a".repeat(64) },
+      { script: oldRunner, recreateScript: async () => ({ runner: fresh }), onScriptError: (message) => errors.push(message) },
     );
     await startPlaying(second.fc, second.session);
-    second.session.restart();
+    const restart = second.session.restart();
+    expect(oldRunner.disposed).toBe(1);
+    expect(second.session.snapshot().state).toBe("idle");
+    expect(second.session.snapshot().frame.targets).toHaveLength(0);
+    pending2.resolve(spawnResult(oldRunner, 1, 50, 0.1, 0.1));
     await flushMicrotasks();
-    expect(runner2.disposed).toBe(1);
-    expect(pending2.promise).toBeDefined();
-    pending2.resolve(spawnResult(runner2, 1, 50, 0.1, 0.1));
+    await restart;
     await flushMicrotasks();
-    expect(second.session.snapshot().frame.targets).toHaveLength(1);
-    const fallbackTarget = second.session.snapshot().frame.targets[0]!;
-    expect(fallbackTarget.x).toBeGreaterThanOrEqual(240);
-    expect(fallbackTarget.x).toBeLessThanOrEqual(560);
-    expect(fallbackTarget.y).toBeGreaterThanOrEqual(180);
-    expect(fallbackTarget.y).toBeLessThanOrEqual(420);
-    expect(errors).toEqual(["脚本重开需要重新加载，已退回内置均匀生成"]);
-    pump(second.fc, 1100);
+    expect(errors).toEqual([]);
+    expect(fresh.calls[0]?.timeMs).toBe(0);
+    pump(second.fc, 55);
+    await flushMicrotasks();
+    const target = second.session.snapshot().frame.targets[0]!;
+    expect(target.id).toBe("t1");
+    expect(target.x).toBeCloseTo(200, 6);
+    expect(target.y).toBeCloseTo(150, 6);
+    pump(second.fc, 1000);
     await flushMicrotasks();
     const restartedLog = second.session.snapshot().result!.log!;
-    expect(restartedLog.events.some((event) =>
-      event.type === "spawnerError" && String(event.meta?.message ?? "").includes("重开"))).toBe(true);
+    expect(restartedLog.scriptId).toBe("fake.lua");
+    expect(restartedLog.scriptHash).toBe("a".repeat(64));
+    expect(restartedLog.events.some((event) => event.type === "spawnerError")).toBe(false);
     expect(() => decodeRoundLog(encodeRoundLog(restartedLog))).not.toThrow();
     second.session.dispose();
+  });
+
+  it("重开失败（缺少 recreateScript）通知并回退均匀生成，tUs=0 记 spawnerError 且可再次重开", async () => {
+    const errors: string[] = [];
+    let runner!: FakeRunner;
+    runner = new FakeRunner((ctx, seq) => waitResult(runner, seq));
+    const { fc, session } = setup(
+      { durationMs: 1000, logSampleHz: 60 },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    await session.restart();
+    await flushMicrotasks();
+    expect(runner.disposed).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("重开失败");
+    expect(session.snapshot().state).toBe("playing");
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+    const fallbackTarget = session.snapshot().frame.targets[0]!;
+    expect(fallbackTarget.x).toBeGreaterThanOrEqual(240);
+    expect(fallbackTarget.x).toBeLessThanOrEqual(560);
+    pump(fc, 1100);
+    await flushMicrotasks();
+    const log = session.snapshot().result!.log!;
+    const spawnerError = log.events.find((event) => event.type === "spawnerError");
+    expect(spawnerError?.tUs).toBe(0);
+    expect(spawnerError?.meta?.message).toBe(errors[0]);
+    expect(log.events.some((event) => event.type === "spawn")).toBe(true);
+    // 失败后仍可再次重开（同样回退均匀生成，不产生未处理拒绝）
+    await session.restart();
+    expect(session.snapshot().state).toBe("playing");
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("重开期间初始化失败显示错误并回退；之后重开可恢复脚本执行", async () => {
+    const errors: string[] = [];
+    let oldRunner!: FakeRunner;
+    oldRunner = new FakeRunner((_ctx, seq) => waitResult(oldRunner, seq));
+    let fresh!: FakeRunner;
+    fresh = new FakeRunner((ctx, seq) => {
+      if (seq === 1) return spawnResult(fresh, seq, ctx.timeMs + 40, 0.25, 0.25);
+      return waitResult(fresh, seq);
+    });
+    let attempts = 0;
+    const { fc, session } = setup(
+      { durationMs: 1000, logSampleHz: 60 },
+      {
+        script: oldRunner,
+        recreateScript: async () => {
+          attempts++;
+          if (attempts === 1) throw new Error("worker boom");
+          return { runner: fresh };
+        },
+        onScriptError: (message) => errors.push(message),
+      },
+    );
+    await startPlaying(fc, session);
+    await session.restart();
+    await flushMicrotasks();
+    expect(errors).toEqual(["worker boom"]);
+    expect(oldRunner.disposed).toBe(1);
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+    pump(fc, 1100);
+    await flushMicrotasks();
+    const failedLog = session.snapshot().result!.log!;
+    const failedEvent = failedLog.events.find((event) => event.type === "spawnerError");
+    expect(failedEvent?.tUs).toBe(0);
+    expect(failedEvent?.meta?.message).toBe("worker boom");
+
+    await session.restart();
+    await flushMicrotasks();
+    expect(errors).toEqual(["worker boom"]);
+    expect(fresh.calls[0]?.timeMs).toBe(0);
+    pump(fc, 55);
+    await flushMicrotasks();
+    const target = session.snapshot().frame.targets[0]!;
+    expect(target.id).toBe("t1");
+    expect(target.x).toBeCloseTo(200, 6);
+    expect(target.y).toBeCloseTo(150, 6);
+    pump(fc, 1000);
+    await flushMicrotasks();
+    const recoveredLog = session.snapshot().result!.log!;
+    expect(recoveredLog.scriptId).toBe("fake.lua");
+    expect(recoveredLog.scriptHash).toBe("a".repeat(64));
+    expect(recoveredLog.events.some((event) => event.type === "spawnerError")).toBe(false);
+    session.dispose();
+  });
+
+  it("重开返回错误或哈希不一致时回退并提示", async () => {
+    const cases: Array<{ name: string; recreate: () => Promise<{ runner?: LuaScriptRunner; error?: string }>; expected: string }> = [
+      { name: "error", recreate: async () => ({ error: "load failed" }), expected: "load failed" },
+      {
+        name: "hash mismatch",
+        recreate: async () => {
+          let other!: FakeRunner;
+          other = new FakeRunner((ctx, seq) => waitResult(other, seq));
+          Object.defineProperty(other, "scriptHash", { value: "z".repeat(64) });
+          return { runner: other };
+        },
+        expected: "scriptHash 不一致",
+      },
+    ];
+    for (const testCase of cases) {
+      const errors: string[] = [];
+      let runner!: FakeRunner;
+      runner = new FakeRunner((_ctx, seq) => waitResult(runner, seq));
+      const { fc, session } = setup(
+        { durationMs: 500, logSampleHz: 60 },
+        { script: runner, recreateScript: testCase.recreate, onScriptError: (message) => errors.push(message) },
+      );
+      await startPlaying(fc, session);
+      await session.restart();
+      await flushMicrotasks();
+      expect(errors, testCase.name).toHaveLength(1);
+      expect(errors[0], testCase.name).toContain(testCase.expected);
+      expect(session.snapshot().state, testCase.name).toBe("playing");
+      expect(session.snapshot().frame.targets, testCase.name).toHaveLength(1);
+      session.dispose();
+    }
+  });
+
+  it("连续重开与 dispose 竞态：过期重建 runner 被释放且不触碰状态", async () => {
+    const oldRunner = new FakeRunner((ctx, seq) => waitResult(oldRunner, seq));
+    const d1 = Promise.withResolvers<{ runner?: LuaScriptRunner; error?: string }>();
+    const d2 = Promise.withResolvers<{ runner?: LuaScriptRunner; error?: string }>();
+    const d3 = Promise.withResolvers<{ runner?: LuaScriptRunner; error?: string }>();
+    const queue = [d1.promise, d2.promise, d3.promise];
+    const recreate = () => queue.shift()!;
+    const { fc, session } = setup(
+      { durationMs: 1000, logSampleHz: 60 },
+      { script: oldRunner, recreateScript: recreate },
+    );
+    await startPlaying(fc, session);
+    const firstRestart = session.restart();
+    const secondRestart = session.restart();
+    expect(oldRunner.disposed).toBe(1);
+    let r1!: FakeRunner;
+    r1 = new FakeRunner((ctx, seq) => spawnResult(r1, seq, 50, 0.25, 0.25));
+    d1.resolve({ runner: r1 });
+    await firstRestart;
+    expect(r1.disposed).toBe(1);
+    expect(r1.calls).toHaveLength(0);
+    expect(session.snapshot().state).toBe("idle");
+    let r2!: FakeRunner;
+    r2 = new FakeRunner((ctx, seq) => {
+      if (seq === 1) return spawnResult(r2, seq, ctx.timeMs + 40, 0.25, 0.25);
+      return waitResult(r2, seq);
+    });
+    d2.resolve({ runner: r2 });
+    await secondRestart;
+    await flushMicrotasks();
+    expect(session.snapshot().state).toBe("playing");
+    expect(r2.calls).toHaveLength(1);
+    pump(fc, 55);
+    await flushMicrotasks();
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+
+    const thirdRestart = session.restart();
+    expect(r2.disposed).toBe(1);
+    session.dispose();
+    let r3!: FakeRunner;
+    r3 = new FakeRunner((ctx, seq) => spawnResult(r3, seq, 100, 0.25, 0.25));
+    d3.resolve({ runner: r3 });
+    await thirdRestart;
+    await flushMicrotasks();
+    expect(r3.disposed).toBe(1);
+    expect(r3.calls).toHaveLength(0);
+    expect(session.snapshot().state).toBe("idle");
+    pump(fc, 500);
+    expect(session.snapshot().state).toBe("idle");
+    expect(session.snapshot().frame.targets).toHaveLength(0);
+  });
+
+  it("脚本局结算后重开：全新 runner 生效、状态与结果重置并再次触发 onEnd", async () => {
+    let oldRunner!: FakeRunner;
+    oldRunner = new FakeRunner((ctx, seq) => {
+      if (seq === 1) return spawnResult(oldRunner, seq, 50, 0.25, 0.25);
+      return waitResult(oldRunner, seq);
+    });
+    let fresh!: FakeRunner;
+    fresh = new FakeRunner((ctx, seq) => {
+      if (seq === 1) return spawnResult(fresh, seq, 50, 0.25, 0.25);
+      return waitResult(fresh, seq);
+    });
+    const ends: number[] = [];
+    const { fc, session } = setup(
+      { durationMs: 100, logSampleHz: 60 },
+      { script: oldRunner, recreateScript: async () => ({ runner: fresh }) },
+    );
+    session.onEnd((result) => ends.push(result.durationMs));
+    await startPlaying(fc, session);
+    pump(fc, 150);
+    await flushMicrotasks();
+    expect(session.snapshot().state).toBe("result");
+    expect(ends).toHaveLength(1);
+    expect(oldRunner.disposed).toBe(1);
+    await session.restart();
+    await flushMicrotasks();
+    expect(session.snapshot().state).toBe("playing");
+    expect(session.snapshot().result).toBeNull();
+    expect(session.snapshot().frame.targets).toHaveLength(0);
+    pump(fc, 150);
+    await flushMicrotasks();
+    expect(session.snapshot().state).toBe("result");
+    expect(ends).toHaveLength(2);
+    expect(fresh.disposed).toBe(1);
   });
 
   it("初始化失败：立即回调、日志记 spawnerError、退回内置均匀生成且命中后正常补位", async () => {
@@ -1216,17 +1440,140 @@ describe("会话脚本调度：真实 Lua 运行器", () => {
     }
   }
 
-  async function realRunner(source: string, runId: string, seed = 11, scriptParams: Record<string, unknown> = {}) {
+  async function realRunner(
+    source: string,
+    runId: string,
+    seed = 11,
+    scriptParams: Record<string, unknown> = {},
+    scriptId = "real.lua",
+  ) {
     const sandbox = await openLuaSandbox({
       wasmLocation: WASM_PATH,
       source,
-      scriptId: "real.lua",
+      scriptId,
       seed,
       params: scriptParams,
       limits: resolveLuaLimits(),
     });
-    return new NodeLuaRunner(sandbox, runId, "real.lua");
+    return new NodeLuaRunner(sandbox, runId, scriptId);
   }
+
+  const CENTER_SOURCE = composePositionScript(
+    "center",
+    'function next_spawn(ctx)\n  return position_spawn("center", ctx)\nend',
+  );
+
+  function realisticBeats(count: number): number[] {
+    const gaps = [234, 280, 326, 350, 438];
+    const beats: number[] = [];
+    let t = 237;
+    for (let i = 0; i < count; i++) {
+      beats.push(t);
+      t += gaps[i % gaps.length]!;
+    }
+    return beats;
+  }
+
+  function musicSpawner(beats: number[], limit: number): SpawnerConfig {
+    return spawner({
+      timing: {
+        mode: "music", delayMs: 0, jitterMs: 0, intervalMs: 0, maxAlive: limit,
+        beatsMs: beats, beatStep: 1, leadMs: 1000,
+        lifetime: { mode: "count", limit },
+      },
+      placement: { strategy: "center", region: { cx: 0.5, cy: 0.5, w: 0.6, h: 0.6 }, minDistancePx: 0 },
+    });
+  }
+
+  function centerParams(leadMs: number): Record<string, unknown> {
+    return {
+      ...POSITION_PARAM_DEFAULTS,
+      region: { cx: 0.5, cy: 0.5, w: 0.6, h: 0.6 },
+      radiusPx: 120,
+      thresholdPx: 200,
+      minDistancePx: 0,
+      leadMs,
+    };
+  }
+
+  function musicSessionConfig(
+    runner: LuaScriptRunner,
+    durationMs: number,
+    beats: number[],
+    leadMs: number,
+    limit = 5,
+  ): Partial<SessionConfig> {
+    return {
+      durationMs,
+      scriptId: "center",
+      scriptHash: runner.scriptHash,
+      scriptParams: centerParams(leadMs),
+      scriptBeats: beats,
+      scriptBeatPolicy: { skipLeadMs: leadMs },
+      rhythm: { trackId: "track", displayName: "测试曲", analyzerVersion: "v1" },
+      logSampleHz: 60,
+      spawner: musicSpawner(beats, limit),
+    };
+  }
+
+  async function pumpWithFlush(fc: FakeClock, session: SessionController, ms: number): Promise<void> {
+    for (let done = 0; done < ms; done += 20) {
+      pump(fc, Math.min(20, ms - done));
+      await flushMicrotasks();
+    }
+  }
+
+  it("真实 Lua 脚本：重开使用全新 Lua 状态、同种子同配置且计数重置", async () => {
+    const source = `
+      local count = 0
+      function next_spawn(ctx)
+        count = count + 1
+        if count == 1 then
+          return { at_ms = ctx.time_ms + 40, x = 0.1 + ctx.random() * 0.8, y = 0.1 + ctx.random() * 0.8 }
+        end
+        return nil
+      end
+    `;
+    const runner = await realRunner(source, "run-real-first", 11);
+    const replacement = await realRunner(source, "run-real-replay", 11);
+    const { fc, session } = setup(
+      {
+        durationMs: 1000,
+        runId: "run-real",
+        scriptId: "real.lua",
+        scriptHash: runner.scriptHash,
+        scriptParams: { delayMs: 0 },
+        logSampleHz: 60,
+      },
+      { script: runner, recreateScript: async () => ({ runner: replacement }) },
+    );
+    await startPlaying(fc, session);
+    pump(fc, 55);
+    await flushMicrotasks();
+    const firstTarget = session.snapshot().frame.targets[0]!;
+    expect(firstTarget.id).toBe("t1");
+    expect(session.snapshot().frame.targets).toHaveLength(1);
+
+    await session.restart();
+    await flushMicrotasks();
+    expect(runner.disposed).toBe(1);
+    expect(replacement.seq).toBe(1);
+    pump(fc, 55);
+    await flushMicrotasks();
+    const replayed = session.snapshot().frame.targets[0]!;
+    expect(replayed.id).toBe("t1");
+    expect(replayed.x).toBeCloseTo(firstTarget.x, 9);
+    expect(replayed.y).toBeCloseTo(firstTarget.y, 9);
+    pump(fc, 1000);
+    await flushMicrotasks();
+    expect(replacement.disposed).toBe(1);
+    const log = session.snapshot().result!.log!;
+    expect(log.scriptId).toBe("real.lua");
+    expect(log.scriptHash).toBe(runner.scriptHash);
+    expect(log.config.scriptParams).toEqual({ delayMs: 0 });
+    expect(log.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+  });
 
   it("真实 Lua 脚本：正常生成、命中后等待、结算释放", async () => {
     const runner = await realRunner(`
@@ -1339,5 +1686,317 @@ describe("会话脚本调度：真实 Lua 运行器", () => {
     expect(event?.meta?.message).toContain("real boom");
     expect(log.events.some((item) => item.type === "spawn")).toBe(true);
     expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+  });
+
+  it("真实 Lua 中心脚本：624 拍、拍距 234–438ms、leadMs=1000 时跳过已来不及拍点并持续出靶", async () => {
+    const beats = realisticBeats(624);
+    const runner = await realRunner(CENTER_SOURCE, "run-real-lead1000", 11, centerParams(1000));
+    const errors: string[] = [];
+    const { fc, session } = setup(
+      { runId: "run-real-lead1000", ...musicSessionConfig(runner, beats.at(-1)! + 500, beats, 1000, 5) },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    pump(fc, 100);
+    await flushMicrotasks();
+    const first = session.snapshot().frame.targets[0];
+    expect(first).toBeDefined();
+    expect(first!.beatMs).toBe(1077);
+    expect(first!.bornAtMs).toBeGreaterThanOrEqual(77);
+    expect(first!.bornAtMs).toBeLessThanOrEqual(77 + STEP * 4);
+    expect(first!.x).toBeCloseTo(400, 6);
+    expect(first!.y).toBeCloseTo(300, 6);
+    expect(errors).toEqual([]);
+
+    await pumpWithFlush(fc, session, 700);
+    expect(session.snapshot().state).toBe("playing");
+    expect(session.snapshot().frame.targets.map((target) => target.beatMs)).toEqual([1077, 1427, 1865]);
+    expect(runner.seq).toBeGreaterThan(2);
+    expect(errors).toEqual([]);
+    session.dispose();
+  });
+
+  it("真实 Lua 中心脚本：leadMs=1000 时 beatMs 与命中 beatOffsetMs 对应最早可排拍点", async () => {
+    const beats = realisticBeats(624).filter((beat) => beat <= 1500);
+    expect(beats).toEqual([237, 471, 751, 1077, 1427]);
+    const runner = await realRunner(CENTER_SOURCE, "run-real-lead-hit", 11, centerParams(1000));
+    const errors: string[] = [];
+    const { fc, session } = setup(
+      { runId: "run-real-lead-hit", ...musicSessionConfig(runner, 1600, beats, 1000, 5) },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    pump(fc, 100);
+    await flushMicrotasks();
+    const target = session.snapshot().frame.targets[0]!;
+    expect(target.beatMs).toBe(1077);
+    expect(target.bornAtMs).toBeGreaterThanOrEqual(77);
+    expect(target.bornAtMs).toBeLessThanOrEqual(77 + STEP * 4);
+    const elapsedAtHit = session.snapshot().elapsedMs;
+    const crosshair = session.snapshot().frame.crosshair;
+    session.moveBy(target.x - crosshair.x, target.y - crosshair.y);
+    expect(session.click()).toBe(true);
+    await flushMicrotasks();
+    await pumpWithFlush(fc, session, 1700);
+    const result = session.snapshot().result!;
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]!.beatOffsetMs).toBe(Math.round(elapsedAtHit - 1077));
+    expect(result.targetsSeen).toBeGreaterThanOrEqual(2);
+    const log = result.log!;
+    expect(log.config.scriptParams).toMatchObject({ leadMs: 1000 });
+    expect(log.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(() => decodeRoundLog(encodeRoundLog(log))).not.toThrow();
+    expect(errors).toEqual([]);
+  });
+
+  it("真实 Lua 中心脚本：连续拍按 count 存活替换最旧且无异常", async () => {
+    const beats = realisticBeats(624).filter((beat) => beat <= 2000);
+    expect(beats).toEqual([237, 471, 751, 1077, 1427, 1865]);
+    const runner = await realRunner(CENTER_SOURCE, "run-real-lead-count", 11, centerParams(1000));
+    const errors: string[] = [];
+    const { fc, session } = setup(
+      { runId: "run-real-lead-count", ...musicSessionConfig(runner, 2000, beats, 1000, 2) },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    await pumpWithFlush(fc, session, 950);
+    const alive = session.snapshot().frame.targets;
+    expect(alive.map((target) => target.beatMs)).toEqual([1427, 1865]);
+    expect(alive[0]!.bornAtMs).toBeGreaterThanOrEqual(427);
+    expect(alive[0]!.bornAtMs).toBeLessThanOrEqual(427 + STEP * 3);
+    expect(alive[1]!.bornAtMs).toBeGreaterThanOrEqual(865);
+    expect(alive[1]!.bornAtMs).toBeLessThanOrEqual(865 + STEP * 3);
+    await pumpWithFlush(fc, session, 1200);
+    const result = session.snapshot().result!;
+    expect(result.targetsSeen).toBe(3);
+    expect(result.misses).toBe(1);
+    expect(result.log!.targets.map((row) => row.endReason)).toEqual([3, 4, 4]);
+    expect(result.log!.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("真实 Lua 中心脚本：显式小提前量 leadMs=250 正常按拍前出靶", async () => {
+    const beats = [500, 800, 1200];
+    const runner = await realRunner(CENTER_SOURCE, "run-real-small-lead", 11, centerParams(250));
+    const errors: string[] = [];
+    const { fc, session } = setup(
+      {
+        runId: "run-real-small-lead",
+        ...musicSessionConfig(runner, 1400, beats, 250, 5),
+        scriptParams: centerParams(250),
+      },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    pump(fc, 260);
+    await flushMicrotasks();
+    const first = session.snapshot().frame.targets[0]!;
+    expect(first.beatMs).toBe(500);
+    expect(first.bornAtMs).toBeGreaterThanOrEqual(250);
+    expect(first.bornAtMs).toBeLessThanOrEqual(250 + STEP * 3);
+    await pumpWithFlush(fc, session, 1250);
+    const result = session.snapshot().result!;
+    expect(result.targetsSeen).toBe(3);
+    expect(result.log!.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("真实 Lua 中心脚本：整段无可排拍点与曲尾无未来拍点均干净等待，不报错不忙轮询", async () => {
+    const noBeatRunner = await realRunner(CENTER_SOURCE, "run-real-no-beat", 11, centerParams(1000));
+    const noBeatErrors: string[] = [];
+    const first = setup(
+      {
+        runId: "run-real-no-beat",
+        ...musicSessionConfig(noBeatRunner, 600, [200, 400], 1000, 5),
+      },
+      { script: noBeatRunner, onScriptError: (message) => noBeatErrors.push(message) },
+    );
+    await startPlaying(first.fc, first.session);
+    pump(first.fc, 700);
+    await flushMicrotasks();
+    const emptyResult = first.session.snapshot().result!;
+    expect(emptyResult.targetsSeen).toBe(0);
+    expect(emptyResult.log!.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(noBeatErrors).toEqual([]);
+    expect(noBeatRunner.seq).toBe(1);
+    expect(noBeatRunner.disposed).toBe(1);
+
+    const nearEndRunner = await realRunner(CENTER_SOURCE, "run-real-near-end", 11, centerParams(280));
+    const nearEndErrors: string[] = [];
+    const second = setup(
+      {
+        runId: "run-real-near-end",
+        ...musicSessionConfig(nearEndRunner, 1200, [500, 1000, 1500], 280, 5),
+        scriptParams: centerParams(280),
+      },
+      { script: nearEndRunner, onScriptError: (message) => nearEndErrors.push(message) },
+    );
+    await startPlaying(second.fc, second.session);
+    await pumpWithFlush(second.fc, second.session, 1300);
+    const nearResult = second.session.snapshot().result!;
+    expect(nearResult.targetsSeen).toBe(2);
+    expect(nearResult.log!.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(nearEndErrors).toEqual([]);
+  });
+
+  it("本地自定义脚本语义不变：宿主不按自身 leadMs 跳过 next_beat_ms", async () => {
+    const runner = await realRunner(
+      'function next_spawn(ctx)\n  if ctx.next_beat_ms == nil then return nil end\n  return { at_ms = ctx.next_beat_ms, x = 0.5, y = 0.5 }\nend',
+      "run-real-custom",
+      11,
+      { leadMs: 1000 },
+    );
+    const errors: string[] = [];
+    const beats = [200, 1200];
+    const { fc, session } = setup(
+      {
+        durationMs: 400,
+        runId: "run-real-custom",
+        scriptId: "custom.lua",
+        scriptHash: runner.scriptHash,
+        scriptParams: { leadMs: 1000 },
+        scriptBeats: beats,
+        rhythm: { trackId: "track", displayName: "测试曲", analyzerVersion: "v1" },
+        logSampleHz: 60,
+        spawner: musicSpawner(beats, 5),
+      },
+      { script: runner, onScriptError: (message) => errors.push(message) },
+    );
+    await startPlaying(fc, session);
+    pump(fc, 205);
+    await flushMicrotasks();
+    const target = session.snapshot().frame.targets[0]!;
+    expect(target.beatMs).toBe(200);
+    expect(target.bornAtMs).toBeGreaterThanOrEqual(200);
+    expect(target.bornAtMs).toBeLessThanOrEqual(200 + STEP * 2);
+    await pumpWithFlush(fc, session, 500);
+    const result = session.snapshot().result!;
+    expect(result.targetsSeen).toBe(1);
+    expect(result.log!.events.some((event) => event.type === "spawnerError")).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("真实 setup + main 写入裸 runner ID 与重开：内置脚本策略仍生效；本地脚本名不跳过", async () => {
+    const beats = realisticBeats(624).filter((beat) => beat <= 2500);
+    const trackId = "a".repeat(64);
+    const prefs = {
+      ...defaultPreferences(),
+      mode: "music" as const,
+      leadMs: 0,
+      beatStep: 1,
+      aliveMode: "count" as const,
+      aliveLimit: 5,
+      spawnScript: "center.lua",
+      spawnParams: { thresholdPx: 200 },
+      musicId: `library:${trackId}`,
+      musicName: "测试曲",
+      durationMode: "track" as const,
+      rounds: 1,
+      musicRepeat: "single" as const,
+    };
+    const training = {
+      ...defaultTraining(),
+      durationSec: 3,
+      radiusPx: 10,
+      areaW: 0.6,
+      areaH: 0.6,
+      refreshDelayMs: 0,
+      preset: "custom" as const,
+    };
+    const setupResult = buildSessionSetup({
+      training,
+      preferences: prefs,
+      settings: { ...defaultSettings(), preferences: prefs },
+      runId: "run-main-center",
+      seed: 11,
+      canvas: { w: 800, h: 600 },
+      logSampleHz: 60,
+      beats,
+      personalLeadMs: 1279,
+      countdownMs: 0,
+      durationMs: 2500,
+      musicId: `library:${trackId}`,
+      musicName: "测试曲",
+    });
+    expect(setupResult.ok).toBe(true);
+    if (!setupResult.ok) return;
+    const config = setupResult.config;
+    expect(config.scriptId).toBe("center.lua");
+    expect(config.scriptParams).toMatchObject({ leadMs: 1000, thresholdPx: 200 });
+    expect(config.scriptBeatPolicy).toEqual({ skipLeadMs: 1000 });
+
+    const runner = await realRunner(CENTER_SOURCE, "run-main-center", 11, config.scriptParams ?? {}, "center");
+    const replacement = await realRunner(CENTER_SOURCE, "run-main-center-2", 11, config.scriptParams ?? {}, "center");
+    // main.ts launchRound 会把 session.scriptId 改成 runner 的裸 ID。
+    config.scriptId = runner.scriptId;
+    config.scriptHash = runner.scriptHash;
+    const errors: string[] = [];
+    const first = setup(config, {
+      script: runner,
+      recreateScript: async () => ({ runner: replacement }),
+      onScriptError: (message) => errors.push(message),
+    });
+    await startPlaying(first.fc, first.session);
+    pump(first.fc, 100);
+    await flushMicrotasks();
+    const target = first.session.snapshot().frame.targets[0];
+    expect(target?.beatMs).toBe(1077);
+    expect(target?.bornAtMs).toBeGreaterThanOrEqual(77);
+    expect(target?.bornAtMs).toBeLessThanOrEqual(77 + STEP * 4);
+    expect(errors).toEqual([]);
+
+    await first.session.restart();
+    await flushMicrotasks();
+    pump(first.fc, 100);
+    await flushMicrotasks();
+    const restarted = first.session.snapshot().frame.targets[0];
+    expect(restarted?.beatMs).toBe(1077);
+    expect(restarted?.bornAtMs).toBeGreaterThanOrEqual(77);
+    expect(errors).toEqual([]);
+    first.session.dispose();
+    expect(replacement.disposed).toBe(1);
+
+    const customPrefs = { ...prefs, spawnScript: "custom.lua", spawnParams: { leadMs: 1000 } };
+    const customSetup = buildSessionSetup({
+      training,
+      preferences: customPrefs,
+      settings: { ...defaultSettings(), preferences: customPrefs },
+      runId: "run-main-custom",
+      seed: 11,
+      canvas: { w: 800, h: 600 },
+      logSampleHz: 60,
+      beats: [200, 1200],
+      personalLeadMs: 1279,
+      countdownMs: 0,
+      durationMs: 400,
+      musicId: `library:${trackId}`,
+      musicName: "测试曲",
+    });
+    expect(customSetup.ok).toBe(true);
+    if (!customSetup.ok) return;
+    const customConfig = customSetup.config;
+    expect(customConfig.scriptId).toBe("custom.lua");
+    expect(customConfig.scriptBeatPolicy).toBeUndefined();
+    expect(customConfig.scriptBeats).toEqual([200, 1200]);
+    const customRunner = await realRunner(
+      'function next_spawn(ctx)\n  if ctx.next_beat_ms == nil then return nil end\n  return { at_ms = ctx.next_beat_ms, x = 0.5, y = 0.5 }\nend',
+      "run-main-custom",
+      11,
+      customConfig.scriptParams ?? {},
+      "custom.lua",
+    );
+    customConfig.scriptId = customRunner.scriptId;
+    customConfig.scriptHash = customRunner.scriptHash;
+    const customErrors: string[] = [];
+    const custom = setup(customConfig, {
+      script: customRunner,
+      onScriptError: (message) => customErrors.push(message),
+    });
+    await startPlaying(custom.fc, custom.session);
+    pump(custom.fc, 205);
+    await flushMicrotasks();
+    expect(custom.session.snapshot().frame.targets[0]?.beatMs).toBe(200);
+    expect(customErrors).toEqual([]);
+    custom.session.dispose();
   });
 });

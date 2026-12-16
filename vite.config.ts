@@ -6,6 +6,11 @@ const { version } = JSON.parse(readFileSync(new URL("./package.json", import.met
 export default defineConfig({
   // 版本只在 package.json 维护，界面与构建共用同一份。
   define: { __APP_VERSION__: JSON.stringify(version) },
+  optimizeDeps: {
+    // wasmoon 只在按需加载的 Lua Worker 内使用，不在入口静态扫描图中；
+    // 显式预打包，避免首次选脚本时运行期发现新依赖并重写优化缓存。
+    include: ["wasmoon"],
+  },
   server: {
     strictPort: true,
     fs: {

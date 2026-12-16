@@ -439,6 +439,14 @@ body[data-route=settings] #app { padding: 0; }
 }
 .pref-preview em { font: 600 42px var(--font-sans); }
 
+/* 深色说明卡：仅换底色与文字色，排版沿用 .pref-note。 */
+.pref-note.pref-note--dark {
+  margin-top: 0;
+  background: var(--preview);
+  color: var(--preview-ink);
+}
+.pref-note.pref-note--dark strong { color: var(--preview-ink); }
+
 /* 鼠标校准示意图：细横线 + 两端箭头 + 下方刻度；鼠标用伪元素描边。 */
 .pref-preview:has(.pref-mouse) {
   background:
@@ -620,16 +628,6 @@ body[data-route=settings] #app { padding: 0; }
 }
 .pref-basic .pref-row > span:first-child { font-size: 17px; }
 .pref-basic .pref-advanced > summary { padding: 6px 0; }
-.pref-actions {
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.pref-actions > span:first-child { margin-right: 0; min-width: 84px; }
-.pref-actions button {
-  min-height: 40px;
-  padding: 6px 12px;
-  white-space: nowrap;
-}
 .prefs nav .pref-nav-more {
   display: grid;
   gap: clamp(6px, 1.78vh, 16px);
@@ -670,4 +668,120 @@ body[data-route=settings] #app { padding: 0; }
 .pref-advanced__body { display: grid; }
 @media (max-width: 1150px) {
   .pref-basic .pref-row { min-height: 58px; }
+}
+
+/* ───────────────────────── 配置文件编辑器 ───────────────────────── */
+.prefs .pref-content--config {
+  display: block;
+  padding-bottom: var(--space-6);
+}
+.pref-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.pref-config__label {
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+.prefs .pref-config textarea {
+  display: block;
+  width: 100%;
+  height: clamp(260px, 40vh, 460px);
+  min-height: 220px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+  overflow-y: auto;
+  resize: vertical;
+}
+.pref-config__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.prefs .pref-config__toolbar button {
+  min-height: 38px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--font-md);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prefs .pref-config__toolbar button:hover { background: var(--accent-soft); color: var(--accent); }
+.prefs .pref-config .pref-note {
+  margin-top: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--font-md);
+  line-height: 1.65;
+}
+.prefs .pref-config .pref-note strong { margin-bottom: 4px; font-size: var(--font-lg); }
+.prefs .pref-config [data-hook=config-errors][role=alert] {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.prefs .pref-config [data-hook=config-errors][role=alert] strong { color: var(--danger); }
+.pref-help {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--font-md);
+}
+.pref-help > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 16px;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.pref-help > summary::-webkit-details-marker { display: none; }
+.pref-help > summary::after { content: "展开 ▾"; color: var(--muted); font-size: var(--font-base); font-weight: 500; }
+.pref-help[open] > summary::after { content: "收起 ▴"; }
+.pref-help ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0 16px 12px 30px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.pref-config :is(textarea, button, .pref-help, .pref-help > summary) { scroll-margin-bottom: 150px; }
+
+@media (max-width: 700px) {
+  .prefs .pref-config textarea {
+    /* 视口高度预算：保证 390×844 首屏 4 个操作按钮都在粘性 footer 之上；仍可纵向拖拽放大。 */
+    height: clamp(220px, calc(100dvh - 550px), 380px);
+    min-height: 220px;
+    padding: 12px;
+    font-size: 13px;
+  }
+  .pref-config__label { font-size: 16px; }
+  .prefs .pref-config__toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .prefs .pref-config__toolbar button { width: 100%; }
+  .pref-config :is(textarea, button, .pref-help, .pref-help > summary) { scroll-margin-bottom: 112px; }
 }

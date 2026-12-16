@@ -850,6 +850,11 @@ export interface SessionConfig {
   scriptParams?: Record<string, unknown>;
   /** 脚本跟拍用拍点（相对 ms）；不写入日志头。 */
   scriptBeats?: readonly number[];
+  /**
+   * 内置跟拍位置脚本的宿主拍点策略（由 buildSessionSetup 根据请求脚本、模式与最终参数显式给出）。
+   * 设置后，请求前跳过早于 elapsed + skipLeadMs + 最小异步提前量的拍点；未设置时保持直接下一未消费拍点。
+   */
+  scriptBeatPolicy?: { skipLeadMs: number };
 }
 
 export interface RenderHud {
@@ -918,7 +923,7 @@ export interface SessionController {
   start(): void;
   pause(): void;
   resume(): void;
-  restart(): void;
+  restart(): Promise<void>;
   dispose(): void;
   /** 输入层调用：相对移动准星（CSS px） */
   moveBy(dx: number, dy: number): void;
@@ -1032,6 +1037,8 @@ export interface SessionDeps {
   script?: LuaScriptRunner;
   /** 脚本初始化失败原因；由主线程初始化后传入。 */
   scriptError?: string;
+  /** 重开脚本轮次时重建全新 Lua 状态；失败时返回 error 并回退内置均匀生成。 */
+  recreateScript?: () => Promise<{ runner?: LuaScriptRunner; error?: string }>;
   /** 脚本运行错误回调（含初始化失败），用于 HUD 可见提示。 */
   onScriptError?: (message: string) => void;
   /** 每帧渲染回调 */

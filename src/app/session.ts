@@ -30,6 +30,7 @@ import {
 } from "./spawn";
 import { createLogRecorder, snapshotLogSettings, type LogRecorder } from "./log";
 import { autoLeadMs, validReactionMs } from "./lead";
+import { POSITION_MIN_LEAD_MS } from "../game/lua/position";
 import {
   createScriptBeatCursor,
   scriptMaxSpawns,
@@ -65,12 +66,18 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   const specById = new Map<string, TargetSpec>(spawner.targets.map((spec) => [spec.id, spec]));
   const specIndexById = new Map<string, number>(spawner.targets.map((spec, index) => [spec.id, index]));
 
-  const scriptInitError: string | null = deps.scriptError !== undefined
+  let scriptInitError: string | null = deps.scriptError !== undefined
     ? (deps.scriptError || "脚本初始化失败")
     : null;
-  const scriptMode = scriptInitError !== null || deps.script !== undefined;
-  const scriptIdForLog = config.scriptId ?? deps.script?.scriptId ?? null;
-  const scriptHashForLog = config.scriptHash ?? deps.script?.scriptHash ?? null;
+  const scriptMode = scriptInitError !== null || deps.script !== undefined || deps.recreateScript !== undefined;
+  if (scriptMode && scriptInitError === null && deps.script === undefined) {
+    scriptInitError = "脚本运行器未提供";
+  }
+  let activeScript: LuaScriptRunner | undefined = deps.script;
+  let knownScriptId: string | null = activeScript?.scriptId ?? null;
+  let knownScriptHash: string | null = activeScript?.scriptHash ?? null;
+  let scriptIdForLog: string | null = config.scriptId ?? deps.script?.scriptId ?? null;
+  let scriptHashForLog: string | null = config.scriptHash ?? deps.script?.scriptHash ?? null;
   const timing = spawner.timing;
 
   // 未实现的调度/运动模式必须立即失败，避免静默退化成别的行为。
@@ -103,11 +110,20 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     (typeof configuredLeadMs === "number" && Number.isFinite(configuredLeadMs))
     || (timing.mode === "music" && config.scriptBeats !== undefined && config.scriptBeats.length > 0)
   );
+  // 内置跟拍位置脚本：宿主按 setup 显式给出的策略跳过已来不及的拍（与原生排程一致），
+  // 使 next_beat_ms 始终是最早可排拍点；策略不依赖运行时/日志中的脚本名。
+  const beatSkipLeadMs = config.scriptBeatPolicy
+    && typeof config.scriptBeatPolicy.skipLeadMs === "number"
+    && Number.isFinite(config.scriptBeatPolicy.skipLeadMs)
+    ? Math.max(0, config.scriptBeatPolicy.skipLeadMs)
+    : null;
   const scriptLifetime = timing.lifetime;
   const fallbackDelayMs = Number.isFinite(timing.delayMs) ? Math.min(10_000, Math.max(0, timing.delayMs)) : 0;
   const fallbackJitterMs = Number.isFinite(timing.jitterMs) ? Math.min(10_000, Math.max(0, timing.jitterMs)) : 0;
   let fallbackActive = scriptInitError !== null;
-  let scriptRunnerDisposed = false;
+  let disposed = false;
+  let restartPending = false;
+  let restartToken = 0;
 
   let state: SessionState = "idle";
   let stateBeforePause: ActiveState = "countdown";
@@ -157,14 +173,19 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     }
   }
 
-  function disposeScript(): void {
-    if (scriptRunnerDisposed) return;
-    scriptRunnerDisposed = true;
+  function disposeRunner(runner: LuaScriptRunner | undefined): void {
+    if (!runner) return;
     try {
-      deps.script?.dispose();
+      runner.dispose();
     } catch {
       /* Worker 已释放 */
     }
+  }
+
+  function disposeActiveScript(): void {
+    const runner = activeScript;
+    activeScript = undefined;
+    disposeRunner(runner);
   }
 
   const loop = createLoop(clock, {
@@ -241,7 +262,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     recorder?.event({ tUs: toUs(elapsedMs), type: "spawnerError", meta: { code, message: clipped } });
   }
 
-  function resetRun(): void {
+  function resetRoundState(): void {
     scriptGeneration++;
     pendingPlan = null;
     scriptInFlight = false;
@@ -268,10 +289,16 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     pendingReloads = [];
     result = null;
     endFired = false;
+    recorder = null;
+    nextSampleMs = 0;
     crosshair.x = canvas.w / 2;
     crosshair.y = canvas.h / 2;
     resetTargetCycle(spawner);
     resetTargetCycle(fallbackSpawner);
+  }
+
+  function resetRun(): void {
+    resetRoundState();
     recorder = logHz === 0 ? null : createLogRecorder(logHz, {
       runId: config.runId,
       canvas: { width: canvas.w, height: canvas.h, dpr: config.dpr ?? 1 },
@@ -281,7 +308,6 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
       scriptId: scriptIdForLog,
       scriptHash: scriptHashForLog,
     });
-    nextSampleMs = 0;
     if (scriptInitError !== null) logSpawnerErrorEvent("init", scriptInitError);
     if (pendingRoundScriptError !== null) {
       const pendingError = pendingRoundScriptError;
@@ -522,7 +548,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     scriptInFlight = false;
     scriptDirty = false;
     scriptGeneration++;
-    disposeScript();
+    disposeActiveScript();
     logSpawnerErrorEvent(code, message);
     notifyScriptError(message);
     if (alive.length < maxAliveLimit) pendingReloads.push({ atMs: elapsedMs });
@@ -614,8 +640,8 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   }
 
   function requestScript(): void {
-    if (!scriptMode || fallbackActive || scriptRunnerDisposed) return;
-    const runner = deps.script;
+    if (!scriptMode || fallbackActive) return;
+    const runner = activeScript;
     if (!runner || state !== "playing" || pendingPlan !== null || scriptInFlight) return;
     if (scriptTargetsAtCap()) {
       scriptDirty = false;
@@ -624,6 +650,9 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     scriptDirty = false;
     scriptInFlight = true;
     const generation = scriptGeneration;
+    if (beatSkipLeadMs !== null) {
+      scriptBeats.skipBefore(elapsedMs + beatSkipLeadMs + POSITION_MIN_LEAD_MS);
+    }
     const ctx = buildScriptContext();
     const requestBeatMs = scriptTracksBeats ? ctx.nextBeatMs : null;
     let pending: Promise<LuaNextResult>;
@@ -636,13 +665,13 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     }
     Promise.resolve(pending).then(
       (result) => {
-        if (generation !== scriptGeneration || fallbackActive || scriptRunnerDisposed) return;
+        if (generation !== scriptGeneration || fallbackActive || activeScript !== runner) return;
         if (state !== "playing" && state !== "paused") return;
         scriptInFlight = false;
         handleScriptResult(runner, result, requestBeatMs);
       },
       (error) => {
-        if (generation !== scriptGeneration || fallbackActive || scriptRunnerDisposed) return;
+        if (generation !== scriptGeneration || fallbackActive || activeScript !== runner) return;
         if (state !== "playing" && state !== "paused") return;
         scriptInFlight = false;
         handleScriptFailure("worker-error", error instanceof Error ? error.message : String(error));
@@ -652,7 +681,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
 
   /** 打开、计划消费、命中、到期、下一拍：只在无待执行计划时推进脚本。 */
   function scriptEvent(): void {
-    if (!scriptMode || fallbackActive || scriptRunnerDisposed) return;
+    if (!scriptMode || fallbackActive) return;
     if (state !== "playing" || pendingPlan !== null) return;
     if (scriptTargetsAtCap()) return;
     if (scriptInFlight) {
@@ -793,7 +822,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     pendingPlan = null;
     scriptInFlight = false;
     scriptDirty = false;
-    disposeScript();
+    disposeActiveScript();
     loop.stop();
     if (endFired) return;
     endFired = true;
@@ -855,7 +884,7 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
   }
 
   function start(): void {
-    if (state !== "idle") return;
+    if (state !== "idle" || restartPending) return;
     beginCountdown();
   }
 
@@ -874,30 +903,115 @@ export function createSession(deps: SessionDeps, config: SessionConfig): Session
     recorder?.event({ tUs: toUs(elapsedMs), type: "resume" });
   }
 
-  function restart(): void {
-    if (scriptMode && !fallbackActive) {
-      // Lua 状态跨调用有状态，重开不能复用；释放 Worker 并明确退回内置均匀生成。
-      scriptGeneration++;
-      pendingPlan = null;
-      scriptInFlight = false;
-      scriptDirty = false;
-      disposeScript();
-      fallbackActive = true;
-      const message = "脚本重开需要重新加载，已退回内置均匀生成";
-      pendingRoundScriptError = { code: "disposed", message };
-      notifyScriptError(message);
+  function formatRestartFailure(error: unknown): string {
+    const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    return raw.trim() || "脚本重开失败，已退回内置均匀生成";
+  }
+
+  function recreatedRunnerError(outcome: unknown): string | null {
+    if (typeof outcome !== "object" || outcome === null) return "重建器未返回结果";
+    const record = outcome as { runner?: unknown; error?: unknown };
+    if (typeof record.error === "string" && record.error.trim().length > 0) return record.error.trim();
+    const runner = record.runner as LuaScriptRunner | undefined;
+    if (!runner || typeof runner.next !== "function" || typeof runner.dispose !== "function") {
+      return "重建器未返回可用运行器";
     }
+    if (knownScriptId !== null && runner.scriptId !== knownScriptId) {
+      return `重建后的 scriptId 不一致（${runner.scriptId}）`;
+    }
+    if (knownScriptHash !== null && runner.scriptHash !== knownScriptHash) {
+      return "重建后的 scriptHash 不一致";
+    }
+    return null;
+  }
+
+  function acceptRecreatedScript(runner: LuaScriptRunner): void {
+    activeScript = runner;
+    knownScriptId = runner.scriptId;
+    knownScriptHash = runner.scriptHash;
+    scriptIdForLog = runner.scriptId;
+    scriptHashForLog = runner.scriptHash;
+    fallbackActive = false;
+    scriptInitError = null;
+    pendingRoundScriptError = null;
+  }
+
+  function recordRestartFailure(token: number, error: unknown): void {
+    if (token !== restartToken || disposed) return;
+    restartPending = false;
+    disposeActiveScript();
+    fallbackActive = true;
+    scriptInitError = null;
+    const message = formatRestartFailure(error);
+    pendingRoundScriptError = { code: "init", message };
+    notifyScriptError(message);
+    if (disposed || token !== restartToken) return;
     beginCountdown();
   }
 
+  function restart(): Promise<void> {
+    if (disposed) return Promise.resolve();
+    if (!scriptMode) {
+      restartPending = false;
+      beginCountdown();
+      return Promise.resolve();
+    }
+    const token = ++restartToken;
+    restartPending = true;
+    // 旧局的待执行计划、在途请求与显示状态立即作废；旧 Runner 不再使用，等待全新 Lua 状态。
+    resetRoundState();
+    pendingRoundScriptError = null;
+    loop.stop();
+    state = "idle";
+    stateBeforePause = "countdown";
+    disposeActiveScript();
+    const recreate = deps.recreateScript;
+    if (!recreate) {
+      recordRestartFailure(token, scriptInitError ?? "脚本重开失败：未提供 recreateScript，无法重建脚本状态，已退回内置均匀生成");
+      return Promise.resolve();
+    }
+    let recreated: Promise<{ runner?: LuaScriptRunner; error?: string }> | { runner?: LuaScriptRunner; error?: string };
+    try {
+      recreated = recreate();
+    } catch (error) {
+      recordRestartFailure(token, error);
+      return Promise.resolve();
+    }
+    return Promise.resolve(recreated).then(
+      (outcome) => {
+        if (token !== restartToken || disposed) {
+          disposeRunner(outcome?.runner);
+          return;
+        }
+        const failure = recreatedRunnerError(outcome);
+        if (failure !== null) {
+          disposeRunner(outcome?.runner);
+          recordRestartFailure(token, failure);
+          return;
+        }
+        const runner = outcome?.runner as LuaScriptRunner;
+        acceptRecreatedScript(runner);
+        restartPending = false;
+        beginCountdown();
+      },
+      (error) => {
+        if (token !== restartToken || disposed) return;
+        recordRestartFailure(token, error);
+      },
+    );
+  }
+
   function dispose(): void {
+    disposed = true;
+    restartToken++;
+    restartPending = false;
     scriptGeneration++;
     pendingPlan = null;
     scriptInFlight = false;
     scriptDirty = false;
     loop.stop();
     endListeners.clear();
-    disposeScript();
+    disposeActiveScript();
     state = "idle";
   }
 

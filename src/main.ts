@@ -2,28 +2,23 @@ import type {
   AssetStore,
   Clock,
   CrosshairPreset,
-  DurationMode,
   HitSoundPack,
   LocalScriptRecord,
   LogEvent,
   LogStore,
   LuaScriptRunner,
   MusicLibrary,
-  MusicRepeat,
   MusicTrack,
   Preferences,
   RenderFrame,
-  RunSummary,
   Settings,
   StatsRange,
   RenderHud,
   Renderer,
-  Round,
   RoundParams,
   RoundStats,
   SessionConfig,
   SessionController,
-  SessionResult,
   ValidationIssue,
   VNode,
 } from "./model/types";
@@ -46,23 +41,25 @@ import { parseMusicRef, toBeatMap } from "./model/music-library";
 import { beatStats } from "./model/rhythm";
 import { createConfigStore, CONFIG_FILE_NAME, type ConfigStore } from "./app/config";
 import { formatConfigV2, parseConfigText } from "./app/config-v2";
-import { importConfigFile } from "./app/config-file";
 import { createLogger, errorText } from "./app/logger";
 import { filterRounds } from "./app/history";
 import { createSession } from "./app/session";
 import { confirmQuit, createFlow, type FlowEvent, type ScreenPhase } from "./app/flow";
 import { buildSessionSetup } from "./app/session-setup";
-import { queueRound, type RunResult } from "./app/round-persist";
+import { RoundResultManager } from "./app/round-results";
+import {
+  PlayController,
+  recreateScriptForRound,
+  type DisposePlayInput,
+  type LaunchRoundInput,
+  type PrepareRoundInput,
+  type RoundPrepare,
+} from "./app/play-controller";
 import { LOG_RETENTION } from "./app/log";
 import { buildLogExportZip, collectLogExport, exportStatusLabel } from "./app/log-export";
 import {
-  playlistRotation,
-  playlistStartOrder,
   roundDurationMs,
   roundDurationSec,
-  shouldContinue,
-  startListIndex,
-  usesListRotation,
 } from "./app/play-policy";
 import {
   CALIBRATION_SAMPLES,
@@ -97,8 +94,9 @@ const root: HTMLElement = app;
 
 let store: LocalStore;
 let config: ConfigStore;
+let results: RoundResultManager;
+let playController: PlayController;
 const log = createLogger();
-let rounds: Round[] = [];
 let logStore: LogStore | null = null;
 let binaryDb: IDBDatabase | null = null;
 
@@ -110,36 +108,7 @@ const rafClock: Clock = {
 
 const SEC = { basic: 0, config: 1, script: 2, appearance: 3, music: 4, spawn: 5, audio: 6, data: 7 } as const;
 
-interface PlayRun {
-  runId: string;
-  durationMode: DurationMode;
-  rounds: number | null;
-  repeat: MusicRepeat;
-  /** 会话级冻结设置/训练参数;连续各轮不随外部设置变化。 */
-  savedSettings: Settings;
-  savedTraining: RoundParams;
-  completedRounds: number;
-  baseMs: number;
-  musicId: string;
-  musicName: string;
-  tracks: MusicTrack[];
-  trackIndex: number;
-  savedPrefs: Preferences;
-  results: Promise<RunResult> | null;
-  totals: { rounds: number; hits: number; clicks: number; misses: number; rtSum: number; rtCount: number };
-}
-interface PreparedRound {
-  session: SessionConfig;
-  musicGain: number;
-  musicMuted: boolean;
-}
-type RoundPrepare = { ok: true; value: PreparedRound } | { ok: false; message: string };
-
-let playRun: PlayRun | null = null;
-let playEpoch = 0;
-let roundTransitioning = false;
 let activeSession: SessionController | null = null;
-let activeConfig: SessionConfig | null = null;
 let activeRoundStartedAt: string | null = null;
 let roundPreparedAt = "";
 let activeInput: PointerInput | null = null;
@@ -183,13 +152,10 @@ let confirmDelete = false;
 let conflict = false;
 let strategyDraft: SettingsDraft | undefined;
 let beforeMusic: { musicId: string; musicName: string; dirty: boolean } | undefined;
-let deferRestore = false;
 let restoring: Promise<void> | null = null;
 let busy = false;
 let settingsMessage = "";
 let setupMessage: string | null = null;
-let lastResult: RunResult | null = null;
-let lastRunSummary: RunSummary | null = null;
 let logExportInfo = "";
 let configJsonText = "";
 let configIssues: ValidationIssue[] = [];
@@ -199,7 +165,6 @@ let pendingHeaderImport: ConfigFileLike | null = null;
 let localScript: LocalScriptRecord | null = null;
 let trustedLocalScript: { name: string; hash: string } | null = null;
 let scriptError: string | null = null;
-let launchToken = 0;
 let previewBus: AudioBus | null = null;
 let soundSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
 let previewSamples: readonly { buffer: AudioBuffer; gainDb: number }[] = [];
@@ -222,7 +187,7 @@ function previewHitGain(): number {
 
 function personalLead(): number {
   function* reactionTimes(): Generator<number> {
-    for (const round of rounds) {
+    for (const round of results.rounds) {
       for (const hit of round.hits) yield hit.rt;
     }
   }
@@ -409,7 +374,8 @@ function resultRecording(): ResultRecording | undefined {
 
 function view(route: RouteId): VNode {
   const { settings: s, training: t } = config.snapshot();
-  const last = route === "result" && lastResult ? lastResult.latest?.round : rounds[0];
+  const lastResult = results.lastResult;
+  const last = route === "result" && lastResult ? lastResult.latest?.round : results.rounds[0];
   const p = last?.params;
   const hud = hudNow();
 
@@ -425,11 +391,11 @@ function view(route: RouteId): VNode {
               refreshDelayMs: p.refreshDelayMs,
             }
           : null,
-        recent: rounds.slice(0, 3).map((r) => {
+        recent: results.rounds.slice(0, 3).map((r) => {
           const stats = computeStats(r);
           return { startedAtLabel: formatWhen(r.startedAt), accuracy: stats.accuracy, rtAvg: stats.rtAvg };
         }),
-        storedRounds: rounds.length,
+        storedRounds: results.rounds.length,
       });
 
     case "setup":
@@ -476,14 +442,14 @@ function view(route: RouteId): VNode {
         behavior: lastResult?.latest?.behavior,
         historyNotice: lastResult?.notice,
         scriptNotice: scriptError,
-        runSummary: lastRunSummary ?? undefined,
+        runSummary: results.lastRunSummary ?? undefined,
         recording: resultRecording(),
         ...(last ? { hits: last.hits.map(hit => ({ x: hit.x, y: hit.y })), area: last.canvas } : {}),
       });
     }
 
     case "stats": {
-      const visible = filterRounds(rounds, statsRange);
+      const visible = filterRounds(results.rounds, statsRange);
       return statsScreen({
         range: statsRange,
         summary: summarize(visible),
@@ -508,7 +474,7 @@ function view(route: RouteId): VNode {
             deltaPct,
           };
         }),
-        totalRounds: rounds.length,
+        totalRounds: results.rounds.length,
         earliestLabel:
           visible.length > 0 ? formatWhen(visible[visible.length - 1]!.startedAt) : undefined,
       });
@@ -533,8 +499,8 @@ function view(route: RouteId): VNode {
         crosshair: draftCrosshair(), crosshairCode,
         crosshairOptions: [defaultCrosshair(), ...crosshairPresets.filter(p => validateCrosshair(p).length === 0)],
         hitSoundOptions: [...builtinSounds, ...hitPacks],
-        audioNotice: audioNotice(), storedRounds: rounds.length, leadMs: personalLead(),
-        historyKb: section === SEC.data ? Math.ceil(new Blob([JSON.stringify(rounds)]).size / 1024) : 0,
+        audioNotice: audioNotice(), storedRounds: results.rounds.length, leadMs: personalLead(),
+        historyKb: section === SEC.data ? Math.ceil(new Blob([JSON.stringify(results.rounds)]).size / 1024) : 0,
         logRetention: LOG_RETENTION, logExportInfo: logExportInfo || undefined,
         configText: configJsonText, configIssues, configImportName: configImportName || undefined,
         configLegacy: configImportLegacy, scriptOptions,
@@ -703,7 +669,7 @@ function step(event: FlowEvent): void {
 }
 
 function pauseSession(): void {
-  if (roundTransitioning) return;
+  if (playController.isTransitioning()) return;
   if (!flow.send("pause")) return;
   activeSession?.pause();
   recording.pause();
@@ -711,7 +677,7 @@ function pauseSession(): void {
 }
 
 function resumeSession(): void {
-  if (roundTransitioning) return;
+  if (playController.isTransitioning()) return;
   if (!flow.send("resume")) return;
   pauseNotice = null;
   recording.resume();
@@ -744,51 +710,9 @@ async function refreshLocalScript(): Promise<void> {
   if (router.current() === "settings") paint("settings");
 }
 
-function createPlayRun(): PlayRun {
-  const snapshot = config.snapshot();
-  const prefs = snapshot.settings.preferences ?? defaultPreferences();
-  return {
-    runId: crypto.randomUUID(),
-    durationMode: prefs.durationMode ?? "fixed",
-    savedSettings: structuredClone(snapshot.settings),
-    savedTraining: structuredClone(snapshot.training),
-    rounds: prefs.rounds === undefined ? 1 : prefs.rounds,
-    repeat: prefs.musicRepeat ?? "single",
-    completedRounds: 0,
-    baseMs: 0,
-    musicId: prefs.musicId,
-    musicName: prefs.musicName,
-    tracks: [],
-    trackIndex: -1,
-    savedPrefs: structuredClone(prefs),
-    results: null,
-    totals: { rounds: 0, hits: 0, clicks: 0, misses: 0, rtSum: 0, rtCount: 0 },
-  };
-}
-
-function runSummaryOf(run: PlayRun): RunSummary | null {
-  if (run.totals.rounds <= 1) return null;
-  const { hits, clicks, misses, rtSum, rtCount, rounds } = run.totals;
-  const attempts = clicks + misses;
-  return {
-    rounds,
-    hits,
-    clicks,
-    misses,
-    accuracy: attempts === 0 ? 0 : hits / attempts,
-    rtAvg: rtCount > 0 ? rtSum / rtCount : null,
-  };
-}
-
-function prepareRound(
-  canvas: HTMLCanvasElement,
-  track: { musicId: string; musicName: string },
-  baseMs: number,
-  countdownMs: number,
-  runId: string,
-  snapshot?: { settings: Settings; training: RoundParams },
-): RoundPrepare {
-  const { settings, training } = snapshot ?? config.snapshot();
+function prepareRound(input: PrepareRoundInput): RoundPrepare {
+  const { canvas, track, baseMs, countdownMs, runId, snapshot } = input;
+  const { settings, training } = snapshot;
   const prefs = settings.preferences ?? defaultPreferences();
   const loaded = selection.id === track.musicId && music.durationMs > 0;
   let durationMs: number;
@@ -808,16 +732,12 @@ function prepareRound(
   }
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const rect = canvas.getBoundingClientRect();
-  // 节奏模式即使静音也使用已加载音乐拍点；普通模式只给可听音乐提供拍点,
+  // 节奏模式即使静音也使用已加载音乐拍点；普通模式只给可听音乐 + 脚本提供拍点,
   // 内置位置脚本在 session-setup 中只于 music 模式消费拍点,避免普通配乐强制跟拍。
   const audibleMusic = loaded && !(settings.audio.muted || settings.audio.musicMuted)
     && settings.audio.masterVolume > 0 && prefs.musicVolume > 0;
   const wantBounds = loaded && (prefs.mode === "music" || (!!prefs.spawnScript && audibleMusic));
-  const windowBeats = wantBounds ? music.timelineWindow(baseMs, durationMs) : [];
-  const beats = prefs.mode === "music" ? windowBeats : [];
-  const scriptBeats = prefs.spawnScript && loaded && (prefs.mode === "music" || audibleMusic)
-    ? windowBeats
-    : undefined;
+  const beats = wantBounds ? music.timelineWindow(baseMs, durationMs) : [];
   const setup = buildSessionSetup({
     training: roundTraining,
     preferences: prefs,
@@ -836,7 +756,6 @@ function prepareRound(
     musicId: track.musicId,
     musicName: track.musicName,
     durationMs,
-    scriptBeats,
   });
   if (!setup.ok) return setup;
   return {
@@ -910,20 +829,14 @@ async function startRoundScript(
   }
 }
 
-async function launchRound(
-  canvas: HTMLCanvasElement,
-  prepared: PreparedRound,
-  run: PlayRun,
-  baseMs: number,
-  reuseView: boolean,
-): Promise<boolean> {
-  const token = ++launchToken;
+async function launchRound(input: LaunchRoundInput): Promise<boolean> {
+  const { canvas, prepared, run, baseMs, reuseView, isCurrent, onEnd } = input;
+  const requestedScript = prepared.session.scriptId;
   const previous = activeSession;
   activeSession = null;
   previous?.dispose();
   roundMusicVolume = prepared.musicGain;
   music.setVolume(prepared.musicMuted ? 0 : roundMusicVolume);
-  activeConfig = prepared.session;
   activeRoundStartedAt = null;
   roundPreparedAt = new Date().toISOString();
   let ended = false;
@@ -931,9 +844,8 @@ async function launchRound(
   let runner: LuaScriptRunner | undefined;
   let initError: string | undefined;
   if (prepared.session.scriptId) {
-    roundTransitioning = true;
     const started = await startRoundScript(prepared.session);
-    if (token !== launchToken || playRun !== run || router.current() !== "playing") {
+    if (!isCurrent()) {
       if (started.ok) started.runner.dispose();
       return false;
     }
@@ -953,6 +865,14 @@ async function launchRound(
       rng: mulberry32(prepared.session.seed),
       script: runner,
       scriptError: initError,
+      ...(requestedScript ? {
+        recreateScript: () => recreateScriptForRound({
+          requestedScript,
+          session: prepared.session,
+          startScript: startRoundScript,
+          isCurrent,
+        }),
+      } : {}),
       onScriptError: (message) => {
         setScriptNotice(message);
       },
@@ -1005,65 +925,14 @@ async function launchRound(
     if (ended) return;
     ended = true;
     const startedAt = activeRoundStartedAt ?? roundPreparedAt;
-    void handleRoundEnd(result, prepared.session, run, baseMs, startedAt);
+    onEnd(result, prepared.session, startedAt);
   });
   if (!reuseView || !activeInput || !activeRenderer) attachView(canvas);
   session.start();
   return true;
 }
 
-function disposeSession(): void {
-  const run = playRun;
-  const restorePrefs = config.snapshot().settings.preferences ?? run?.savedPrefs ?? defaultPreferences();
-  const needsRestore = run?.repeat === "list" || deferRestore;
-  launchToken++;
-  music.sync(0, false);
-  audio?.stop();
-  detachView();
-  activeSession?.dispose();
-  activeSession = null;
-  activeConfig = null;
-  roundMusicVolume = 0;
-  lastFrame = null;
-  pauseNotice = null;
-  activeRoundStartedAt = null;
-  roundTransitioning = false;
-  recording.discardActive();
-  playEpoch++;
-  playRun = null;
-  deferRestore = false;
-  if (needsRestore) restoreSelection(restorePrefs);
-}
-
-async function finalizePlayRun(run: PlayRun, notice?: string): Promise<void> {
-  if (playRun !== run) return;
-  roundTransitioning = true;
-  const [result] = await Promise.all([run.results, recording.stop()]);
-  if (playRun !== run) return;
-  // 结算时再与持久化列表对齐，包含其他标签页写入或删除的历史。
-  try {
-    const saved = await store.rounds.list();
-    if (playRun !== run) return;
-    rounds = saved;
-  } catch (error) {
-    log.warn("round.refresh_failed", { error: errorText(error) });
-    if (playRun !== run) return;
-  }
-  const summary = runSummaryOf(run);
-  const needsAwaitRestore = run.repeat === "list" || deferRestore;
-  disposeSession();
-  roundTransitioning = true;
-  const epochAfterDispose = playEpoch;
-  if (needsAwaitRestore) await restoring?.catch(() => {});
-  if (playEpoch !== epochAfterDispose) return;
-  lastRunSummary = summary;
-  lastResult = notice
-    ? { latest: result?.latest ?? null, notice: [result?.notice, notice].filter(Boolean).join(" ") }
-    : result;
-  step("finish");
-}
-
-async function ensureTrackLoaded(track: MusicTrack): Promise<boolean> {
+async function loadPlayTrack(track: MusicTrack): Promise<boolean> {
   const ref = `library:${track.id}`;
   if (selection.id === ref && music.durationMs > 0) return true;
   try {
@@ -1075,113 +944,80 @@ async function ensureTrackLoaded(track: MusicTrack): Promise<boolean> {
   }
 }
 
-async function prepareListRound(run: PlayRun, canvas: HTMLCanvasElement): Promise<PreparedRound | null> {
-  const initial = run.trackIndex < 0;
-  if (initial) {
-    try {
-      const { tracks } = await libraryStore.list(selection.signal);
-      if (playRun !== run) return null;
-      run.tracks = tracks;
-    } catch (error) {
-      if (playRun === run) log.warn("play.library_list_failed", { error: errorText(error) });
-      return null;
-    }
-  }
-  const order = initial
-    ? playlistStartOrder(startListIndex(run.tracks, run.musicId), run.tracks.length)
-    : playlistRotation(run.trackIndex, run.tracks.length);
-  for (const idx of order) {
-    const track = run.tracks[idx]!;
-    const loaded = await ensureTrackLoaded(track);
-    if (playRun !== run) return null;
-    if (!loaded) continue;
-    const prepared = prepareRound(canvas, { musicId: `library:${track.id}`, musicName: track.displayName }, 0, initial ? 3000 : 0, run.runId, { settings: run.savedSettings, training: run.savedTraining });
-    if (!prepared.ok) {
-      log.warn("play.list_track_unusable", { trackId: track.id, message: prepared.message });
-      continue;
-    }
-    run.trackIndex = idx;
-    run.musicId = `library:${track.id}`;
-    run.musicName = track.displayName;
-    run.baseMs = 0;
-    return prepared.value;
-  }
-  return null;
+function cleanupPlaySession(input: DisposePlayInput): void {
+  music.sync(0, false);
+  audio?.stop();
+  detachView();
+  activeSession?.dispose();
+  activeSession = null;
+  roundMusicVolume = 0;
+  lastFrame = null;
+  pauseNotice = null;
+  activeRoundStartedAt = null;
+  recording.discardActive();
+  if (input.needsRestore) restoreSelection(input.restorePrefs);
 }
 
-async function handleRoundEnd(
-  result: SessionResult,
-  sessionConfig: SessionConfig,
-  run: PlayRun,
-  baseMs: number,
-  startedAt: string,
-): Promise<void> {
-  if (playRun !== run) return;
-  roundTransitioning = true;
-  logExportInfo = "";
-  const completed = ++run.completedRounds;
-  run.totals.rounds += 1;
-  run.totals.hits += result.hits.length;
-  run.totals.clicks += result.clicks;
-  run.totals.misses += result.misses;
-  for (const hit of result.hits) {
-    run.totals.rtSum += hit.rt;
-    run.totals.rtCount += 1;
+function presentRestartedPlay(): void {
+  music.sync(0, false);
+  audio?.stop();
+  detachView();
+  activeRoundStartedAt = null;
+  lastFrame = null;
+  pauseNotice = null;
+  setScriptNotice(null);
+  step("restart");
+}
+
+function handleStartError(input: { kind: "list-empty" | "prepare"; message: string }): void {
+  router.navigate("settings");
+  if (input.kind === "list-empty") {
+    beginSection(SEC.music);
+  } else {
+    beginSection(prefsRequiresMusic() ? SEC.music : SEC.basic);
   }
-  run.results = queueRound(run.results, {
-    result, session: sessionConfig, settings: sessionConfig.settings,
-    canvas: { ...sessionConfig.canvas, dpr: sessionConfig.dpr ?? (window.devicePixelRatio || 1) },
-    startedAt, logs: logStore, rounds: store.rounds, log,
+  settingsMessage = input.message;
+  paint("settings");
+}
+
+function disposeSession(): void {
+  playController.dispose();
+}
+
+function initPlayController(): void {
+  playController = new PlayController({
+    results,
+    log,
+    readSnapshot: () => {
+      const snapshot = config.snapshot();
+      return {
+        settings: snapshot.settings,
+        training: snapshot.training,
+        preferences: snapshot.settings.preferences ?? defaultPreferences(),
+      };
+    },
+    restorePreferences: (run) => config.snapshot().settings.preferences ?? run?.savedPrefs ?? defaultPreferences(),
+    getCanvas: () => root.querySelector<HTMLCanvasElement>("canvas.play-canvas"),
+    isPlayingRoute: () => router.current() === "playing",
+    prepareRound,
+    launchRound,
+    listTracks: async () => (await libraryStore.list(selection.signal)).tracks,
+    loadTrack: loadPlayTrack,
+    waitForRestore: () => restoring,
+    stopRecording: async () => { await recording.stop(); },
+    cleanup: cleanupPlaySession,
+    requiresMusic: prefsRequiresMusic,
+    clearLogExportInfo: () => { logExportInfo = ""; },
+    onStartError: handleStartError,
+    onFinish: () => step("finish"),
+    restartActiveSession: () => activeSession ? activeSession.restart() : Promise.resolve(),
+    presentRestart: presentRestartedPlay,
   });
-  // 连续训练的下一轮需要近期反应时间，不为此反复读取和迁移全部历史。
-  // 只接受当前仍活跃且未取消的训练：取消后迟到的保存不得插到新一局前面。
-  const epoch = playEpoch;
-  void run.results.then(({ latest }) => {
-    if (playRun !== run || playEpoch !== epoch || !latest?.saved) return;
-    rounds = [latest.round, ...rounds.filter(r => r.id !== latest.round.id)].slice(0, ROUND_CAP);
-  });
-  if (!shouldContinue(run.rounds, completed)) {
-    await finalizePlayRun(run);
-    return;
-  }
-  const canvas = root.querySelector<HTMLCanvasElement>("canvas.play-canvas");
-  if (!canvas) {
-    await finalizePlayRun(run, "训练画布不可用，连续训练已结束。");
-    return;
-  }
-  if (usesListRotation(run.repeat)) {
-    const next = await prepareListRound(run, canvas);
-    if (playRun !== run) return;
-    if (!next) {
-      await finalizePlayRun(run, "本机曲库中没有可用的下一首曲目，连续训练已结束。");
-      return;
-    }
-    const launched = await launchRound(canvas, next, run, 0, true);
-    if (launched && playRun === run) roundTransitioning = false;
-    return;
-  }
-  const nextBaseMs = baseMs + result.durationMs;
-  const prepared = prepareRound(
-    canvas,
-    { musicId: run.musicId, musicName: run.musicName },
-    nextBaseMs,
-    0,
-    run.runId,
-    { settings: run.savedSettings, training: run.savedTraining },
-  );
-  if (!prepared.ok) {
-    await finalizePlayRun(run, prepared.message);
-    return;
-  }
-  run.baseMs = nextBaseMs;
-  const launched = await launchRound(canvas, prepared.value, run, nextBaseMs, true);
-  if (launched && playRun === run) roundTransitioning = false;
 }
 
 async function mountSession(): Promise<void> {
   const canvas = root.querySelector<HTMLCanvasElement>("canvas.play-canvas");
   if (!canvas) return;
-
   if (activeSession) {
     if (activeSession.snapshot().state === "paused") {
       activeSession.resume();
@@ -1190,58 +1026,7 @@ async function mountSession(): Promise<void> {
     attachView(canvas);
     return;
   }
-
-  if (!playRun) {
-    playRun = createPlayRun();
-    lastResult = null;
-    lastRunSummary = null;
-  }
-  const run = playRun;
-  const pendingRestore = restoring;
-  if (pendingRestore) {
-    await pendingRestore.catch(() => {});
-    if (playRun !== run || router.current() !== "playing" || !canvas.isConnected) return;
-  }
-  const countdownMs = run.completedRounds === 0 ? 3000 : 0;
-
-  if (usesListRotation(run.repeat) && run.trackIndex < 0) {
-    roundTransitioning = true;
-    const first = await prepareListRound(run, canvas);
-    if (playRun !== run) return;
-    if (first) {
-      const launched = await launchRound(canvas, first, run, 0, false);
-      if (launched && playRun === run) roundTransitioning = false;
-    } else {
-      disposeSession();
-      router.navigate("settings");
-      beginSection(SEC.music);
-      settingsMessage = "本机音乐库为空或没有可用曲目，无法开始列表循环。";
-      paint("settings");
-    }
-    return;
-  }
-
-  const prepared = prepareRound(
-    canvas,
-    { musicId: run.musicId, musicName: run.musicName },
-    run.baseMs,
-    countdownMs,
-    run.runId,
-    { settings: run.savedSettings, training: run.savedTraining },
-  );
-  if (!prepared.ok) {
-    if (playRun === run) {
-      playRun = null;
-      playEpoch++;
-    }
-    router.navigate("settings");
-    beginSection(prefsRequiresMusic() ? SEC.music : SEC.basic);
-    settingsMessage = prepared.message;
-    paint("settings");
-    return;
-  }
-  const launched = await launchRound(canvas, prepared.value, run, run.baseMs, false);
-  if (launched && playRun === run) roundTransitioning = false;
+  await playController.mount(canvas);
 }
 
 function detachCalibration(): void {
@@ -1495,7 +1280,7 @@ function paint(route: RouteId): void {
   else if (flow.phase() === "training" || flow.phase() === "paused") flow.sync("idle");
   lastPainted = route;
   // 路由直接切到暂停（如地址栏/外部 hash）时丢弃尚未完成的连续过渡，避免过渡标记永久阻塞暂停。
-  if (route === "paused" && roundTransitioning) disposeSession();
+  if (route === "paused" && playController.isTransitioning()) disposeSession();
   // 暂停前留住上一帧的 canvas 节点：detachView 只解绑渲染上下文，不改位图；
   // 下面把它挂回暂停屏，作为无交互的冻结图（不复制位图、不保留输入）。
   const frozenCanvas = route === "paused"
@@ -1520,7 +1305,7 @@ function paint(route: RouteId): void {
 }
 
 async function exportLogs(): Promise<void> {
-  const summary = await collectLogExport(rounds, logStore);
+  const summary = await collectLogExport(results.rounds, logStore);
   logExportInfo = exportStatusLabel(summary);
   if (summary.exported === 0) {
     settingsMessage = logExportInfo;
@@ -1550,10 +1335,10 @@ async function clearHistory(): Promise<void> {
   }
   try {
     await store.rounds.clear();
-    rounds = await store.rounds.list();
+    await results.refresh();
     logExportInfo = "";
-    lastResult = null;
-    if (rounds.length > 0) {
+    results.clearFinal(false);
+    if (results.rounds.length > 0) {
       statsMessage = "清空失败：历史记录仍在，请检查浏览器存储权限";
     } else {
       try {
@@ -2287,20 +2072,8 @@ function applyAction(action: string, id?: string): void {
       return;
     case "restart":
       recording.discard();
-      if (flow.phase() === "paused" && playRun && activeSession) {
-        launchToken++;
-        music.sync(0, false);
-        audio?.stop();
-        detachView();
-        activeSession.dispose();
-        activeSession = null;
-        activeConfig = null;
-        roundMusicVolume = 0;
-        lastFrame = null;
-        pauseNotice = null;
-        activeRoundStartedAt = null;
-        roundTransitioning = false;
-        step("restart");
+      if (flow.phase() === "paused" && activeSession && playController.currentRun()) {
+        void playController.restartPaused();
         return;
       }
       disposeSession();
@@ -2506,6 +2279,12 @@ function applyControl(el: HTMLInputElement): void {
 
 async function boot(): Promise<void> {
   store = createLocalStore(window.localStorage);
+  results = new RoundResultManager({
+    rounds: store.rounds,
+    logs: () => logStore,
+    log,
+    fallbackDpr: () => window.devicePixelRatio || 1,
+  });
   config = await createConfigStore({
     load: async () => ({
       settings: await store.settings.load(),
@@ -2522,7 +2301,7 @@ async function boot(): Promise<void> {
     },
   }, log);
 
-  rounds = await store.rounds.list();
+  await results.load();
   crosshairPresets = await store.crosshairs.list();
   hitPacks = await store.hitSounds.list();
 
@@ -2574,6 +2353,7 @@ async function boot(): Promise<void> {
   }
   if (saved.preferences?.imageId) void restoreImage();
   if (saved.preferences?.musicId) restoreSelection();
+  initPlayController();
   config.subscribe(({ settings }) => {
     const previous = saved;
     saved = settings;
@@ -2594,7 +2374,7 @@ async function boot(): Promise<void> {
     const changed = previous.preferences?.musicId !== settings.preferences?.musicId;
     const editing = router.current() === "settings" && section === SEC.music && (draft.dirty || musicLoading);
     if (changed && editing && settings.preferences?.musicId !== draft.preferences.musicId) conflict = true;
-    if (changed && activeSession) deferRestore = true;
+    if (changed && activeSession) playController.markDeferredRestore();
     else if (changed && !editing && !busy) restoreSelection();
     if (!busy && previous.preferences?.imageId !== settings.preferences?.imageId) void restoreImage();
     if (router.current() === "settings" && !busy && !draft.dirty && !conflict) beginSection(section);

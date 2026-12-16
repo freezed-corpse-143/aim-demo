@@ -108,7 +108,7 @@ function duration(ms:number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,'0')}`;
 }
 
-function musicPanel(m:SettingsModel, state:MusicView): [VNode[],VNode,VNode] {
+function musicPanel(m:SettingsModel, state:MusicView): [VNode[],VNode?,VNode?] {
   const {library, currentId, currentName, ready, loading, error} = state;
   const {musicId:id, musicName:name} = m.preferences;
   const selected = library?.tracks.find(t => `library:${t.id}` === id);
@@ -154,40 +154,42 @@ function musicPanel(m:SettingsModel, state:MusicView): [VNode[],VNode,VNode] {
       changed ? name || '移除背景音乐' : '无更改'))];
 }
 
-function configPanel(m: SettingsModel): [VNode[], VNode, VNode] {
+function configPanel(m: SettingsModel): [VNode[]] {
   const errors = m.configIssues.length
     ? [h('div',{class:'pref-note','data-hook':'config-errors',role:'alert'},
-        h('strong',{},'校验问题'),
+        h('strong',{},`校验问题（${m.configIssues.length}）`),
         ...m.configIssues.map(issue => h('div',{},`${issue.path}：${issue.message}`)))]
-    : [h('div',{class:'pref-note','data-hook':'config-errors'})];
+    : [h('div',{'data-hook':'config-errors'})];
   return [[
-    row('配置文件 JSON (v2)',
-      h('textarea',{'data-hook':'config-json','aria-label':'配置文件 JSON','spellcheck':'false',
-        style:'width:70%;height:420px;font-family:ui-monospace,Consolas,monospace;white-space:pre;overflow:auto'},m.configText)),
-    ...(m.configImportName
-      ? [note(m.configLegacy ? '旧版配置预览（已迁移为 v2，尚未应用）' : '配置导入预览（尚未应用）',
-          m.configImportName, '点击「应用配置」后才会写入并生效；预览不会下载或执行外部引用。')]
-      : []),
-    h('div',{class:'pref-row pref-actions'}, h('span',{},'配置操作'),
-      action('格式化','config-format',m.busy),
-      action('恢复默认','config-restore-default',m.busy),
-      action('导入文件预览','config-import-pick',m.busy),
-      h('input',{hidden:true,type:'file',accept:'application/json,.json','data-hook':'config-import-file'}),
-      action('导出配置','config-export-draft',m.busy)),
-    ...errors,
-  ],
-  preview('配置说明',
-    h('div',{},'v2 JSON 与基础表单共用同一草稿；切换分区不会丢失未保存修改。'),
-    h('div',{},'导出不含本机路径、令牌、音乐二进制、历史或脚本源码。'),
-    h('div',{},'应用前校验版本、类型、范围、未知键、脚本参数与跨字段约束；失败不覆盖已保存设置。'),
-    h('div',{},'旧版 settings/training 配置仍可作为预览导入并迁移。')),
-  note('配置文件 v2',
-    '配置文件版本与本地存储 schema 独立；基础表单只编辑其中的高频字段。',
-    '脚本参数放在 spawn.params 中（有界 JSON），不向全局设置平铺。',
-    '导入/编辑只改草稿；确认应用前不会写入设置，也不会自动加载本地脚本或远程资源。')];
+    h('div',{class:'pref-config'},
+      h('label',{class:'pref-config__label',for:'config-json'},'配置文件 JSON (v2)'),
+      h('textarea',{id:'config-json','data-hook':'config-json','aria-label':'配置文件 JSON','aria-describedby':'config-help',
+        spellcheck:'false',wrap:'soft'},m.configText),
+      h('div',{class:'pref-config__toolbar',role:'group','aria-label':'配置操作'},
+        action('格式化','config-format',m.busy),
+        action('恢复默认','config-restore-default',m.busy),
+        action('导入文件预览','config-import-pick',m.busy),
+        h('input',{hidden:true,type:'file',accept:'application/json,.json','data-hook':'config-import-file'}),
+        action('导出配置','config-export-draft',m.busy)),
+      ...(m.configImportName
+        ? [h('div',{class:'pref-note'},
+            h('strong',{},m.configLegacy ? '旧版配置预览（已迁移为 v2，尚未应用）' : '配置导入预览（尚未应用）'),
+            h('div',{},m.configImportName),
+            h('div',{},'点击「应用配置」后才会写入并生效；预览不会下载或执行外部引用。'))]
+        : []),
+      ...errors,
+      h('details',{class:'pref-help',id:'config-help'},
+        h('summary',{},'配置文件 v2'),
+        h('ul',{},
+          h('li',{},'与基础表单共用同一草稿，基础表单只编辑其中的高频字段；切换分区不丢失修改，点「应用配置」才写入并生效。'),
+          h('li',{},'应用前校验版本、类型、范围、未知键、脚本参数与跨字段约束；失败不覆盖已保存设置。'),
+          h('li',{},'导出不含本机路径、令牌、音乐二进制、历史或脚本源码；脚本参数放在 spawn.params 中。'),
+          h('li',{},'旧版 settings/training 配置可导入预览并自动迁移为 v2；导入不会自动加载本地脚本或远程资源。'))),
+    ),
+  ]];
 }
 
-function scriptPanel(m: SettingsModel): [VNode[], VNode, VNode] {
+function scriptPanel(m: SettingsModel): [VNode[], VNode?, VNode?] {
   const local = m.localScript;
   return [[
     row('当前脚本', h('span',{}, m.scriptSummary)),
@@ -207,10 +209,10 @@ function scriptPanel(m: SettingsModel): [VNode[], VNode, VNode] {
       h('pre',{'data-hook':'script-params',style:'width:60%;max-height:200px;overflow:auto;white-space:pre-wrap;margin:0'},
         JSON.stringify(m.preferences.spawnParams ?? {}, null, 2))),
   ],
-  preview('训练脚本',
-    h('div',{},'内置默认（null）：无 Lua 运行时，沿用无脚本生成设置。'),
-    h('div',{},'内置脚本：uniform.lua / center.lua / circle.lua / x.lua / y.lua / distance.lua。'),
-    h('div',{},'本地脚本必须为不冲突的 .lua 文件名；不会从网络或配置路径加载源码。')),
+  h('div',{class:'pref-note pref-note--dark'},h('strong',{},'训练脚本'),
+    ...['内置默认（null）：无 Lua 运行时，沿用无脚本生成设置。',
+      '内置脚本：uniform.lua / center.lua / circle.lua / x.lua / y.lua / distance.lua。',
+      '本地脚本必须为不冲突的 .lua 文件名；不会从网络或配置路径加载源码。'].map(l=>h('div',{},l))),
   note('脚本边界',
     '每轮在专用 Worker 中运行，暂停冻结局内时间；离开或换局释放 Worker。',
     '脚本错误、超限或初始化失败会显示在训练 HUD 与本区，并回退内置生成，不中断训练。',
@@ -218,7 +220,7 @@ function scriptPanel(m: SettingsModel): [VNode[], VNode, VNode] {
     '导入配置不会自动执行或加载本地脚本；需手动选择并明确同意。')];
 }
 
-function panel(m:SettingsModel): [VNode[],VNode,VNode] {
+function panel(m:SettingsModel): [VNode[],VNode?,VNode?] {
   const {settings:s,preferences:p,training:t,crosshair:c}=m;
   const cal=s.calibration;
   switch(m.section) {
@@ -331,6 +333,7 @@ function panel(m:SettingsModel): [VNode[],VNode,VNode] {
 
 export function settingsScreen(m: SettingsModel): VNode {
   const [fields,visual,detail]=panel(m);
+  const config = m.section === 1;
   const state=m.music;
   const removing=state?.currentId && !m.preferences.musicId;
   const actions = m.conflict ? [action('重新加载','music-reload'),action('保留编辑','music-keep')] :
@@ -350,7 +353,9 @@ export function settingsScreen(m: SettingsModel): VNode {
           ...[3,4,5,6,7].map(i=>h('button',{'data-section':i,'aria-current':m.section===i?'page':'false',disabled:m.busy},
             h('svg',{viewBox:'0 0 24 24','aria-hidden':'true'},h('path',{d:icons[i]})),names[i])))),
       h('main',{},h('h2',{},state?'背景与音乐  /  本机音乐库':names[m.section]),h('p',{},state?'只保存在这台电脑。保存选曲不会自动开启跟拍。':subtitles[m.section]),
-        h('div',{class:'pref-content'},h('fieldset',{disabled:m.busy,class:m.section===0?'pref-basic':''},...fields),h('aside',{},visual,detail)))),
+        h('div',{class:config?'pref-content pref-content--config':'pref-content'},
+          h('fieldset',{disabled:m.busy,class:m.section===0?'pref-basic':''},...fields),
+          ...(visual&&detail?[h('aside',{},visual,detail)]:[])))),
     h('footer',{inert:confirm},h('span',{role:'status','data-hud':'settings'},m.conflict?'其他标签页已更改背景设置，请选择如何处理。':m.message||'草稿跨分区共享，保存或应用后立即生效。'),...actions),
     ...(confirm?[h('div',{class:'library-overlay'},h('div',{role:'dialog','aria-modal':'true','aria-labelledby':'delete-question'},
       h('h2',{id:'delete-question'},`永久删除「${m.preferences.musicName}」？`),

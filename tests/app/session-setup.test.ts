@@ -75,7 +75,7 @@ describe("buildSessionSetup", () => {
       expect(interval.config.scriptParams).not.toHaveProperty("leadMs");
     }
     const music = buildSessionSetup(input(
-      { beats: [500], scriptBeats: [480, 960] },
+      { beats: [480, 960] },
       { spawnScript: "x.lua", mode: "music", leadMs: 120, musicId: `library:${TRACK}` },
     ));
     expect(music.ok).toBe(true);
@@ -84,18 +84,20 @@ describe("buildSessionSetup", () => {
       expect(music.config.scriptParams).not.toHaveProperty("delayMs");
       // 默认 beatStep=2:内置音乐脚本只收到每两拍,保持原 JS 跟拍语义。
       expect(music.config.scriptBeats).toEqual([480]);
+      expect(music.config.scriptBeatPolicy).toEqual({ skipLeadMs: 120 });
     }
   });
 
   it("本地脚本只接收 spawnParams;非音乐模式仍可获取 scriptBeats;脚本靶点生命周期按原模式保留", () => {
     const result = buildSessionSetup(input(
-      { scriptBeats: [300, 600] },
+      { beats: [300, 600] },
       { spawnScript: "custom.lua", spawnParams: { custom: 1 }, aliveMs: 1500, aliveLimit: 4 },
     ));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.config.scriptParams).toEqual({ custom: 1 });
     expect(result.config.scriptBeats).toEqual([300, 600]);
+    expect(result.config.scriptBeatPolicy).toBeUndefined();
     expect(result.config.spawner.timing.maxAlive).toBe(4);
     // afterHit 旧行为无到期;不能因默认 aliveMode/time 强制 1500ms。
     expect(result.config.spawner.targets[0]).toMatchObject({ lifetimeMs: null, countsAsMiss: false });
@@ -122,10 +124,56 @@ describe("buildSessionSetup", () => {
     expect(ordinary.ok && ordinary.config.spawner.targets[0]?.lifetimeMs).toBeNull();
     // 普通脚本(非音乐模式)即使有拍点也不写 rhythm 快照。
     const scriptOrdinary = buildSessionSetup(input(
-      { beats: [1000], scriptBeats: [500] },
+      { beats: [1000] },
       { spawnScript: "center.lua", mode: "afterHit", musicId: `library:${TRACK}` },
     ));
     expect(scriptOrdinary.ok && scriptOrdinary.config.rhythm).toBeUndefined();
+    expect(scriptOrdinary.ok && scriptOrdinary.config.scriptBeats).toBeUndefined();
+    expect(scriptOrdinary.ok && scriptOrdinary.config.scriptBeatPolicy).toBeUndefined();
+  });
+
+  it("内置跟拍脚本开始前校验：提前量+最小提前量无可用拍点则拒绝，正常拍点给出显式策略", () => {
+    const tooLate = buildSessionSetup(input(
+      { beats: [32, 416, 704], personalLeadMs: 1279 },
+      { spawnScript: "center.lua", mode: "music", leadMs: 0, beatStep: 1, musicId: `library:${TRACK}` },
+    ));
+    expect(tooLate.ok).toBe(false);
+    if (!tooLate.ok) {
+      expect(tooLate.message).toContain("1000");
+      expect(tooLate.message).toContain("没有可安排的");
+    }
+    // beatStep 抽样后也要满足提前量：每 2 拍只剩 32/704，均早于 1000+32。
+    const stepTooLate = buildSessionSetup(input(
+      { beats: [32, 416, 704, 1077], personalLeadMs: 1279 },
+      { spawnScript: "center.lua", mode: "music", leadMs: 0, beatStep: 2, musicId: `library:${TRACK}` },
+    ));
+    expect(stepTooLate.ok).toBe(false);
+    const valid = buildSessionSetup(input(
+      { beats: [32, 416, 704, 1077, 1376], personalLeadMs: 1279 },
+      { spawnScript: "center.lua", mode: "music", leadMs: 0, beatStep: 1, aliveMode: "count", aliveLimit: 5, musicId: `library:${TRACK}` },
+    ));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.config.scriptId).toBe("center.lua");
+      expect(valid.config.scriptParams).toMatchObject({ leadMs: 1000, thresholdPx: 200 });
+      expect(valid.config.scriptBeats).toEqual([32, 416, 704, 1077, 1376]);
+      expect(valid.config.scriptBeatPolicy).toEqual({ skipLeadMs: 1000 });
+    }
+    // 本地自定义脚本与非音乐脚本不套用内置跟拍校验/策略。
+    const custom = buildSessionSetup(input(
+      { beats: [32, 416] },
+      { spawnScript: "custom.lua", spawnParams: { leadMs: 1000 }, mode: "music", musicId: `library:${TRACK}` },
+    ));
+    expect(custom.ok && custom.config.scriptBeatPolicy).toBeUndefined();
+    const nonMusic = buildSessionSetup(input(
+      { beats: [] },
+      { spawnScript: "center.lua", mode: "interval", intervalMs: 700 },
+    ));
+    expect(nonMusic.ok).toBe(true);
+    if (nonMusic.ok) {
+      expect(nonMusic.config.scriptParams).toMatchObject({ intervalMs: 700 });
+      expect(nonMusic.config.scriptBeatPolicy).toBeUndefined();
+    }
   });
 
   it("可覆盖本局精确时长，params 保留传入的训练参数", () => {

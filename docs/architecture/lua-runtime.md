@@ -76,8 +76,8 @@ startLuaScriptRunner(options): Promise<
 - `runner`：`{ runId, scriptId, scriptHash, next(ctx): Promise<LuaNextResult>, dispose() }`；`scriptHash` 为 UTF-8 源码 SHA-256（源码过大被拒时返回 `""`）。
 - `LuaNextResult`：`spawn {intent:{atMs,x,y}}`、`wait`、`error {code,message}`、`stale`，均带 `runId` 与 `seq`。请求携带局标识与序号，客户端丢弃不匹配/过期的响应。
 - 并发：同一 Runner 单次在途；重复调用 `next` 立即返回 `error code:"busy"`。`dispose()` 终止 Worker，挂起请求解析为 `stale`，后续调用为 `stale`。脚本/预算/超时错误后 Runner 失效并终止 Worker。
-- 生命周期：调用方每轮创建新 Runner（新 Lua 状态与种子），在 `finish`/`dispose`/`restart`/出错时释放；默认路径不创建 Worker。
-- 上下文映射（TS camelCase → Lua snake_case）：`timeMs→time_ms`、`remainingMs→remaining_ms`、`nextBeatMs→next_beat_ms`、`width/height`、`crosshair{x,y}`、`targets[{id,x,y,radiusPx→radius_px,bornAtMs→born_ms}]`、`lastSpawn{x,y,atMs→at_ms}`、`lastHit{x,y,rtMs→rt_ms}`、`stats{clicks,hits,misses}`；`x/y` 归一化到 [0,1]（左上原点），`width/height/radiusPx` 为 CSS px。Lua 侧另有只读 `ctx.params` 与确定性 `ctx.random()`。
+- 生命周期：调用方每轮创建新 Runner（新 Lua 状态与种子），在 `finish`/`dispose`/出错时释放；`restart()` 释放旧 Runner 并通过 `recreateScript` 为新局创建新 Runner（见 4.1）；默认路径不创建 Worker。
+- 上下文映射（TS camelCase → Lua snake_case）：`timeMs→time_ms`、`remainingMs→remaining_ms`、`nextBeatMs→next_beat_ms`、`width/height`、`crosshair{x,y}`、`targets[{id,x,y,radiusPx→radius_px,bornAtMs→born_ms}]`、`lastSpawn{x,y,atMs→at_ms}`、`lastHit{x,y,rtMs→rt_ms}`、`stats{clicks,hits,misses}`；`x/y` 归一化到 [0,1]（左上原点），`width/height/radiusPx` 为 CSS px。内置跟拍位置脚本的 `next_beat_ms` 是宿主跳过已来不及拍点后的最早可排拍点；本地自定义脚本仍是直接下一未消费拍点。Lua 侧另有只读 `ctx.params` 与确定性 `ctx.random()`。
 - 确定性随机：前导代码用 Lua 整数位运算实现与 JS `mulberry32(seed)` 逐位一致的序列（[0,1)），状态在整轮内跨调用延续，`seed>>>0`。
 - 返回：`nil` 表示等待下一相关事件；否则表仅允许 `at_ms`、`x`、`y` 三个有限数值键（`at_ms` 绝对局内毫秒而非延迟，`x/y`∈[0,1]）；其他类型/键/越界/NaN 均为 `invalid-output`。
 
@@ -85,21 +85,21 @@ startLuaScriptRunner(options): Promise<
 
 ### 4.1 输入与日志
 
-- `SessionDeps.script?: LuaScriptRunner`：脚本驱动本轮生成时刻与位置；`SessionConfig.scriptParams` 写入 V2 日志头 `config.scriptParams`（快照由 `createLogRecorder` 统一克隆；不写脚本源码），`SessionConfig.scriptBeats?: readonly number[]` 仅作为相对局内 ms 的拍点表，不写入日志。`scriptId`/`scriptHash` 取 `config` 或 Runner 元信息，写入 V2 头。
-- `SessionDeps.scriptError?: string`：初始化失败。会话创建时立即 `onScriptError(message)`；开局（及每次重开）在日志 `tUs=0` 记 `spawnerError {code:"init", message}`，并直接进入内置均匀回退。
+- `SessionDeps.script?: LuaScriptRunner`：脚本驱动本轮生成时刻与位置；`SessionConfig.scriptParams` 写入 V2 日志头 `config.scriptParams`（快照由 `createLogRecorder` 统一克隆；不写脚本源码），`SessionConfig.scriptBeats?: readonly number[]` 仅作为相对局内 ms 的拍点表，不写入日志。`SessionConfig.scriptBeatPolicy?: { skipLeadMs: number }` 由 `buildSessionSetup` 按请求脚本、模式与最终参数显式给出（内置跟拍位置脚本设置，本地脚本与其它模式不设置），不依赖运行时/日志中的 `scriptId`（内置运行器裸 ID 如 `center` 与 V2 日志 ID 保持原样）。`scriptId`/`scriptHash` 取 `config` 或 Runner 元信息，写入 V2 头。
+- `SessionDeps.scriptError?: string`：初始化失败。会话创建时立即 `onScriptError(message)`；开局（及重开重建失败时）在日志 `tUs=0` 记 `spawnerError {code:"init", message}`，并直接进入内置均匀回退；正常重开不产生该错误。
 - 暂停冻结局内时间：暂停期间不推进计划/拍点；允许在途响应到达并保存为待执行计划，恢复后才可能生成；过期/重开/释放后的响应由本地代次 + `runId`/`seq` 丢弃。
-- `SessionController.dispose()` 与 `finish()` 释放 Runner（幂等）；`restart()` 无法复用有状态 Lua，会释放旧 Runner 并在新轮记 `spawnerError`、通知界面，改用内置均匀生成。**若产品希望“重开仍用脚本”，调用方须为新轮创建新 Runner/新会话，而不是调用同一会话的 `restart()`。**
+- `SessionController.dispose()` 与 `finish()` 释放 Runner（幂等）；`restart()` 释放旧 Runner、作废旧在途请求，并通过 `SessionDeps.recreateScript` 为新局创建全新 Runner（新 Lua 状态、同脚本/参数/种子，并保留会话创建时的 `scriptBeatPolicy` 等调度策略），成功后继续由脚本出靶。仅在未提供重建器、重建抛错或返回错误、重建后的 `scriptId`/`scriptHash` 与原值不一致时回退内置均匀生成（记一次 `spawnerError` 并通知界面）。主程序为任何请求脚本提供 `recreateScript`，重开时按原始请求脚本名重新加载同一脚本。
 
 ### 4.2 事件、单计划与边界
 
 - 仅在以下事件请求 `next_spawn`：开局、计划消费（到点生成/迟到丢弃）、命中、目标自然到期、下一拍被消费、以及请求在途时发生的上述事件（合并到一次后续请求）。**不每帧调用 Lua**。场上存在待执行计划时不因新事件推进脚本状态。
-- 拍点游标：过滤非法值并排序；每步先消费 `<= elapsedMs` 的拍点，保证请求看到 `next_beat_ms` 严格是未来未消费拍点；无未来拍点为 `nil`。无事件时 `nil` 等待不会忙轮询。
+- 拍点游标：过滤非法值并排序；每步先消费 `<= elapsedMs` 的拍点，保证请求看到 `next_beat_ms` 严格是未来未消费拍点；无未来拍点为 `nil`。无事件时 `nil` 等待不会忙轮询。存在显式 `config.scriptBeatPolicy` 时，每次请求前额外跳过早于 `elapsedMs + max(0, skipLeadMs) + POSITION_MIN_LEAD_MS` 的未消费拍点（与原生整拍跳过一致），`next_beat_ms` 为最早可排拍点；本地自定义脚本未设置该策略故不跳过。开局前 `buildSessionSetup` 已拒绝内置音乐脚本整轮（按 `beatStep` 抽样后）无可排拍点的配置并给出可操作文案；运行中曲尾拍点耗尽仍只是正常等待至结算，不报错。
 - 宿主再次校验意图：有限数值、`at_ms∈[0,900000]`、`x/y∈[0,1]`；目标半径必须有限且 >0；按目标池选择属性（轮换/权重沿用宿主 RNG）。
 - 频率与数量：脚本相邻计划至少间隔 `SCRIPT_MIN_SPAWN_GAP_MS = 16 ms`；单轮生成总数上限 `scriptMaxSpawns(durationMs)`（按 120 Hz 步进留余量，封顶 120 000）；配置 `placement.minDistancePx > 0` 时校验与存活靶的最小间距。违反以上约束视为非法输出/超限，触发回退。`sticky`/`time` 存活达到 `SCRIPT_MAX_TARGETS = 64`（与运行时 `LUA_LIMITS.maxTargets` 一致）时明确抑制后续脚本生成，不驱逐既有靶、不记错误、不再请求脚本；命中或到期释放槽位后恢复请求。上下文最多携带 64 个靶点（`buildScriptContext` 截断保护），不会向 Worker 发送超过上限的快照。
 - 存活策略（与迁移前的音乐模式对齐）：脚本模式存在 `spawner.timing.lifetime` 时，`sticky` 不按时间到期也不因新靶驱逐（留到命中/结束截断）；`count` 不按时间到期，新靶使存活数达到 `limit`（缺省取钳制后的 `maxAlive`）时 FIFO 替换最旧（endReason 3、计漏球）；`time` 在 `bornAtMs + (lifetime.ms ?? targets[].lifetimeMs)` 到期（endReason 2、计漏球），不因数量驱逐。无 `timing.lifetime`（非音乐脚本）时按 `targets[].lifetimeMs` 到期，并在存活数达到 `maxAlive`（钳制 1–64）时替换最旧（endReason 3）。
-- 合拍元数据：仅当 `config.rhythm` 存在且（`config.scriptParams.leadMs` 为有限数值——内置脚本显式跟拍——或 `timing.mode === "music"` 且 `config.scriptBeats` 非空）时，把该次请求的 `ctx.nextBeatMs` 随在途请求与待执行计划携带到目标 `beatMs`；命中时既有逻辑计算 `Hit.beatOffsetMs`，`buildRound`/`beatStats` 得到真实合拍率与偏差中位数。无 `leadMs` 的普通背景音乐位置脚本不写 `beatMs`/`beatOffsetMs`（即使传入 `rhythm`/`scriptBeats`），避免虚假合拍统计。调用方须按 `beatStep` 过滤 `scriptBeats` 并对齐 `config.rhythm`；会话对普通 BGM 已做防护。
+- 合拍元数据：仅当 `config.rhythm` 存在且（`config.scriptParams.leadMs` 为有限数值——内置脚本显式跟拍——或 `timing.mode === "music"` 且 `config.scriptBeats` 非空）时，把该次请求的 `ctx.nextBeatMs` 随在途请求与待执行计划携带到目标 `beatMs`；命中时既有逻辑计算 `Hit.beatOffsetMs`，`buildRound`/`beatStats` 得到真实合拍率与偏差中位数。无 `leadMs` 的普通背景音乐位置脚本不写 `beatMs`/`beatOffsetMs`（即使传入 `rhythm`/`scriptBeats`），避免虚假合拍统计。`buildSessionSetup` 以 `input.beats` 为唯一音乐拍点来源：音乐模式下内置脚本按 `beatStep` 抽样写入 `config.scriptBeats`（本地脚本读原始拍点），非音乐可听本地脚本同样读取该数组；会话对普通 BGM 已做防护。
 - 迟到策略：响应到达时 `at_ms < elapsed` 不补发。若场上无靶且无未来拍点，没有事件会再唤醒脚本：立即重试最多 `SCRIPT_MAX_LATE_RETRIES = 2` 次（共 3 次调用），仍持续迟到则记 `spawnerError`（含“持续迟到”提示）并回退均匀生成；有其他靶或未来拍点时直接等待下一事件。已排程计划被主线程卡顿拖过 `SCRIPT_PLAN_LATE_MS = 50 ms` 时丢弃不补发并请求下一个意图。
-- 回退（初始化错误、运行错误、超限、非法输出、持续迟到、重开无法复用）：统一走“内置均匀生成”——保留 `spawner.placement.region` 与 `minDistancePx`，强制 `uniform` 位置，按 `afterHit` 命中补位（`timing.delayMs/jitterMs`、`maxAlive` 沿用并夹取），目标池与生命周期沿用 `spawner.targets`；记一次 `spawnerError` 并调用 `onScriptError`。脚本模式构造阶段忽略 `timing.mode`/`placement.strategy` 的旧校验（允许 `manual`/`script` 占位）；非脚本路径保持原有严格校验与行为不变。
+- 回退（初始化错误、运行错误、超限、非法输出、持续迟到、重开重建失败）：统一走“内置均匀生成”——保留 `spawner.placement.region` 与 `minDistancePx`，强制 `uniform` 位置，按 `afterHit` 命中补位（`timing.delayMs/jitterMs`、`maxAlive` 沿用并夹取），目标池与生命周期沿用 `spawner.targets`；记一次 `spawnerError` 并调用 `onScriptError`。脚本模式构造阶段忽略 `timing.mode`/`placement.strategy` 的旧校验（允许 `manual`/`script` 占位）；非脚本路径保持原有严格校验与行为不变。
 - 日志：脚本生成/回退生成都走既有 `spawnTarget`/事件记录；到期与截断继续区分 endReason 2/4；脚本目标生命周期按上述存活策略（有 `timing.lifetime` 优先，否则用 `targets[].lifetimeMs`/`countsAsMiss`），保持 V2 编码/解码与截断约束。
 
 ## 5. 内置位置脚本（M25）
@@ -111,7 +111,7 @@ startLuaScriptRunner(options): Promise<
   - 共享默认合并：`POSITION_PARAM_DEFAULTS` 对内置裸 ID 自动作为 `paramDefaults` 与 `params` 在 Worker 内深合并（supplied 覆盖 defaults，`region` 深合并）；其它脚本默认不注入。调用方也可显式传 `paramDefaults`（如 `positionScriptParams` 结果）。
   - 定时（可选，放在 `params`）：`leadMs`、`intervalMs`、`delayMs`。
 - 定时规则（修复后明确模式，不再按场上状态或未选定模式误判）：
-  1. **跟拍模式**：仅当 `params.leadMs` 存在（含 0）时启用；`next_beat_ms == nil` → 返回 `nil`；否则 `at = next_beat_ms - max(0, leadMs)`，若 `< time_ms + 32` 返回 `nil`（异步 Worker 需要正提前量），不退回间隔/延迟。
+  1. **跟拍模式**：仅当 `params.leadMs` 存在（含 0）时启用；`next_beat_ms == nil` → 返回 `nil`；否则 `at = next_beat_ms - max(0, leadMs)`，若 `< time_ms + 32` 返回 `nil`（异步 Worker 需要正提前量），不退回间隔/延迟。宿主已为内置跟拍脚本按 `scriptBeatPolicy` 预先跳过已来不及的拍（`leadMs` 大于拍间距时仍推进到最早可排拍点；开局前已拒绝整轮无可排拍点）；自定义脚本若自行按更小提前量取 `next_beat_ms` 判断晚于 `time_ms + 32` 则返回 `nil`。
   2. **固定间隔**：否则若 `params.intervalMs` 存在（含 0），返回 `time_ms + max(intervalMs, 32)`；即使场上有靶也按间隔生成（由宿主限制数量/maxAlive）。
   3. **默认 afterHit**：否则若 `#ctx.targets > 0` 返回 `nil` 等命中/到期；空地时返回 `time_ms + max(max(0, delayMs), 32)`。普通背景音乐存在 `next_beat_ms` 但未显式给 `leadMs` 时不会误入跟拍。
 - 位置算法与 `src/app/spawn.ts` 对齐：`region` 转 CSS px 并与画布求交；`uniform` 区域采样；`circle` 以区域中心为圆心，半径受区域半宽/半高收窄；`x/y` 在 `[prev±t]∩region` 可行区间采样；`distance` 欧氏阈值，不可行时回落到区域内离上一靶最近点；`minDistancePx` 最多 32 次尝试后放宽；`center` 固定画布中心；`ctx.random()` 消耗顺序与宿主 `mulberry32` 一致。
@@ -133,7 +133,7 @@ startLuaScriptRunner(options): Promise<
 - 指令 hook 不抢占 C 库函数内部的长时间计算；依赖主线程墙钟超时终止 Worker（该路径返回 `timeout`，Runner 不可复用，需新建）。
 - 浏览器需要 WebCrypto（SHA-256）、module Worker 与 WebAssembly；本地 `localhost` 或 HTTPS 环境满足。源码过大被拒时 `scriptHash` 为空串。
 - wasmoon 依赖包内含未执行的 Node 分支与未使用的 unpkg 备用字符串，构建会有 externalized 警告；运行时始终传本地 wasm 位置，不得将 wasm 位置覆盖为远程 URL。后续如升级/替换依赖，保留同一沙箱与测试门禁。
-- 会话 `restart()` 对脚本轮次释放旧 Runner 并明确回退均匀生成；如需重开仍跑脚本，调用方必须重建 Runner/会话。
+- 会话 `restart()` 对脚本轮次释放旧 Runner，经 `recreateScript` 为新局创建同一脚本的新 Runner，保留脚本参数与 `scriptBeatPolicy` 等调度策略并继续脚本出靶；仅重建失败（未提供重建器、抛错/返回错误、`scriptId`/`scriptHash` 不一致）时回退内置均匀生成并记 `spawnerError`。非脚本轮次按原排程正常重开。
 - 发行许可声明文件随 `dist/licenses/` 提供；若未来替换/升级 wasmoon 或 Lua 版本，需同步更新 `public/licenses/` 文本与本文记录。
 - 脚本参数仅支持文档化键（位置四字段 + 可选 `leadMs`/`intervalMs`/`delayMs`）；配置组装层应把旧设置映射为这些键，不再依赖旧字段别名。
 - 渲染帧构建只遍历最近 8 个命中生成动效（不随累计命中数增长）；结算时一次性复制命中数组，不参与逐帧渲染。

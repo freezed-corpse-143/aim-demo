@@ -1,6 +1,7 @@
 import type { Preferences, RoundParams, SessionConfig, Settings, SpawnerConfig } from "../model/types";
 import { ANALYZER_VERSION, parseMusicRef } from "../model/music-library";
 import { isBundledSpawnScript } from "../model/validate";
+import { POSITION_MIN_LEAD_MS } from "../game/lua/position";
 import { spawnerFromParams } from "./round";
 import { clampAutoLeadMs } from "./lead";
 
@@ -14,7 +15,10 @@ export interface SessionSetupInput {
   seed: number;
   canvas: { w: number; h: number; dpr?: number };
   logSampleHz: 0 | 60 | 120;
-  /** music 模式下本局时窗内的鼓点；其他模式忽略。 */
+  /**
+   * 本局音乐时窗内的鼓点（相对局内 ms）：
+   * music 模式用于排程与脚本拍点；本地脚本在非音乐但可听音乐时也读取它；不写入日志头。
+   */
   beats: number[];
   /** 个人历史命中的均值，音乐模式用作开局 lead。 */
   personalLeadMs: number;
@@ -25,8 +29,6 @@ export interface SessionSetupInput {
   musicName?: string;
   /** 覆盖本局精确时长(ms)；音乐或整曲策略用当前曲目完整时长。 */
   durationMs?: number;
-  /** 脚本跟拍拍点（相对本局 ms）；有可听已加载音乐且选择脚本时传入，不写入日志头。 */
-  scriptBeats?: readonly number[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -134,20 +136,34 @@ export function buildSessionSetup(input: SessionSetupInput): SessionSetup {
   config.scriptId = prefs.spawnScript;
   config.scriptHash = null;
   if (prefs.spawnScript) {
-    config.scriptParams = isBundledSpawnScript(prefs.spawnScript)
+    // 音乐拍点唯一来源是 input.beats：内置音乐脚本按 beatStep 抽样；本地脚本读原始拍点。
+    const bundled = isBundledSpawnScript(prefs.spawnScript);
+    config.scriptParams = bundled
       ? bundledScriptParams(prefs.spawnScript, placement, prefs, effectiveLead, training)
       : structuredClone(prefs.spawnParams ?? {});
-    // 内置位置脚本仅在音乐节奏模式接收拍点并按 beatStep 抽样(保持原 JS 语义)；
-    // 本地自定义脚本在有可听音乐时始终可读原始拍点。
-    if (input.scriptBeats && input.scriptBeats.length) {
-      const bundled = isBundledSpawnScript(prefs.spawnScript);
+    if (input.beats.length) {
       if (prefs.mode === "music") {
         const step = Math.max(1, Math.floor(prefs.beatStep));
-        const beats = bundled ? input.scriptBeats.filter((_, index) => index % step === 0) : input.scriptBeats;
-        if (beats.length) config.scriptBeats = [...beats];
+        const selected = bundled ? input.beats.filter((_, index) => index % step === 0) : input.beats;
+        if (selected.length) config.scriptBeats = selected;
       } else if (!bundled) {
-        config.scriptBeats = [...input.scriptBeats];
+        config.scriptBeats = input.beats;
       }
+    }
+    if (bundled && prefs.mode === "music") {
+      const lead = config.scriptParams?.leadMs;
+      if (typeof lead !== "number" || !Number.isFinite(lead)) {
+        return { ok: false, message: "内置跟拍脚本缺少有效的出靶提前量，请检查脚本参数 leadMs。" };
+      }
+      const skipLeadMs = Math.max(0, lead);
+      const minBeatMs = skipLeadMs + POSITION_MIN_LEAD_MS;
+      if (!config.scriptBeats?.some((beat) => beat >= minBeatMs)) {
+        return {
+          ok: false,
+          message: `当前提前量 ${Math.round(skipLeadMs)} ms 在本轮可用鼓点中没有可安排的出靶拍（至少需要 ${Math.ceil(minBeatMs)} ms），请调小提前量、减小鼓点间隔或更换音乐。`,
+        };
+      }
+      config.scriptBeatPolicy = { skipLeadMs };
     }
   } else if (Object.keys(prefs.spawnParams ?? {}).length > 0) {
     config.scriptParams = structuredClone(prefs.spawnParams);
